@@ -89,6 +89,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- The target gate no longer opens an approval request for the URL in an Origin or Referer header value (a CORS test's made-up origin), and Turbo closes a target request whose name does not resolve as denied by the system instead of leaving it open for an operator whose Approve would fail the same way.
 - The planner now sees, each round, the hosts the sandbox egress proxy refused, marked approved now, no DNS address or not approved, so a host refused before its scope was approved is retried instead of being reported unreachable; the planner and the network_access tool also state that SERVFAIL from DNS tools in the sandbox is not a missing record.
 - The sandbox egress proxy no longer reports an in-scope host that does not resolve as a scope refusal: it answers 502 (SOCKS host unreachable) with TARGET_RESOLVE_FAILED and logs the new decision resolve_failed, and an unreachable upstream is a 502 instead of a 403.
 - The root target of a new task is now the earliest target in its description and goal (a resolver or OSINT URL later in the goal no longer wins over the scope domain), file names such as notes.md are no longer taken for hosts, and an enabled task allow rule naming one exact domain, IP or URL is used as the seed when there is one.
