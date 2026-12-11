@@ -31,10 +31,14 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `a80949a` (patches A-L) on 2026-12-11 13:31 (UTC+7),
-images `:xfinit-a80949a` (only the panel was recreated); rollback images `:xfinit-752135d`.
+Deployed on ton-ai-pentest: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
+image `artex:xfinit-fe35e7c` (only the panel was recreated; the runner was left as it was);
+rollback image `artex:xfinit-a80949a`. Backup: `~/artex-backups/pre-m-20261211-1443`.
+In the same deploy the worker prompt in `agent_prompts` was restored to the current built-in
+body (new version 3; the older built-in copy, row 11, is kept in history and in the table
+`agent_prompts_backup_pre_m`).
 
 Deploy notes (ton-ai-pentest):
 - Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
@@ -42,6 +46,9 @@ Deploy notes (ton-ai-pentest):
   On start the new runner removes an egress proxy whose worker is gone; resuming the
   task recreates both on the new images.
 - Build with the host-network override: `docker compose -f docker-compose.yml -f ~/artex-backups/hostnet-build.yml build ...`
+  Set `ARTEX_VERSION=$(git describe --tags --always)` and `ARTEX_REVISION=$(git rev-parse HEAD)`
+  for the build, or the panel reports version `dev`. Builds run in `~/tools/ARTEX-build`, a git
+  worktree of `~/tools/ARTEX`, so the live checkout only moves at deploy time.
 - Patch B needs the compose changes it carries (panel on `egress-net`,
   `ARTEX_CAPTURE_UPSTREAM` on the runner); keep `docker-compose.yml` from this branch.
 - Capture only records sandbox traffic while traffic capture is switched on in the console.
