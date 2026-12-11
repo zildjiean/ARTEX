@@ -13,7 +13,7 @@ and drop a patch only when upstream has merged it (or an equivalent).
 | E | Seed the earliest target and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, independent |
 | F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | open; conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
 | G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | open, depends on F |
-| H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests | fork `zildjiean:fix/target-gate-false-positives` | PR not opened yet: GitHub refused PR creation on BaaRai/ARTEX on 2026-12-11 (7 open PRs) |
+| H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | PR not opened yet: GitHub refused PR creation on BaaRai/ARTEX on 2026-12-11 (7 open PRs) |
 | I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | PR not opened yet (same reason as H) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
@@ -43,4 +43,6 @@ Deploy notes (ton-ai-pentest):
   (approved_now / no_dns_address / not_approved).
 - Patch H: Turbo closes a target request whose name does not resolve as denied by
   the system; a CORS test's Origin header no longer opens a target request.
+  A call naming several hosts no longer leaves its later requests open once Turbo
+  closes one (built after the 052f32f deploy; not deployed yet).
 - Patch I: UI only; rows an enabled task allow rule covers show "covered by allow rule".
