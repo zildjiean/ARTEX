@@ -155,7 +155,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("https-connect")); err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			http.Error(w, err.Error(), egressErrorStatus(err))
 			return
 		}
 		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
@@ -164,7 +164,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("https-connect")); err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
 	defer up.Close()
@@ -210,7 +210,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			http.Error(w, err.Error(), egressErrorStatus(err))
 			return
 		}
 		tr = &http.Transport{
@@ -221,7 +221,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
+			http.Error(w, err.Error(), egressErrorStatus(err))
 			return
 		}
 		defer up.Close()
@@ -334,8 +334,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	up, addr, err := p.Policy.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
-		// 0x02 = connection not allowed by ruleset
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer up.Close()
@@ -413,4 +412,28 @@ func (p *EgressProxy) Close() error {
 		_ = p.socksLn.Close()
 	}
 	return nil
+}
+
+// egressErrorStatus maps a DialPinned error to the proxy's HTTP status: 403
+// only for a policy refusal; a scope host that does not resolve, or an
+// upstream that cannot be reached, is a 502 so the client does not read it as
+// a missing approval.
+func egressErrorStatus(err error) int {
+	if errors.Is(err, ErrEgressDNS) || errors.Is(err, ErrEgressUpstream) {
+		return http.StatusBadGateway
+	}
+	return http.StatusForbidden
+}
+
+// socksReplyCode is egressErrorStatus for SOCKS5 (RFC 1928): 0x04 host
+// unreachable for a name without addresses, 0x05 connection refused for an
+// upstream failure, 0x02 not allowed by ruleset otherwise.
+func socksReplyCode(err error) byte {
+	switch {
+	case errors.Is(err, ErrEgressDNS):
+		return 0x04
+	case errors.Is(err, ErrEgressUpstream):
+		return 0x05
+	}
+	return 0x02
 }
