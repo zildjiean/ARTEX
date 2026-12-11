@@ -30,10 +30,10 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `752135d` (patches A-J) on 2026-12-11 13:05 (UTC+7),
-images `:xfinit-752135d` (only the panel was recreated); rollback images `:xfinit-96c12a4`.
+Deployed on ton-ai-pentest: `a80949a` (patches A-L) on 2026-12-11 13:31 (UTC+7),
+images `:xfinit-a80949a` (only the panel was recreated); rollback images `:xfinit-752135d`.
 
 Deploy notes (ton-ai-pentest):
 - Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
