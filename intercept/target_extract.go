@@ -306,6 +306,14 @@ func (l *targetList) scan(s string) {
 	}
 	if canURL {
 		each(reURL, func(m []int) bool {
+			if headerValueURL(s, m[0]) {
+				// The value of an Origin or Referer header names the page a
+				// request claims to come from; no client connects to it (a CORS
+				// test sends Origin: https://evil.example on purpose). Blank the
+				// URL so no later rule reads its host either.
+				blank(m[0], m[1])
+				return false
+			}
 			scheme, found := string(b[m[2]:m[3]]), false
 			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 				// A host that is not a name ($HOST, a glob) is what the shell or the
@@ -606,4 +614,20 @@ func validPort(s string) int {
 		return 0
 	}
 	return n
+}
+
+// reHeaderValueLabel matches an Origin or Referer header label that ends right
+// where a URL starts: "Origin: ", "referer:", with optional blanks.
+var reHeaderValueLabel = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_-])(?:origin|referer)[ \t]*:[ \t]*$`)
+
+// headerValueURL reports whether the URL starting at s[at] is the value of an
+// Origin or Referer header (curl -H "Origin: https://x", an echoed label).
+// Only those two headers are skipped: they never name a destination, while a
+// Host header or a URL in any other position still does.
+func headerValueURL(s string, at int) bool {
+	from := at - 64
+	if from < 0 {
+		from = 0
+	}
+	return reHeaderValueLabel.MatchString(s[from:at])
 }

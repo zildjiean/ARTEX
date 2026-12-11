@@ -1366,7 +1366,17 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 	if !covers {
 		return db.ErrTurboNotApplied
 	}
-	return i.decide(pendingID, true, true, "", "")
+	err = i.decide(pendingID, true, true, "", "")
+	if errors.Is(err, db.ErrTargetPinEmpty) {
+		// The name has no address to pin, so no acceptance can ever hold, a
+		// human's included. Close the request as denied by the system with the
+		// resolve failure instead of leaving it open for an operator; the call
+		// is answered TARGET_RESOLVE_FAILED and a later call may ask again.
+		if _, serr := i.settleTargetRequest(pendingID, "denied", err.Error()); serr != nil {
+			return serr
+		}
+	}
+	return err
 }
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
