@@ -1,8 +1,17 @@
 # XFINIT patch set on top of upstream main
 
-This branch (`xfinit/patched`) is upstream `BaaRai/ARTEX` main plus the patches
-below. On every update: fetch upstream, rebase this branch onto the new main,
-and drop a patch only when upstream has merged it (or an equivalent).
+The fork `zildjiean/ARTEX` is the home of our version (owner decision, 2026-12-11).
+Its default branch is `xfinit/patched`: upstream `BaaRai/ARTEX` main plus the
+patches below.
+
+- Upstream updates: merge upstream main into `xfinit/patched` (no rebase, so the
+  deployed history and its tags stay valid) and keep our patches. Drop a patch
+  only when upstream has merged it or an equivalent.
+- Upstream PRs: the open PRs listed below stay as they are. No new upstream PRs
+  are opened; new fixes (H, I and later ones) live on fork branches and on
+  `xfinit/patched` only.
+- Deploys: every deploy to ton-ai-pentest is tagged `xfinit-<sha>` on the fork,
+  for the deployed commit. The images carry the same tag.
 
 | # | Patch | Upstream PR | Status |
 |---|-------|-------------|--------|
@@ -13,10 +22,13 @@ and drop a patch only when upstream has merged it (or an equivalent).
 | E | Seed the earliest target and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, independent |
 | F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | open; conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
 | G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | open, depends on F |
-| H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | PR not opened yet: GitHub refused PR creation on BaaRai/ARTEX on 2026-12-11 (7 open PRs) |
-| I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | PR not opened yet (same reason as H) |
+| H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | fork only (no upstream PR, by decision) |
+| I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | fork only (no upstream PR, by decision) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
+
+Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
+`xfinit-96c12a4` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
 Deployed on ton-ai-pentest: `96c12a4` (patches A-I with the H Turbo follow-up) on
 2026-12-11 12:22 (UTC+7), images `:xfinit-96c12a4` (only the panel was recreated);
