@@ -89,6 +89,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- In a Turbo task, a call that names several hosts no longer leaves its later target requests open after Turbo closes one of them (a name without an address, or an address an asset block rule refuses): Turbo decides every request of the call first, then blocks the call on the first closed one.
 - The Scope approval needed banner no longer counts an unapproved scope row that an enabled task allow rule already opens egress for (exact_domain or domain_suffix with its subdomains, exact_ip or cidr); such a row is shown as covered by allow rule instead of asking for an approval that changes nothing.
 - The target gate no longer opens an approval request for the URL in an Origin or Referer header value (a CORS test's made-up origin), and Turbo closes a target request whose name does not resolve as denied by the system instead of leaving it open for an operator whose Approve would fail the same way.
 - The planner now sees, each round, the hosts the sandbox egress proxy refused, marked approved now, no DNS address or not approved, so a host refused before its scope was approved is retried instead of being reported unreachable; the planner and the network_access tool also state that SERVFAIL from DNS tools in the sandbox is not a missing record.
