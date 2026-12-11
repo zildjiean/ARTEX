@@ -11,6 +11,10 @@ and drop a patch only when upstream has merged it (or an equivalent).
 | C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | open, independent |
 | D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, failover to the next profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272 | open, independent |
 | E | Seed the earliest target and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, independent |
+| F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | open; conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
+| G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | open, depends on F |
+| H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests | fork `zildjiean:fix/target-gate-false-positives` | PR not opened yet: GitHub refused PR creation on BaaRai/ARTEX on 2026-12-11 (7 open PRs) |
+| I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | PR not opened yet (same reason as H) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -26,3 +30,10 @@ Deploy notes (ton-ai-pentest):
   over to, the task fails with an error naming the stop reason.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
   or URL), else from the earliest target in its description and goal.
+- Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
+  without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.
+- Patch G: the planner round input carries a "Sandbox egress denials" block
+  (approved_now / no_dns_address / not_approved).
+- Patch H: Turbo closes a target request whose name does not resolve as denied by
+  the system; a CORS test's Origin header no longer opens a target request.
+- Patch I: UI only; rows an enabled task allow rule covers show "covered by allow rule".
