@@ -10,12 +10,13 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
-import type { TaskScopeRow } from "@/lib/types";
+import type { AssetInterceptRule, TaskScopeRow } from "@/lib/types";
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
+  const [allowRules, setAllowRules] = useState<AssetInterceptRule[]>([]);
   const [busy, setBusy] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
 
@@ -24,6 +25,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     if (loadedTaskID.current !== taskId) {
       loadedTaskID.current = taskId;
       setRows(null);
+      setAllowRules([]);
     }
     const load = () => {
       api
@@ -35,6 +37,15 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         .catch(() => {
           if (live) setRows([]);
         });
+      // Task allow rules also open egress; without them every row counts as pending.
+      api
+        .taskInterceptRules(taskId)
+        .then((rules) => {
+          if (live) setAllowRules(rules);
+        })
+        .catch(() => {
+          if (live) setAllowRules([]);
+        });
     };
     void load();
     const stop = setVisibleInterval(load, 15_000);
@@ -44,7 +55,9 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
-  const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
+  const listed = rows ? pendingScopeApprovals(rows, taskId, allowRules) : [];
+  const pending = listed.filter((target) => !target.coveredBy);
+  const covered = listed.filter((target) => target.coveredBy);
   if (!rows || pending.length === 0) return null;
 
   const approve = async (targets: ScopeApproval[]) => {
@@ -94,6 +107,15 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
             >
               {t("Approve")}
             </Button>
+          </span>
+        ))}
+        {covered.map((target) => (
+          <span
+            key={target.key}
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/20 border-dashed py-0.5 pr-1.5 pl-1.5 opacity-70"
+          >
+            <span className="font-mono">{target.label}</span>
+            <span>{t("covered by allow rule {pattern}", { pattern: target.coveredBy ?? "" })}</span>
           </span>
         ))}
       </div>

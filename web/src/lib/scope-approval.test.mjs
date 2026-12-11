@@ -1,4 +1,4 @@
-import { pendingScopeApprovals, scopeApprovalTarget } from "@/lib/scope-approval";
+import { allowRuleCovering, pendingScopeApprovals, scopeApprovalTarget } from "@/lib/scope-approval";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -158,4 +158,70 @@ test("label prefers the kind's own field", () => {
     labels.map((p) => p.label),
     ["acme manual", "api.example.com", "203.0.113.7", "10.0.0.0/8", "Globex"],
   );
+});
+
+function rule(overrides) {
+  return {
+    id: 1,
+    enabled: true,
+    action: "allow",
+    kind: "domain_suffix",
+    pattern: "example.com",
+    note: "",
+    builtin: false,
+    ...overrides,
+  };
+}
+
+test("rows an enabled task allow rule already opens are marked covered, not pending", () => {
+  const listed = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, kind: "subdomain", domain: "www.example.com" }),
+      row({ id: 3, kind: "subdomain", domain: "crt.sh" }),
+      row({ id: 4, kind: "subdomain", domain: "badexample.com" }),
+    ],
+    "7",
+    [rule({ pattern: "example.com" })],
+  );
+  assert.deepEqual(
+    listed.map((p) => [p.value, p.coveredBy ?? null]),
+    [
+      ["example.com", "example.com"],
+      ["www.example.com", "example.com"],
+      ["crt.sh", null],
+      ["badexample.com", null],
+    ],
+  );
+});
+
+test("allow rule coverage follows the egress proxy", () => {
+  const sub = { kind: "subdomain", value: "api.example.com" };
+  // exact_domain is a domain entry too, and the proxy admits its subdomains.
+  assert.equal(allowRuleCovering(sub, [rule({ kind: "exact_domain", pattern: "example.com" })]), "example.com");
+  assert.equal(allowRuleCovering(sub, [rule({ pattern: "*.example.com" })]), "*.example.com");
+  // Disabled rules, block rules and non-domain kinds open nothing.
+  assert.equal(allowRuleCovering(sub, [rule({ enabled: false })]), undefined);
+  assert.equal(allowRuleCovering(sub, [rule({ action: "block" })]), undefined);
+  assert.equal(allowRuleCovering(sub, [rule({ kind: "fuzzy_domain" })]), undefined);
+  // Addresses: an exact_ip or cidr rule covers an ip row or a narrower cidr row.
+  const ip = { kind: "ip", value: "10.1.2.3" };
+  assert.equal(allowRuleCovering(ip, [rule({ kind: "cidr", pattern: "10.0.0.0/8" })]), "10.0.0.0/8");
+  assert.equal(allowRuleCovering(ip, [rule({ kind: "exact_ip", pattern: "10.1.2.3" })]), "10.1.2.3");
+  assert.equal(allowRuleCovering(ip, [rule({ kind: "cidr", pattern: "10.2.0.0/16" })]), undefined);
+  assert.equal(
+    allowRuleCovering({ kind: "cidr", value: "10.1.0.0/16" }, [rule({ kind: "cidr", pattern: "10.0.0.0/8" })]),
+    "10.0.0.0/8",
+  );
+  assert.equal(
+    allowRuleCovering({ kind: "cidr", value: "10.0.0.0/7" }, [rule({ kind: "cidr", pattern: "10.0.0.0/8" })]),
+    undefined,
+  );
+  // A company row is never covered by a rule.
+  assert.equal(allowRuleCovering({ kind: "company", value: "42" }, [rule({ pattern: "42" })]), undefined);
+});
+
+test("no allow rules leaves every row pending", () => {
+  const listed = pendingScopeApprovals([row({ id: 1, kind: "root_domain", domain: "example.com" })], "7");
+  assert.equal(listed[0].coveredBy, undefined);
 });
