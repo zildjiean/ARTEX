@@ -29,11 +29,10 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `96c12a4` (patches A-I with the H Turbo follow-up) on
-2026-12-11 12:22 (UTC+7), images `:xfinit-96c12a4` (only the panel was recreated);
-rollback images `:xfinit-052f32f`.
+Deployed on ton-ai-pentest: `752135d` (patches A-J) on 2026-12-11 13:05 (UTC+7),
+images `:xfinit-752135d` (only the panel was recreated); rollback images `:xfinit-96c12a4`.
 
 Deploy notes (ton-ai-pentest):
 - Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
