@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -70,5 +71,46 @@ func TestSweepGuardPauseMarkAndClose(t *testing.T) {
 	}
 	if row := readClaimRow(t, d, plain); row.state != "paused" {
 		t.Fatalf("plain pause changed: %+v", row)
+	}
+}
+
+// A paused ask_operator question is listed under its own mark, closes to
+// blocked with the question, is not a planning wait, and reopens to paused.
+func TestOperatorAskPauseCloseAndReopen(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	asked := addClaimIntent(t, a)
+	if err := a.SettleIntentClaimMarkedPause(asked, claimIntentToken(t, a, asked, "work#1"), IntentPausedOperatorAsk, at); err != nil {
+		t.Fatal(err)
+	}
+	guarded := addClaimIntent(t, a)
+	if err := a.SettleIntentClaimSweepPaused(guarded, claimIntentToken(t, a, guarded, "work#2"), at); err != nil {
+		t.Fatal(err)
+	}
+	asks, err := a.MarkedPausedIntents(IntentPausedOperatorAsk)
+	if err != nil || len(asks) != 1 || asks[0].ID != asked {
+		t.Fatalf("operator asks = %+v, %v, want only %d", asks, err, asked)
+	}
+	if ok, err := a.CloseOperatorAskPause(asks[0], "install nuclei?"); err != nil || !ok {
+		t.Fatalf("close: ok=%v err=%v", ok, err)
+	}
+	if row := readClaimRow(t, d, asked); row.state != "blocked" || row.blockedReason.String != IntentBlockedOperatorUnanswered+": install nuclei?" {
+		t.Fatalf("closed ask: %+v", row)
+	}
+	if _, err := a.ValidatePlanningWait(context.Background(), []int64{asked}, "wait for the operator", time.Now()); err == nil {
+		t.Fatal("a closed unanswered question must not be a planning wait")
+	}
+	if ok, err := a.ReopenUnansweredOperatorAsk(guarded); err != nil || ok {
+		t.Fatalf("reopen of a guard pause: ok=%v err=%v, want no change", ok, err)
+	}
+	if ok, err := a.ReopenUnansweredOperatorAsk(asked); err != nil || !ok {
+		t.Fatalf("reopen: ok=%v err=%v", ok, err)
+	}
+	if row := readClaimRow(t, d, asked); row.state != "paused" || row.blockedReason.Valid {
+		t.Fatalf("reopened ask: %+v", row)
+	}
+	if ok, err := a.ReopenUnansweredOperatorAsk(asked); err != nil || ok {
+		t.Fatalf("second reopen: ok=%v err=%v, want no change", ok, err)
 	}
 }

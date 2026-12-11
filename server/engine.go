@@ -1307,6 +1307,7 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 			log.Printf("[engine] task %s returned %d expired intent claims to open", t.ID, n)
 		}
 		e.closeStaleSweepGuardPauses(t, time.Now())
+		e.closeStaleOperatorAsks(t, time.Now())
 		e.decInflight(t.ID)
 	}
 }
@@ -1347,6 +1348,84 @@ func (e *Engine) closeStaleSweepGuardPauses(t *Task, now time.Time) int {
 			Summary: "(closed as exhausted: no operator reply within " + wait.String() + " after the value-sweep guard paused this intent; the route stays closed by its gate_constant fact and the remaining scope returns to the planner)",
 		})
 		log.Printf("[engine] task %s intent #%d closed as exhausted after an unanswered sweep-guard pause", t.ID, p.ID)
+		closed++
+	}
+	if closed > 0 {
+		e.touch(t.ID)
+		t.Notify()
+	}
+	return closed
+}
+
+// operatorAskPrefix starts the activity an operator question writes;
+// operatorAskSuffix is the pausing note after the question.
+const (
+	operatorAskPrefix = "OPERATOR INPUT REQUESTED: "
+	operatorAskSuffix = " (this intent is pausing;"
+)
+
+// maxUnansweredQuestionRunes caps the question kept in blocked_reason.
+const maxUnansweredQuestionRunes = 300
+
+// unansweredQuestion returns the question of the newest operator question
+// activity of an intent, without the prefix and pausing note, capped.
+func unansweredQuestion(summary string) string {
+	q := strings.TrimPrefix(summary, operatorAskPrefix)
+	if i := strings.Index(q, operatorAskSuffix); i >= 0 {
+		q = q[:i]
+	}
+	q = strings.TrimSpace(q)
+	if r := []rune(q); len(r) > maxUnansweredQuestionRunes {
+		q = string(r[:maxUnansweredQuestionRunes]) + "…"
+	}
+	if q == "" {
+		q = "(question text not found)"
+	}
+	return q
+}
+
+// closeStaleOperatorAsks closes the intents paused by their own ask_operator
+// question that no operator answered within one planner heartbeat. The planner
+// treats a paused intent as held work and waits on it, so an unanswered
+// question used to stop the task until someone replied in chat. Closed as
+// blocked with the question as the reason, it is no longer a planning wait and
+// the planner works around it; the question stays in the intent's chat and an
+// operator reply there reopens the intent with the answer. It returns the
+// number of intents closed.
+func (e *Engine) closeStaleOperatorAsks(t *Task, now time.Time) int {
+	pauses, err := t.Store.MarkedPausedIntents(db.IntentPausedOperatorAsk)
+	if err != nil {
+		log.Printf("[engine] task %s operator-question scan failed: %v", t.ID, err)
+		return 0
+	}
+	wait := plannerHeartbeatInterval(t)
+	closed := 0
+	for _, p := range pauses {
+		if now.Sub(p.Since) < wait {
+			continue
+		}
+		summary, err := t.Store.LatestNodeActivitySummary(p.ID, operatorAskPrefix)
+		if err != nil {
+			log.Printf("[engine] task %s intent #%d operator-question read failed: %v", t.ID, p.ID, err)
+			continue
+		}
+		ok, err := t.Store.CloseOperatorAskPause(p, unansweredQuestion(summary))
+		if err != nil {
+			log.Printf("[engine] task %s intent #%d operator-question close failed: %v", t.ID, p.ID, err)
+			continue
+		}
+		if !ok {
+			continue // answered or resumed in between
+		}
+		id := p.ID
+		e.emitActivity(t, db.Activity{
+			NodeID:  &id,
+			Worker:  "system",
+			Kind:    "result",
+			IsError: false,
+			Summary: "(closed as blocked: the operator question above got no reply within " + wait.String() + ", so the planner now works around it. The question stays unanswered; reply here to reopen this intent with your answer.)",
+		})
+		log.Printf("[engine] task %s intent #%d closed as blocked after an unanswered operator question", t.ID, p.ID)
 		closed++
 	}
 	if closed > 0 {
@@ -1596,7 +1675,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var controlErr error
 	defer func() { completeWork(controlErr) }()
 	if action == "pause" {
-		controlErr = t.Store.SettleIntentClaim(intent.ID, token, "paused")
+		if errors.Is(workCause, agent.AbortOperatorHandoff) {
+			// The worker's own ask_operator question: marked, so an unanswered
+			// question is closed after one planner heartbeat instead of
+			// holding the task (closeStaleOperatorAsks).
+			controlErr = t.Store.SettleIntentClaimMarkedPause(intent.ID, token, db.IntentPausedOperatorAsk, time.Now())
+		} else {
+			controlErr = t.Store.SettleIntentClaim(intent.ID, token, "paused")
+		}
 		if controlErr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the paused state: %v", name, t.ID, intent.ID, controlErr)
 			return true

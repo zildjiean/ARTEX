@@ -482,6 +482,7 @@ export interface TaskNode {
   source_task_id?: string;
   inherited?: boolean;
   delete_reason?: string; // deletion reason when the intent is soft-deleted (state='deleted')
+  blocked_reason?: string; // why a blocked intent is blocked (e.g. an unanswered operator question)
 }
 
 // One broadcast board page: nodes paginated by creation order + the edges involved on this
@@ -938,6 +939,7 @@ export interface Session {
   intent_id?: string;
   source_task_id?: string;
   inherited?: boolean;
+  reopenable?: boolean; // worker closed with an unanswered operator question: a reply reopens it
   seg?: number; // main-agent session: which conversation segment (0 = original)
 }
 

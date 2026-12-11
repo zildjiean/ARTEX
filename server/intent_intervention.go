@@ -115,6 +115,20 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "node is not an intent")
 		return
 	}
+	if node.State == "blocked" && strings.HasPrefix(node.BlockedReason, db.IntentBlockedOperatorUnanswered) {
+		// A late reply to a question that was closed unanswered: reopen the
+		// intent so the reply resumes it, as it would have while paused.
+		reopened, err := t.Store.ReopenUnansweredOperatorAsk(iid)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !reopened {
+			writeErr(w, http.StatusConflict, "the intent is no longer closed with an unanswered question; refresh and retry")
+			return
+		}
+		node.State = "paused"
+	}
 	if node.State != "paused" {
 		writeErr(w, http.StatusConflict, "Only a paused Worker accepts messages; pause it first")
 		return

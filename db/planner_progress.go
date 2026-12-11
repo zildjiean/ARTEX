@@ -200,6 +200,10 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 		switch {
 		case kind == KindIntent && state == "paused":
 			// A human/work-control pause may not be bypassed by a duplicate.
+		case kind == KindIntent && state == "blocked" && strings.HasPrefix(blocked, IntentBlockedOperatorUnanswered):
+			// An unanswered operator question was closed so the planner works
+			// around it; waiting on it would idle the task again.
+			return time.Time{}, fmt.Errorf("intent %d is closed with an unanswered operator question; plan around it instead of waiting", id)
 		case kind == KindIntent && state == "blocked" && strings.TrimSpace(blocked) != "":
 		case kind == KindIntent && state == "open":
 			due, err := time.Parse(time.RFC3339Nano, p.NotBefore)

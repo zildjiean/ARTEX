@@ -73,6 +73,7 @@ import type {
   TokenTotal,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { acceptsWorkerReply, closedUnansweredQuestion } from "@/lib/worker-reply";
 
 import {
   emptyState,
@@ -290,6 +291,7 @@ function intentToSession(n: TaskNode): Session {
     intent_id: n.id,
     source_task_id: n.source_task_id,
     inherited: n.inherited,
+    reopenable: !n.inherited && closedUnansweredQuestion(n.state, n.blocked_reason),
   };
 }
 
@@ -1380,7 +1382,14 @@ export function SessionsTab({
     const intentId = active.intent_id;
     const message = workerMessage.trim();
     if (side.handleCommand(message, () => dispatch({ type: "workerSideQuestionSent" }))) return;
-    if (!intentId || active.inherited || active.status !== "paused" || workerMessageSending || !message) return;
+    if (
+      !intentId ||
+      active.inherited ||
+      (active.status !== "paused" && !active.reopenable) ||
+      workerMessageSending ||
+      !message
+    )
+      return;
     if (workerMessageCharCount(message) > MAX_WORKER_MESSAGE_CHARS) {
       toast.error(t("Messages cannot exceed {count} characters", { count: MAX_WORKER_MESSAGE_CHARS }));
       return;
@@ -1888,9 +1897,7 @@ export function SessionsTab({
                   </InputGroupAddon>
                 </InputGroup>
               </div>
-            ) : active.role === "worker" &&
-              !active.inherited &&
-              (active.status === "running" || active.status === "paused") ? (
+            ) : active.role === "worker" && acceptsWorkerReply(active) ? (
               <div className="border-t p-3">
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
                   <MentionTextarea
@@ -1943,22 +1950,25 @@ export function SessionsTab({
                       </InputGroupButton>
                     ) : (
                       <>
+                        {!active.reopenable && (
+                          <InputGroupButton
+                            className="ml-auto"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => void controlWorker(active, "resume")}
+                            disabled={controllingIntent === active.intent_id || workerMessageSending}
+                            title={t("Continue execution directly without sending a message")}
+                            aria-label={t("Continue execution directly")}
+                          >
+                            {controllingIntent === active.intent_id ? (
+                              <Loader2Icon className="animate-spin" />
+                            ) : (
+                              t("Continue directly")
+                            )}
+                          </InputGroupButton>
+                        )}
                         <InputGroupButton
-                          className="ml-auto"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => void controlWorker(active, "resume")}
-                          disabled={controllingIntent === active.intent_id || workerMessageSending}
-                          title={t("Continue execution directly without sending a message")}
-                          aria-label={t("Continue execution directly")}
-                        >
-                          {controllingIntent === active.intent_id ? (
-                            <Loader2Icon className="animate-spin" />
-                          ) : (
-                            t("Continue directly")
-                          )}
-                        </InputGroupButton>
-                        <InputGroupButton
+                          className={active.reopenable ? "ml-auto" : undefined}
                           size="icon-xs"
                           variant="default"
                           onClick={sendWorkerChat}

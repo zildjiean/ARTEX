@@ -25,6 +25,7 @@ patches below.
 | H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | fork only (no upstream PR, by decision) |
 | I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | fork only (no upstream PR, by decision) |
 | J | fix(server): close a value-sweep guard pause nobody answers within one planner heartbeat, so the planner re-plans instead of idling | `xfinit/patched` only | fork only (no upstream PR, by decision) |
+| L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -62,4 +63,11 @@ Deploy notes (ton-ai-pentest):
 - Patch J: an intent paused by the value-sweep guard (gate_constant) and not answered
   within the planner heartbeat (default 10 min) becomes `exhausted` with a "closed as
   exhausted" activity, and the planner is woken. Other operator handoffs (a worker's
-  own ask_operator, poll and failure loops) still wait for a human.
+  own ask_operator, poll and failure loops) still wait for a human; patch L covers
+  ask_operator.
+- Patch L: a worker's ask_operator question with no reply within the planner heartbeat
+  closes the intent as `blocked` with `blocked_reason` = `operator_question_unanswered: <question>`;
+  the planner may not register a wait on it and sees the question in recent intents. The
+  question and a "closed as blocked" note stay in the intent chat, and the worker chat box
+  stays open for it: a reply reopens the intent (blocked -> paused -> running) with the answer.
+  Poll-loop and failure-loop handoffs still wait for a human.

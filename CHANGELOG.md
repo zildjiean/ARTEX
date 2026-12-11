@@ -89,6 +89,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A worker's ask_operator question no longer stalls the task when nobody answers: after one planner heartbeat the intent is closed as blocked with the question as its reason, the planner may not wait on it and works around it, the question stays in the intent's chat, and a later reply there reopens the intent and resumes it with the answer.
 - An intent the value-sweep guard paused for operator input no longer stalls the task: unanswered for one planner heartbeat, it is closed as exhausted (its route stays closed by the gate_constant fact) and the planner re-plans the remaining scope. The handoff message says so; an operator reply or resume within the window still wins.
 - In a Turbo task, a call that names several hosts no longer leaves its later target requests open after Turbo closes one of them (a name without an address, or an address an asset block rule refuses): Turbo decides every request of the call first, then blocks the call on the first closed one.
 - The Scope approval needed banner no longer counts an unapproved scope row that an enabled task allow rule already opens egress for (exact_domain or domain_suffix with its subdomains, exact_ip or cidr); such a row is shown as covered by allow rule instead of asking for an approval that changes nothing.
