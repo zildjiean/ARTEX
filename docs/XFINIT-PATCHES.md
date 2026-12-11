@@ -8,6 +8,7 @@ and drop a patch only when upstream has merged it (or an equivalent).
 |---|-------|-------------|--------|
 | A | fix(sandbox): open the recording proxy as a proxy hop for WebFetch and http tools | BaaRai/ARTEX#1241 | open |
 | B | fix(sandbox): record worker traffic through the egress proxy while capture is on | BaaRai/ARTEX#1269 | open, depends on #1241 |
+| C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | open, independent |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -16,3 +17,5 @@ Deploy notes (ton-ai-pentest):
 - Patch B needs the compose changes it carries (panel on `egress-net`,
   `ARTEX_CAPTURE_UPSTREAM` on the runner); keep `docker-compose.yml` from this branch.
 - Capture only records sandbox traffic while traffic capture is switched on in the console.
+- Patch C: the first panel start with it removes the workers and task networks of
+  tasks that had already finished (workspaces stay on disk).
