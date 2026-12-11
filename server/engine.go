@@ -1301,13 +1301,59 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 			return
 		}
 		n, err := t.Store.ResetRunningIntents()
-		e.decInflight(t.ID)
 		if err != nil {
 			log.Printf("[engine] task %s expired-claim sweep failed: %v", t.ID, err)
 		} else if n > 0 {
 			log.Printf("[engine] task %s returned %d expired intent claims to open", t.ID, n)
 		}
+		e.closeStaleSweepGuardPauses(t, time.Now())
+		e.decInflight(t.ID)
 	}
+}
+
+// closeStaleSweepGuardPauses closes the intents the value-sweep guard paused
+// that no operator answered within one planner heartbeat. The planner treats a
+// paused intent as human-held work it must not duplicate, so a guard pause left
+// alone stops the task with nothing in flight until someone nudges it. Closed
+// as exhausted, the route stays closed by its gate_constant fact and the
+// planner re-plans the remaining scope from another angle. It returns the
+// number of intents closed.
+func (e *Engine) closeStaleSweepGuardPauses(t *Task, now time.Time) int {
+	pauses, err := t.Store.SweepGuardPausedIntents()
+	if err != nil {
+		log.Printf("[engine] task %s sweep-guard pause scan failed: %v", t.ID, err)
+		return 0
+	}
+	wait := plannerHeartbeatInterval(t)
+	closed := 0
+	for _, p := range pauses {
+		if now.Sub(p.Since) < wait {
+			continue
+		}
+		ok, err := t.Store.CloseSweepGuardPause(p)
+		if err != nil {
+			log.Printf("[engine] task %s intent #%d sweep-guard close failed: %v", t.ID, p.ID, err)
+			continue
+		}
+		if !ok {
+			continue // answered or resumed in between
+		}
+		id := p.ID
+		e.emitActivity(t, db.Activity{
+			NodeID:  &id,
+			Worker:  "system",
+			Kind:    "result",
+			IsError: false,
+			Summary: "(closed as exhausted: no operator reply within " + wait.String() + " after the value-sweep guard paused this intent; the route stays closed by its gate_constant fact and the remaining scope returns to the planner)",
+		})
+		log.Printf("[engine] task %s intent #%d closed as exhausted after an unanswered sweep-guard pause", t.ID, p.ID)
+		closed++
+	}
+	if closed > 0 {
+		e.touch(t.ID)
+		t.Notify()
+	}
+	return closed
 }
 
 // startClaimHeartbeat renews an intent claim every interval while its worker is
@@ -1582,7 +1628,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if errors.Is(err, agent.ErrSweepLoopDetected) || errors.Is(workCause, agent.ErrSweepLoopDetected) {
 		workCancel(agent.AbortOperatorHandoff)
 		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
-		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
+		// Marked as a guard pause: unanswered for one planner heartbeat, it is
+		// closed by closeStaleSweepGuardPauses so the task cannot idle on it.
+		if perr := t.Store.SettleIntentClaimSweepPaused(intent.ID, token, time.Now()); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
 		}
 		e.touch(t.ID)
@@ -1844,7 +1892,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 
 func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Value sweep loop detected: repeated probes returned identical HTTP responses across different inputs and a gate_constant fact was recorded. Please verify target state or supply new credentials/instructions, or let the planner switch hypothesis class."
-	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer. Without a reply within " + plannerHeartbeatInterval(t).String() + " the intent is closed as exhausted and the planner re-plans its remaining scope.)"
 	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
 	act.NodeID = &intentID
 	act.Worker = workerName

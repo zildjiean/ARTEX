@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -168,5 +169,37 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 	}
 	if !sawAskOp || !sawHandoffResult {
 		t.Fatalf("expected operator handoff activity and result, got sawAskOp=%v sawHandoff=%v", sawAskOp, sawHandoffResult)
+	}
+
+	// Unanswered for one planner heartbeat, the guard pause is closed as
+	// exhausted so the planner re-plans instead of idling on held work.
+	if node.BlockedReason == "" || !strings.HasPrefix(node.BlockedReason, db.IntentPausedSweepGuard) {
+		t.Fatalf("guard pause mark = %q", node.BlockedReason)
+	}
+	if n := s.engine.closeStaleSweepGuardPauses(task, time.Now()); n != 0 {
+		t.Fatalf("closed %d intents inside the heartbeat window, want 0", n)
+	}
+	if n := s.engine.closeStaleSweepGuardPauses(task, time.Now().Add(plannerHeartbeatInterval(task)+time.Second)); n != 1 {
+		t.Fatalf("closed %d intents after the heartbeat window, want 1", n)
+	}
+	node, err = task.Store.GetNode(intentID)
+	if err != nil || node == nil {
+		t.Fatal(err)
+	}
+	if node.State != "exhausted" || node.BlockedReason != "" {
+		t.Fatalf("after the window: state=%q mark=%q, want exhausted without mark", node.State, node.BlockedReason)
+	}
+	acts, _, err = task.Store.ActivityList(&intentID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawClose bool
+	for _, a := range acts {
+		if a.Kind == "result" && strings.Contains(a.Summary, "closed as exhausted") {
+			sawClose = true
+		}
+	}
+	if !sawClose {
+		t.Fatal("expected a closed-as-exhausted activity on the intent")
 	}
 }

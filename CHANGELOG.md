@@ -89,6 +89,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- An intent the value-sweep guard paused for operator input no longer stalls the task: unanswered for one planner heartbeat, it is closed as exhausted (its route stays closed by the gate_constant fact) and the planner re-plans the remaining scope. The handoff message says so; an operator reply or resume within the window still wins.
 - In a Turbo task, a call that names several hosts no longer leaves its later target requests open after Turbo closes one of them (a name without an address, or an address an asset block rule refuses): Turbo decides every request of the call first, then blocks the call on the first closed one.
 - The Scope approval needed banner no longer counts an unapproved scope row that an enabled task allow rule already opens egress for (exact_domain or domain_suffix with its subdomains, exact_ip or cidr); such a row is shown as covered by allow rule instead of asking for an approval that changes nothing.
 - The target gate no longer opens an approval request for the URL in an Origin or Referer header value (a CORS test's made-up origin), and Turbo closes a target request whose name does not resolve as denied by the system instead of leaving it open for an operator whose Approve would fail the same way.

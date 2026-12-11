@@ -24,6 +24,7 @@ patches below.
 | G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | open, depends on F |
 | H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | fork only (no upstream PR, by decision) |
 | I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | fork only (no upstream PR, by decision) |
+| J | fix(server): close a value-sweep guard pause nobody answers within one planner heartbeat, so the planner re-plans instead of idling | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -59,3 +60,7 @@ Deploy notes (ton-ai-pentest):
   A call naming several hosts no longer leaves its later requests open once Turbo
   closes one (deployed with 96c12a4).
 - Patch I: UI only; rows an enabled task allow rule covers show "covered by allow rule".
+- Patch J: an intent paused by the value-sweep guard (gate_constant) and not answered
+  within the planner heartbeat (default 10 min) becomes `exhausted` with a "closed as
+  exhausted" activity, and the planner is woken. Other operator handoffs (a worker's
+  own ask_operator, poll and failure loops) still wait for a human.

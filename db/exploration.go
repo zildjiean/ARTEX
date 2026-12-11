@@ -1475,6 +1475,71 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND uncl
 	return s.settleIntentClaimResult(id, token, res, err)
 }
 
+// IntentPausedSweepGuard prefixes the blocked_reason of an intent the
+// value-sweep guard paused for operator input. The text after the prefix is
+// " since <RFC3339 time>". Every other state change clears blocked_reason, so
+// an operator's reply or resume removes the mark.
+const IntentPausedSweepGuard = "value_sweep_guard"
+
+// SweepGuardPause is one intent the value-sweep guard paused and that is still
+// paused under that mark.
+type SweepGuardPause struct {
+	ID     int64
+	Since  time.Time
+	Reason string // the stored blocked_reason, used to fence the close
+}
+
+// SettleIntentClaimSweepPaused settles the running intent as paused by the
+// value-sweep guard, under the same token check as SettleIntentClaim, and marks
+// it with IntentPausedSweepGuard and the pause time.
+func (s *ExplorationStore) SettleIntentClaimSweepPaused(id int64, token string, at time.Time) error {
+	reason := IntentPausedSweepGuard + " since " + at.UTC().Format(time.RFC3339)
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='paused', blocked_reason=$1, content_version=content_version+1, completed_at=NULL, unclaim_token=NULL
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, reason, id, s.expID, token)
+	return s.settleIntentClaimResult(id, token, res, err)
+}
+
+// SweepGuardPausedIntents lists the intents still paused by the value-sweep
+// guard. A mark whose time does not parse is skipped.
+func (s *ExplorationStore) SweepGuardPausedIntents() ([]SweepGuardPause, error) {
+	rows, err := s.db.Query(`SELECT id, blocked_reason FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='paused' AND blocked_reason LIKE $2 ORDER BY id`, s.expID, IntentPausedSweepGuard+" since %")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SweepGuardPause
+	for rows.Next() {
+		var p SweepGuardPause
+		if err := rows.Scan(&p.ID, &p.Reason); err != nil {
+			return nil, err
+		}
+		at, err := time.Parse(time.RFC3339, strings.TrimPrefix(p.Reason, IntentPausedSweepGuard+" since "))
+		if err != nil {
+			continue
+		}
+		p.Since = at
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// CloseSweepGuardPause moves an intent the value-sweep guard paused to
+// exhausted (tried, not finished: the planner re-plans its remaining scope from
+// another angle). It acts only while the intent is still paused under the same
+// mark, so an operator reply or resume in between wins.
+func (s *ExplorationStore) CloseSweepGuardPause(p SweepGuardPause) (bool, error) {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='exhausted', blocked_reason=NULL, content_version=content_version+1, completed_at=now()
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused' AND blocked_reason=$3`, p.ID, s.expID, p.Reason)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // settleIntentClaimResult turns a fenced settle that matched no row into the
 // explicit rejection: claim lost unless the token is still the current one.
 func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res sql.Result, err error) error {
