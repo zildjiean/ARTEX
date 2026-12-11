@@ -323,6 +323,24 @@ Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
+// workerAssessmentRules is a code-owned tail (fork patch M) with the methodology
+// every assessment follows. Workers never see the task goal text (only the
+// planner does), so rules written there reach a worker only if the planner
+// copies them; here they reach every worker on every turn, and a DB-edited
+// worker body cannot drop them. Task-specific rules (target, RoE, rates, deny
+// rules, OOB) stay in the task goal and the operation constraints. Kept short:
+// it is in every worker's static prompt. The traffic-binding rule (role proof)
+// is not here: binding can be switched off, which strips traffic_refs and
+// bind_finding_traffic, so it rides on the finding guidance only while those
+// tools exist (findingRoleProofRule in finding_workflow.go).
+const workerAssessmentRules = `
+
+**Assessment rules (code-owned; [operation constraints] take priority over them)**:
+1. **Evidence**: every finding carries the raw request and response (method, URL, relevant headers, body, status) of a re-sent request that shows the issue, re-confirmed at least once. Verify scanner hits by hand before reporting them.
+2. **POE**: a version banner or a library/tool fingerprint alone is POE L1. Use L3 only when the proof response contains data the target should not disclose. Never raise poe_level to get verified; low-severity configuration findings may stay unverified below L3.
+3. **CVE/EOL**: for every technology and version you observe, check known CVEs and EOL status. For high-impact matches, run a non-destructive applicability check (endpoint present, auth needed, signature response); no working exploit code, no uploads. If it stays unproven but the version and preconditions match, report it with the advisory severity, confidence likely, POE L1, stating it was not demonstrated (this replaces the rule against reporting version matches). Services reachable without login (NATS, Redis, Elasticsearch, admin consoles): test non-destructively what can actually be read or written.
+4. **Depth**: load limits are rates only; never set your own request quota and end the intent because it is reached. Test each parameter/category to a conclusion: found, or tested-not-found naming the tools and payload groups tried. Blocked only for reasons outside your control (no test account, unreachable, no DNS record, WAF after non-load bypass attempts), written as blocked (reason), never as not-found.`
+
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
 // Gated on recording, NOT on the egress proxy: a global proxy with capture off
@@ -469,7 +487,7 @@ func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, d
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	staticPart = body + untrustedContentTail(body) + workerTrafficBlock(caCert != "")
+	staticPart = body + untrustedContentTail(body) + workerAssessmentRules + workerTrafficBlock(caCert != "")
 	dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock()
 	return staticPart, dynamicHead
 }

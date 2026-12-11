@@ -26,6 +26,7 @@ patches below.
 | I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | fork only (no upstream PR, by decision) |
 | J | fix(server): close a value-sweep guard pause nobody answers within one planner heartbeat, so the planner re-plans instead of idling | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
+| M | feat(agent): code-owned assessment rules in the worker system prompt (evidence, POE, CVE/EOL, depth); role-proof binding rule in the finding guidance while binding is on | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -71,3 +72,9 @@ Deploy notes (ton-ai-pentest):
   question and a "closed as blocked" note stay in the intent chat, and the worker chat box
   stays open for it: a reply reopens the intent (blocked -> paused -> running) with the answer.
   Poll-loop and failure-loop handoffs still wait for a human.
+- Patch M: workers never see the task goal text, so the general assessment rules are a
+  code tail of the worker system prompt (after the untrusted-content block, in the static
+  cached part); a DB-edited worker body cannot drop them, and operation constraints keep
+  priority. Task-specific rules (target, RoE, rates, deny rules, OOB) stay in the task
+  template. The role-proof rule is in the finding guidance and only while traffic binding
+  is on, because binding off strips traffic_refs and bind_finding_traffic.

@@ -212,6 +212,7 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 	guidance := ""
 	if has["report_finding"] || has["add_task_hint"] || has["add_hint"] {
 		guidance = "\n\n**Traffic evidence handoff (optional)**: automatic binding is done by default by the report agent after the vulnerability is stored and before the report is written. Reporters should keep verification commands, key output, known real traffic IDs and their purpose in evidence, with the intent_id in the task, so the report agent can trace them; no extra packet capture is needed for binding. When Auto / Planner reports on someone's behalf, do not drop the executor's existing references. add_hint / add_task_hint can hand off via traffic_refs; explicit immediate binding via report_finding's traffic_refs / evidence_hint_id is still supported. For TCP or no-capture cases, register normally — do not guess IDs, and do not re-probe just to capture packets."
+		guidance += findingRoleProofRule
 		if has["add_task_hint"] && !has["add_hint"] {
 			guidance += "\nWhen a platform conversation has no task context, do not call report_finding directly; hand off via add_task_hint to the existing corresponding task, let the task agent register it, and verify the result with list_task_findings."
 		}
@@ -281,6 +282,11 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 	}
 	return db.NormalizeTrafficRefs(append(append([]db.TrafficRef{}, explicit...), payload.Refs...))
 }
+
+// findingRoleProofRule (fork patch M) is the traffic-binding part of the
+// worker assessment rules (workerAssessmentRules in worker.go). It is added only
+// on the binding-enabled path, where traffic_refs and bind_finding_traffic exist.
+const findingRoleProofRule = "\n**Role proof**: when you bind or hand off traffic for a finding (traffic_refs / bind_finding_traffic), the response that shows the issue takes role proof, not baseline or supporting."
 
 // findingVerificationGuidance tells the report writer how to declare proof
 // (S1). The server downgrades any finding whose declaration does not hold up,
