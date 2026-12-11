@@ -18,7 +18,14 @@ and drop a patch only when upstream has merged it (or an equivalent).
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
+Deployed on ton-ai-pentest: `052f32f` (patches A-I) on 2026-12-11 11:02 (UTC+7),
+images `:xfinit-052f32f`; rollback images `:xfinit-8529bc5`.
+
 Deploy notes (ton-ai-pentest):
+- Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
+  without `--force-recreate` compose keeps the old runner container after a retag.
+  On start the new runner removes an egress proxy whose worker is gone; resuming the
+  task recreates both on the new images.
 - Build with the host-network override: `docker compose -f docker-compose.yml -f ~/artex-backups/hostnet-build.yml build ...`
 - Patch B needs the compose changes it carries (panel on `egress-net`,
   `ARTEX_CAPTURE_UPSTREAM` on the runner); keep `docker-compose.yml` from this branch.
