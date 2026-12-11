@@ -18,8 +18,9 @@ and drop a patch only when upstream has merged it (or an equivalent).
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
-Deployed on ton-ai-pentest: `052f32f` (patches A-I) on 2026-12-11 11:02 (UTC+7),
-images `:xfinit-052f32f`; rollback images `:xfinit-8529bc5`.
+Deployed on ton-ai-pentest: `96c12a4` (patches A-I with the H Turbo follow-up) on
+2026-12-11 12:22 (UTC+7), images `:xfinit-96c12a4` (only the panel was recreated);
+rollback images `:xfinit-052f32f`.
 
 Deploy notes (ton-ai-pentest):
 - Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
@@ -44,5 +45,5 @@ Deploy notes (ton-ai-pentest):
 - Patch H: Turbo closes a target request whose name does not resolve as denied by
   the system; a CORS test's Origin header no longer opens a target request.
   A call naming several hosts no longer leaves its later requests open once Turbo
-  closes one (built after the 052f32f deploy; not deployed yet).
+  closes one (deployed with 96c12a4).
 - Patch I: UI only; rows an enabled task allow rule covers show "covered by allow rule".
