@@ -220,6 +220,11 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	turbo := scope.turbo()
 	turboOn := turbo != nil && turbo()
 	if turboOn {
+		// A request Turbo closes as denied blocks the call, but every other
+		// request of the call is still decided first: returning at the first
+		// closed one would leave the rest open with no call waiting on them,
+		// for an operator to clear by hand.
+		var first *TargetResult
 		for _, w := range waiters {
 			if w.id == 0 {
 				continue
@@ -230,14 +235,23 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			case errors.Is(err, ErrTargetAddressBlocked):
 				// Closed as denied by the system: an asset block rule refuses an
 				// address the name resolved to, in a Turbo task as in any other.
-				return blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+				if first == nil {
+					r := blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+					first = &r
+				}
 			case errors.Is(err, ErrAlreadyDecided):
 				// Decided in between, or closed with the gate: the wait reads it.
 			case errors.Is(err, db.ErrTargetPinEmpty):
-				return blocked(w, TargetResolveFailed, err.Error())
+				if first == nil {
+					r := blocked(w, TargetResolveFailed, err.Error())
+					first = &r
+				}
 			default:
 				return blocked(w, TargetGateUnavailable, err.Error())
 			}
+		}
+		if first != nil {
+			return *first
 		}
 	}
 	if scope.WaitBound <= 0 {

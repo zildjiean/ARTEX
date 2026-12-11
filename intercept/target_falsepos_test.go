@@ -63,3 +63,64 @@ func TestTurboUnresolvableNameIsClosedBySystem(t *testing.T) {
 		t.Fatal("a closed request must not accept a later decision")
 	}
 }
+
+// One call naming two hosts opens two requests. When Turbo closes the first as
+// denied (no address to pin), it still decides the second instead of leaving
+// it open with no call waiting on it: an unresolvable second name is closed
+// the same way, a resolvable one is accepted and pinned.
+func TestTurboDecidesEveryRequestOfACallAfterOneIsClosed(t *testing.T) {
+	cases := []struct {
+		name       string
+		second     string
+		secondAddr string // empty: the second name does not resolve either
+		wantStatus string
+		wantPins   int
+	}{
+		{name: "both unresolvable", second: "gone2.example.com", wantStatus: "denied", wantPins: 0},
+		{name: "second resolves", second: "ok.example.com", secondAddr: "203.0.113.7", wantStatus: "allowed", wantPins: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := targetTestDB(t)
+			ic, res := pgGate(t, d)
+			scope, _, _ := turboScope(t, d, ic, time.Minute, true)
+			ctx := WithTargetScope(context.Background(), scope)
+			res.mu.Lock()
+			res.errs["gone1.example.com"] = errors.New("no such host")
+			if tc.secondAddr == "" {
+				res.errs[tc.second] = errors.New("no such host")
+			} else {
+				res.answers[tc.second] = []string{tc.secondAddr}
+			}
+			res.mu.Unlock()
+			input := bashInput("curl -s https://gone1.example.com/ ; curl -s https://" + tc.second + "/")
+			reqs, out := ic.CheckTargets(ctx, scope, "Bash", input)
+			if out.Code != "" || len(reqs) != 2 {
+				t.Fatalf("check: %+v %+v, want two requests by name", reqs, out)
+			}
+			ch := make(chan TargetResult, 1)
+			go func() { ch <- ic.RequestTargets(ctx, scope, "Bash", input, reqs, nil) }()
+			got := promptResult(t, ch)
+			if got.Code != TargetResolveFailed || got.Host != "gone1.example.com" {
+				t.Fatalf("turbo call: %+v, want %s for gone1.example.com", got, TargetResolveFailed)
+			}
+			if open := openRows(t, d, scope); len(open) != 0 {
+				t.Fatalf("open requests after the call: %v, want none", open)
+			}
+			if n := allRows(t, d, scope); n != 2 {
+				t.Fatalf("%d target request rows, want two", n)
+			}
+			var status, by string
+			if err := d.QueryRow(`SELECT status, COALESCE(decided_by,'') FROM intercept_pending
+WHERE task_id=$1 AND target_key LIKE $2`, scope.TaskID, tc.second+":%").Scan(&status, &by); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.wantStatus {
+				t.Fatalf("second request = %s by %q, want %s", status, by, tc.wantStatus)
+			}
+			if p := pins(t, d, scope); len(p) != tc.wantPins {
+				t.Fatalf("pins = %+v, want %d", p, tc.wantPins)
+			}
+		})
+	}
+}
