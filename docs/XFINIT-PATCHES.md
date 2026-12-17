@@ -32,9 +32,23 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
+Deployed on ton-ai-pentest: `7fb89b9` (patches A-N) on 2026-12-17 20:28 (UTC+7),
+image `artex:xfinit-7fb89b9`. Only the panel was recreated (`docker compose up -d --no-build
+--no-deps --force-recreate artex`): N touches no runner, worker or proxy code, so the runner
+(still the `artex-runner:xfinit-052f32f` image) and all task workers and egress proxies kept
+running. Rollback image `artex:xfinit-fe35e7c`. Backup: `~/artex-backups/pre-n-20261217-2010`.
+The first start failed in a loop: `prepare exec privilege failed ... share the run directories
+with the executor group: out: tls: fwd_4.sock: no such device or address`. Task 66 had left 12
+stale Unix socket files in `data/tasks/66/i15550/out/tls/` (2026-12-12, no listener), and the
+startup permission walk (`shareWithExecGroup` in `server/execpriv_unix.go`, the same code in
+fe35e7c and upstream main) opens every entry, which fails with ENXIO on a socket. The sockets
+were deleted (list in the backup folder, `task66-stale-sockets.txt`) and the panel started.
+Until that walk skips sockets and FIFOs, any panel restart fails the same way when a task
+leaves a socket in its run directory: check `find data -type s` before a restart.
+
+Previous deploy: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
 image `artex:xfinit-fe35e7c` (only the panel was recreated; the runner was left as it was);
 rollback image `artex:xfinit-a80949a`. Backup: `~/artex-backups/pre-m-20261211-1443`.
 In the same deploy the worker prompt in `agent_prompts` was restored to the current built-in
