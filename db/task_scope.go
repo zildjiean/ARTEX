@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"sort"
 	"strconv"
@@ -55,10 +56,28 @@ func ipToHostCIDR(ip string) string {
 	if p == nil {
 		return ""
 	}
-	if p.To4() != nil {
-		return ip + "/32"
+	if v4 := p.To4(); v4 != nil {
+		// An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is the IPv4 host: the
+		// cidr cast rejects the IPv6 spelling with /32.
+		return v4.String() + "/32"
 	}
-	return ip + "/128"
+	return p.String() + "/128"
+}
+
+// canonicalScopeNet returns the network of an ip/cidr scope value in the form
+// PostgreSQL stores it, and the kind its prefix length implies: a full-length
+// prefix (/32, /128) is "ip", anything wider "cidr". Host bits right of the mask
+// are dropped (192.168.1.10/24 is 192.168.1.0/24) and an IPv4-mapped IPv6
+// prefix becomes its IPv4 form. ok is false when value is not a prefix.
+func canonicalScopeNet(value string) (netStr, kind string, ok bool) {
+	_, ipnet, err := net.ParseCIDR(strings.TrimSpace(value))
+	if err != nil {
+		return "", "", false
+	}
+	if ones, bits := ipnet.Mask.Size(); ones == bits {
+		return ipnet.String(), "ip", true
+	}
+	return ipnet.String(), "cidr", true
 }
 
 // upsertTaskScope inserts one scope row idempotently (uq_task_scope). A duplicate is
@@ -66,6 +85,15 @@ func ipToHostCIDR(ip string) string {
 func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
+	}
+	if (ts.Kind == "ip" || ts.Kind == "cidr") && ts.Net != "" {
+		// Every write path (agent, auto, operator, manual assets page) stores one
+		// spelling and one kind per network. The unique key includes the kind, so
+		// a cidr /32 next to an ip row for the same host would be a second grant
+		// that an operator revoking the row they see leaves open.
+		if n, k, ok := canonicalScopeNet(ts.Net); ok {
+			ts.Net, ts.Kind = n, k
+		}
 	}
 	var domainVal, netVal, companyVal, valueVal any
 	if ts.Domain != "" {
@@ -249,19 +277,14 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		_, ipNet, err := net.ParseCIDR(v)
-		if err != nil {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
-		}
 		// A single-host prefix (/32, /128) is an ip row, the kind insertAssets and a
 		// bare address get, so approving "203.0.113.7/32" from the scope banner hits
 		// the agent's existing ip row instead of adding a cidr row beside it.
-		if ones, bits := ipNet.Mask.Size(); ones == bits {
-			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
+		n, k, ok := canonicalScopeNet(v)
+		if !ok {
+			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		ts.Net = v
+		ts.Net, ts.Kind = n, k
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
@@ -308,19 +331,45 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 }
 
 // approveSameNetRows marks every ip/cidr row of the task with exactly this net
-// approved_by_operator, as the operator upsert does with the row it hits.
+// approved_by_operator, as the operator upsert does with the row it hits. New
+// writes store one row per net (upsertTaskScopeResult); this catches twins
+// written before that. DeleteTaskScope removes such twins together, so a revoke
+// still closes egress for the net.
 func (s *AssetStore) approveSameNetRows(taskID int64, cidr string) error {
 	const q = `
 UPDATE task_scope SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE task_id = $1 AND kind IN ('ip', 'cidr') AND net = $2::cidr
-  AND (approved_by_operator IS NOT TRUE OR COALESCE(expanded, FALSE))`
-	var err error
+  AND (approved_by_operator IS NOT TRUE OR COALESCE(expanded, FALSE))
+RETURNING id`
+	var (
+		rows *sql.Rows
+		err  error
+	)
 	if s.tx != nil {
-		_, err = s.tx.Exec(q, taskID, cidr)
+		rows, err = s.tx.Query(q, taskID, cidr)
 	} else {
-		_, err = s.db.Exec(q, taskID, cidr)
+		rows, err = s.db.Query(q, taskID, cidr)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		slog.Info("[scope] operator approval also approved rows for the same net",
+			"task_id", taskID, "net", cidr, "row_ids", ids)
+	}
+	return nil
 }
 
 // isScopeExpansion reports whether adding candidate widens an already-declared
@@ -408,13 +457,22 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	defer func() { _ = tx.Rollback() }()
 	var kind string
 	var companyID sql.NullInt64
-	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id`, scopeID, taskID).
-		Scan(&kind, &companyID)
+	var netStr sql.NullString
+	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id, net::text`, scopeID, taskID).
+		Scan(&kind, &companyID, &netStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if (kind == "ip" || kind == "cidr") && netStr.Valid && netStr.String != "" {
+		// Egress reads ip and cidr rows alike, so a twin row for the same net (an
+		// ip row next to a cidr /32 written before upserts were normalized) would
+		// keep the net open after the operator revoked the row they saw.
+		if _, err := tx.Exec(`DELETE FROM task_scope WHERE task_id=$1 AND kind IN ('ip','cidr') AND net=$2::cidr`, taskID, netStr.String); err != nil {
+			return false, err
+		}
 	}
 	if kind == "company" && companyID.Valid {
 		if _, err := tx.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND company_id=$2`, taskID, companyID.Int64); err != nil {

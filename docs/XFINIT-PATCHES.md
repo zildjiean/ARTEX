@@ -86,6 +86,14 @@ Deploy notes (ton-ai-pentest):
   existing row, and it also approves any other ip/cidr row of the task with the same net. The
   banner drops unapproved ip/cidr rows inside an approved own ip/cidr row and domain rows equal to
   or under an approved own root_domain/subdomain row (egress already admits them). Egress unchanged.
+  QA round 1 fixes: every task_scope write stores one canonical net and kind (`canonicalScopeNet`
+  in `upsertTaskScopeResult`, as upstream d62df866: /32 and /128 are kind ip, host bits dropped,
+  `::ffff:a.b.c.d` stored as IPv4), so the manual assets page no longer adds a cidr /32 twin;
+  revoking an ip/cidr row also deletes the task's other ip/cidr rows with the same net, so egress
+  closes even for legacy twins; promoting twins is logged (`[scope] operator approval also approved
+  rows for the same net`). The banner parses nets as upstream 63a281f5/a7464a3a (IPv6 as networks,
+  malformed nets hide nothing) and a wider grant hides rows only when `enforceableGrant` accepts it
+  (not overlapping private, loopback, documentation, NAT64 or mapped ranges); an exact same net always hides.
   At the next upstream merge, resolve conflicts in `db/task_scope.go` and `web/src/lib/scope-approval.ts`
   in favour of upstream (it has the same ip/cidr fix) and re-apply only the domain-row check.
 - Patch M: workers never see the task goal text, so the general assessment rules are a

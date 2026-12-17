@@ -238,18 +238,82 @@ test("an unapproved ip row inside an approved ip or cidr row is not listed", () 
     [
       row({ id: 37674, kind: "ip", net: "203.170.18.34/32", source: "auto" }),
       row({ id: 37678, kind: "cidr", net: "203.170.18.34/32", source: "manual", approved_by_operator: true }),
-      row({ id: 3, kind: "ip", net: "10.1.2.3/32" }),
-      row({ id: 4, kind: "cidr", net: "10.1.0.0/16", approved_by_operator: true }),
-      row({ id: 5, kind: "cidr", net: "10.1.4.0/24" }),
-      row({ id: 6, kind: "ip", net: "10.2.0.1/32" }),
-      row({ id: 7, kind: "cidr", net: "10.0.0.0/8" }),
+      row({ id: 3, kind: "ip", net: "198.51.100.3/32" }),
+      row({ id: 4, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+      row({ id: 5, kind: "cidr", net: "198.51.100.128/25" }),
+      row({ id: 6, kind: "ip", net: "198.51.101.1/32" }),
+      row({ id: 7, kind: "cidr", net: "198.51.0.0/16" }),
     ],
     "7",
   );
   assert.deepEqual(
     pending.map((p) => p.value),
-    ["10.2.0.1/32", "10.0.0.0/8"],
+    ["198.51.101.1/32", "198.51.0.0/16"],
   );
+});
+
+test("a wider grant the sandbox may drop hides only rows with exactly its net", () => {
+  // 10.0.0.0/8 and 2001:db8::/32 overlap ranges a backend refuses (upstream enforceableGrant).
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "10.1.0.0/16", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "10.1.2.3/32" }),
+      row({ id: 3, kind: "cidr", net: "10.1.0.0/16", source: "auto" }),
+      row({ id: 4, kind: "cidr", net: "2001:db8::/64", approved_by_operator: true }),
+      row({ id: 5, kind: "ip", net: "2001:db8::1/128" }),
+      row({ id: 6, kind: "ip", net: "10.9.9.9/32", approved_by_operator: true }),
+      row({ id: 7, kind: "cidr", net: "10.9.9.9/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["10.1.2.3/32", "2001:db8::1/128"],
+  );
+});
+
+test("IPv6 rows are compared as networks, not as text", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "2a00:1450:4001::/48", approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "2a00:1450:4001::1/128" }),
+      row({ id: 3, kind: "ip", net: "2A00:1450:4001:0000:0000:0000:0000:00ff/128" }),
+      row({ id: 4, kind: "ip", net: "2a00:1450:4002::1/128" }),
+      row({ id: 5, kind: "ip", net: "2a03:2880::1/128", approved_by_operator: true }),
+      row({ id: 6, kind: "cidr", net: "2a03:2880:0:0:0:0:0:1/128" }),
+      row({ id: 7, kind: "cidr", net: "2a00:1450::/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["2a00:1450:4002::1/128", "2a00:1450::/32"],
+  );
+});
+
+test("a malformed net hides nothing and is not hidden", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.7/", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "198.51.100.0/33", approved_by_operator: true }),
+      row({ id: 3, kind: "cidr", net: "203.0.113.0/24", approved_by_operator: true }),
+      row({ id: 4, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 5, kind: "ip", net: "203.0.113.7/" }),
+      row({ id: 6, kind: "ip", net: "203.0.113.7 /32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["198.51.100.7/32", "203.0.113.7/", "203.0.113.7 /32"],
+  );
+});
+
+test("an IPv4-mapped grant hides only its own net", () => {
+  const approved = [{ kind: "cidr", value: "::ffff:198.51.100.0/120" }];
+  assert.equal(approvedRowCovering({ kind: "ip", value: "198.51.100.7/32" }, approved), false);
+  assert.equal(approvedRowCovering({ kind: "ip", value: "::ffff:198.51.100.7/128" }, approved), false);
+  assert.equal(approvedRowCovering({ kind: "cidr", value: "::ffff:198.51.100.0/120" }, approved), true);
 });
 
 test("an unapproved domain row under an approved root_domain or subdomain row is not listed", () => {
@@ -274,18 +338,18 @@ test("an unapproved domain row under an approved root_domain or subdomain row is
 test("an approved row only hides rows its egress covers: inherited and expanded rows do not", () => {
   const pending = pendingScopeApprovals(
     [
-      row({ id: 1, task_id: 3, kind: "cidr", net: "10.9.0.0/16", approved_by_operator: true }),
-      row({ id: 2, kind: "cidr", net: "10.8.0.0/16", approved_by_operator: true, expanded: true }),
-      row({ id: 3, kind: "ip", net: "10.9.1.1/32" }),
-      row({ id: 4, kind: "ip", net: "10.8.1.1/32" }),
+      row({ id: 1, task_id: 3, kind: "cidr", net: "198.18.0.0/16", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "203.0.0.0/16", approved_by_operator: true, expanded: true }),
+      row({ id: 3, kind: "ip", net: "198.18.1.1/32" }),
+      row({ id: 4, kind: "ip", net: "203.0.1.1/32" }),
       row({ id: 5, kind: "subdomain", domain: "api.example.com" }),
-      row({ id: 6, kind: "cidr", net: "10.7.0.0/16", approved_by_operator: true }),
+      row({ id: 6, kind: "cidr", net: "1.2.0.0/16", approved_by_operator: true }),
     ],
     "7",
   );
   assert.deepEqual(
     pending.map((p) => p.value),
-    ["10.9.1.1/32", "10.8.1.1/32", "api.example.com"],
+    ["198.18.1.1/32", "203.0.1.1/32", "api.example.com"],
   );
 });
 
