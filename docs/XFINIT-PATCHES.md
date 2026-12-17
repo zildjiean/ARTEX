@@ -9,7 +9,8 @@ patches below.
   only when upstream has merged it or an equivalent.
 - Upstream PRs: the open PRs listed below stay as they are. No new upstream PRs
   are opened; new fixes (H, I and later ones) live on fork branches and on
-  `xfinit/patched` only.
+  `xfinit/patched` only. Exception: patch O also went upstream (BaaRai/ARTEX#1661),
+  owner decision 2026-12-17.
 - Deploys: every deploy to ton-ai-pentest is tagged `xfinit-<sha>` on the fork,
   for the deployed commit. The images carry the same tag.
 
@@ -28,6 +29,7 @@ patches below.
 | L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | M | feat(agent): code-owned assessment rules in the worker system prompt (evidence, POE, CVE/EOL, depth); role-proof binding rule in the finding guidance while binding is on | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; upstream fixed the ip/cidr part on its own (BaaRai/ARTEX#1185, a566ce82, 63a281f5, a7464a3a), so take upstream's version at the next upstream merge and keep only the domain-row part |
+| O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | open, independent (same function as #1634, the hard-link fix, which it does not touch); drop it here once upstream merges it or an equivalent |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -47,6 +49,7 @@ fe35e7c and upstream main) opens every entry, which fails with ENXIO on a socket
 were deleted (list in the backup folder, `task66-stale-sockets.txt`) and the panel started.
 Until that walk skips sockets and FIFOs, any panel restart fails the same way when a task
 leaves a socket in its run directory: check `find data -type s` before a restart.
+Patch O fixes this; it is not deployed yet.
 
 Previous deploy: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
 image `artex:xfinit-fe35e7c` (only the panel was recreated; the runner was left as it was);
@@ -110,6 +113,15 @@ Deploy notes (ton-ai-pentest):
   (not overlapping private, loopback, documentation, NAT64 or mapped ranges); an exact same net always hides.
   At the next upstream merge, resolve conflicts in `db/task_scope.go` and `web/src/lib/scope-approval.ts`
   in favour of upstream (it has the same ip/cidr fix) and re-apply only the domain-row check.
+- Patch O: `shareWithExecGroup` (`server/execpriv_unix.go`) opens and shares only regular files
+  and directories. Sockets, FIFOs and device nodes are skipped by their `ReadDir` type (`Lstat`
+  for a walk root), never opened and left unchanged, so a stale socket such as task 66's
+  `out/tls/fwd_4.sock` no longer fails `prepare exec privilege` (ENXIO) and the panel starts.
+  Symlinks keep their handling (group on the link only). An entry that vanishes or turns into a
+  socket or FIFO during the walk is logged (`[exec] permission walk: skipped ...`) and the walk
+  is left unrecorded in the permission cache, so the next start walks it again. Regular files,
+  directories and the hard-link refusal are unchanged. Once O is deployed, the
+  `find data -type s` check before a restart is no longer needed.
 - Patch M: workers never see the task goal text, so the general assessment rules are a
   code tail of the worker system prompt (after the untrusted-content block, in the static
   cached part); a DB-edited worker body cannot drop them, and operation constraints keep
