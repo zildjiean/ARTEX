@@ -27,7 +27,7 @@ patches below.
 | J | fix(server): close a value-sweep guard pause nobody answers within one planner heartbeat, so the planner re-plans instead of idling | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | M | feat(agent): code-owned assessment rules in the worker system prompt (evidence, POE, CVE/EOL, depth); role-proof binding rule in the finding guidance while binding is on | `xfinit/patched` only | fork only (no upstream PR, by decision) |
-| N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; also proposed upstream |
+| N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; upstream fixed the ip/cidr part on its own (BaaRai/ARTEX#1185, a566ce82, 63a281f5, a7464a3a), so take upstream's version at the next upstream merge and keep only the domain-row part |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -86,6 +86,8 @@ Deploy notes (ton-ai-pentest):
   existing row, and it also approves any other ip/cidr row of the task with the same net. The
   banner drops unapproved ip/cidr rows inside an approved own ip/cidr row and domain rows equal to
   or under an approved own root_domain/subdomain row (egress already admits them). Egress unchanged.
+  At the next upstream merge, resolve conflicts in `db/task_scope.go` and `web/src/lib/scope-approval.ts`
+  in favour of upstream (it has the same ip/cidr fix) and re-apply only the domain-row check.
 - Patch M: workers never see the task goal text, so the general assessment rules are a
   code tail of the worker system prompt (after the untrusted-content block, in the static
   cached part); a DB-edited worker body cannot drop them, and operation constraints keep
