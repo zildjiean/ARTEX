@@ -29,14 +29,25 @@ patches below.
 | L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | M | feat(agent): code-owned assessment rules in the worker system prompt (evidence, POE, CVE/EOL, depth); role-proof binding rule in the finding guidance while binding is on | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; upstream fixed the ip/cidr part on its own (BaaRai/ARTEX#1185, a566ce82, 63a281f5, a7464a3a), so take upstream's version at the next upstream merge and keep only the domain-row part |
-| O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | open, independent (same function as #1634, the hard-link fix, which it does not touch); drop it here once upstream merges it or an equivalent |
+| O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | open, independent (same function as #1634, the hard-link fix, which it does not touch); drop it here once upstream merges it or an equivalent; fork PR zildjiean/ARTEX#2 (squash b710bd7) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `7fb89b9` (patches A-N) on 2026-12-17 20:28 (UTC+7),
+Deployed on ton-ai-pentest: `b710bd7` (patches A-O) on 2026-12-17 22:16 (UTC+7),
+image `artex:xfinit-b710bd7`. Only the panel was recreated (`docker compose up -d --no-build
+--no-deps --force-recreate artex`): O touches no runner, worker or proxy code, so the runner
+(still `artex-runner:xfinit-052f32f`) and all task workers and egress proxies kept running.
+Rollback image `artex:xfinit-7fb89b9`. Backup: `~/artex-backups/pre-o-20261217-2212`.
+`find data -type s` found no socket before the deploy, so one synthetic stale socket
+(`data/tasks/66/i15550/o-patch-test.sock`, root, no listener) was placed directly in a run
+directory to force a re-walk. The panel started first time with it present (`run-directory
+permissions: reused=5143 migrated=17`, no restart, no error), the socket kept its mode, and it
+was removed afterwards. The `find data -type s` check before a restart is no longer needed.
+
+Previous deploy: `7fb89b9` (patches A-N) on 2026-12-17 20:28 (UTC+7),
 image `artex:xfinit-7fb89b9`. Only the panel was recreated (`docker compose up -d --no-build
 --no-deps --force-recreate artex`): N touches no runner, worker or proxy code, so the runner
 (still the `artex-runner:xfinit-052f32f` image) and all task workers and egress proxies kept
@@ -49,9 +60,9 @@ fe35e7c and upstream main) opens every entry, which fails with ENXIO on a socket
 were deleted (list in the backup folder, `task66-stale-sockets.txt`) and the panel started.
 Until that walk skips sockets and FIFOs, any panel restart fails the same way when a task
 leaves a socket in its run directory: check `find data -type s` before a restart.
-Patch O fixes this; it is not deployed yet.
+Patch O fixes this (deployed in b710bd7).
 
-Previous deploy: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
+Earlier deploy: `fe35e7c` (patches A-M) on 2026-12-11 14:45 (UTC+7),
 image `artex:xfinit-fe35e7c` (only the panel was recreated; the runner was left as it was);
 rollback image `artex:xfinit-a80949a`. Backup: `~/artex-backups/pre-m-20261211-1443`.
 In the same deploy the worker prompt in `agent_prompts` was restored to the current built-in
