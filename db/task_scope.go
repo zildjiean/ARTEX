@@ -245,15 +245,21 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		v := value
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
-			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
 		}
-		if _, _, err := net.ParseCIDR(v); err != nil {
+		_, ipNet, err := net.ParseCIDR(v)
+		if err != nil {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+		// A single-host prefix (/32, /128) is an ip row, the kind insertAssets and a
+		// bare address get, so approving "203.0.113.7/32" from the scope banner hits
+		// the agent's existing ip row instead of adding a cidr row beside it.
+		if ones, bits := ipNet.Mask.Size(); ones == bits {
+			ts.Kind = "ip"
+		} else {
+			ts.Kind = "cidr"
 		}
 		ts.Net = v
 	case "icp", "keyword":
@@ -277,6 +283,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
+	if approvedByOperator && ts.Net != "" {
+		// The upsert key includes the kind, so an older row for the same net under the
+		// other kind (an ip row next to a cidr /32 row) is not the conflicting row.
+		// Approve it too: the operator approved this net, and a row left unapproved
+		// would keep asking for the approval. Egress reads ip and cidr rows alike.
+		if err := s.approveSameNetRows(taskID, ts.Net); err != nil {
+			return ts, fmt.Errorf("approve rows for the same net: %w", err)
+		}
+	}
 	if approvedByOperator && ts.Kind == "company" && ts.CompanyID != nil {
 		// Freeze the inventory this approval covers. The sandbox proxy reads the
 		// snapshot, so a later agent write to company_scope cannot widen it.
@@ -290,6 +305,22 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 	}
 	return ts, nil
+}
+
+// approveSameNetRows marks every ip/cidr row of the task with exactly this net
+// approved_by_operator, as the operator upsert does with the row it hits.
+func (s *AssetStore) approveSameNetRows(taskID int64, cidr string) error {
+	const q = `
+UPDATE task_scope SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
+WHERE task_id = $1 AND kind IN ('ip', 'cidr') AND net = $2::cidr
+  AND (approved_by_operator IS NOT TRUE OR COALESCE(expanded, FALSE))`
+	var err error
+	if s.tx != nil {
+		_, err = s.tx.Exec(q, taskID, cidr)
+	} else {
+		_, err = s.db.Exec(q, taskID, cidr)
+	}
+	return err
 }
 
 // isScopeExpansion reports whether adding candidate widens an already-declared

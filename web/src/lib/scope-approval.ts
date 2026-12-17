@@ -33,7 +33,9 @@ export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["ki
 
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
 // an approved row inherited from a source task grants nothing, so it must not mask a pending
-// own row. A key approved here still clears identical inherited rows from the list.
+// own row. A key approved here still clears identical inherited rows from the list, and so
+// does an approved ip/cidr or domain row whose egress already admits the target
+// (approvedRowCovering): approving it again would open nothing new.
 export function pendingScopeApprovals(
   rows: TaskScopeRow[],
   taskId: string,
@@ -41,10 +43,13 @@ export function pendingScopeApprovals(
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const approvedTargets: { kind: TaskScopeRow["kind"]; value: string }[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
-    if (target) approved.add(`${target.kind}:${target.value}`);
+    if (!target) continue;
+    approved.add(`${target.kind}:${target.value}`);
+    approvedTargets.push(target);
   }
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
@@ -54,6 +59,7 @@ export function pendingScopeApprovals(
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
     if (approved.has(key) || seen.has(key)) continue;
+    if (approvedRowCovering(target, approvedTargets)) continue;
     seen.add(key);
     pending.push({
       key,
@@ -100,6 +106,38 @@ export function allowRuleCovering(
     }
   }
   return undefined;
+}
+
+// approvedRowCovering reports whether an approved own scope row already opens egress
+// for target. The worker's allowlist reads approved ip and cidr rows alike as an
+// address range, and approved root_domain and subdomain rows as a domain the proxy
+// matches with its subdomains (db/task_scope_egress.go, sandbox/policy.go
+// domainAllowed). So an unapproved ip row 203.0.113.7/32 is covered by an approved
+// cidr row with the same net, and api.example.com by an approved example.com row.
+export function approvedRowCovering(
+  target: { kind: TaskScopeRow["kind"]; value: string },
+  approved: { kind: TaskScopeRow["kind"]; value: string }[],
+): boolean {
+  for (const row of approved) {
+    switch (target.kind) {
+      case "root_domain":
+      case "subdomain": {
+        if (row.kind !== "root_domain" && row.kind !== "subdomain") break;
+        const domain = row.value.trim().toLowerCase().replace(/\.$/, "");
+        const host = target.value.trim().toLowerCase().replace(/\.$/, "");
+        if (domain && (host === domain || host.endsWith(`.${domain}`))) return true;
+        break;
+      }
+      case "ip":
+      case "cidr":
+        if (row.kind !== "ip" && row.kind !== "cidr") break;
+        if (cidrContains(row.value.trim().toLowerCase(), target.value.trim().toLowerCase())) return true;
+        break;
+      default:
+        break;
+    }
+  }
+  return false;
 }
 
 // cidrContains reports whether the address or range inner lies inside outer.

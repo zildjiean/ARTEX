@@ -1,4 +1,9 @@
-import { allowRuleCovering, pendingScopeApprovals, scopeApprovalTarget } from "@/lib/scope-approval";
+import {
+  allowRuleCovering,
+  approvedRowCovering,
+  pendingScopeApprovals,
+  scopeApprovalTarget,
+} from "@/lib/scope-approval";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -224,4 +229,69 @@ test("allow rule coverage follows the egress proxy", () => {
 test("no allow rules leaves every row pending", () => {
   const listed = pendingScopeApprovals([row({ id: 1, kind: "root_domain", domain: "example.com" })], "7");
   assert.equal(listed[0].coveredBy, undefined);
+});
+
+// ton-ai-pentest task 89: the agent's ip row stayed listed after the operator's approval
+// landed in a separate cidr row with the same net.
+test("an unapproved ip row inside an approved ip or cidr row is not listed", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 37674, kind: "ip", net: "203.170.18.34/32", source: "auto" }),
+      row({ id: 37678, kind: "cidr", net: "203.170.18.34/32", source: "manual", approved_by_operator: true }),
+      row({ id: 3, kind: "ip", net: "10.1.2.3/32" }),
+      row({ id: 4, kind: "cidr", net: "10.1.0.0/16", approved_by_operator: true }),
+      row({ id: 5, kind: "cidr", net: "10.1.4.0/24" }),
+      row({ id: 6, kind: "ip", net: "10.2.0.1/32" }),
+      row({ id: 7, kind: "cidr", net: "10.0.0.0/8" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["10.2.0.1/32", "10.0.0.0/8"],
+  );
+});
+
+test("an unapproved domain row under an approved root_domain or subdomain row is not listed", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com", approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "api.example.com" }),
+      row({ id: 3, kind: "root_domain", domain: "example.com", source: "auto" }),
+      row({ id: 4, kind: "subdomain", domain: "portal.acme.test", approved_by_operator: true }),
+      row({ id: 5, kind: "subdomain", domain: "a.portal.acme.test" }),
+      row({ id: 6, kind: "subdomain", domain: "acme.test" }),
+      row({ id: 7, kind: "subdomain", domain: "badexample.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["acme.test", "badexample.com"],
+  );
+});
+
+test("an approved row only hides rows its egress covers: inherited and expanded rows do not", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, task_id: 3, kind: "cidr", net: "10.9.0.0/16", approved_by_operator: true }),
+      row({ id: 2, kind: "cidr", net: "10.8.0.0/16", approved_by_operator: true, expanded: true }),
+      row({ id: 3, kind: "ip", net: "10.9.1.1/32" }),
+      row({ id: 4, kind: "ip", net: "10.8.1.1/32" }),
+      row({ id: 5, kind: "subdomain", domain: "api.example.com" }),
+      row({ id: 6, kind: "cidr", net: "10.7.0.0/16", approved_by_operator: true }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["10.9.1.1/32", "10.8.1.1/32", "api.example.com"],
+  );
+});
+
+test("approvedRowCovering matches IPv6 only on the same address", () => {
+  const approved = [{ kind: "ip", value: "2001:db8::1/128" }];
+  assert.equal(approvedRowCovering({ kind: "ip", value: "2001:db8::1/128" }, approved), true);
+  assert.equal(approvedRowCovering({ kind: "ip", value: "2001:db8::2/128" }, approved), false);
+  assert.equal(approvedRowCovering({ kind: "subdomain", value: "2001:db8::1" }, approved), false);
 });
