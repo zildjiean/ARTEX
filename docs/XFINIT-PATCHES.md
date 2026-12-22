@@ -94,12 +94,20 @@ Deploy notes:
   attempt has called a tool. Before taking the upstream version, check that the pool
   and bound-profile fallback settings are on, or a bound Goal Decomposer stops failing over.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
-  or URL), else from the first URL in its description and goal. A domain or IP before that
-  URL wins only when the text calls it the target (`*.`, "target", "pentest of"); a path, file
-  or product name before the URL does not (review of BaaRai/ARTEX#1273).
+  or URL), else from the earliest URL, IP or domain in its description and goal. The form
+  does not matter: a domain before an IP wins ("Scan example.com from 10.0.0.5"), an IP
+  before a domain wins too. A candidate is passed over only for what stands right next to it:
+  a page or path (`/login.php`), a mail address, a name served from the URL after it
+  ("login.do at https://…"), or an exclusion ("do not use", "exclude"). If all are passed
+  over, the earliest is used. A URL on the chosen name replaces it only after "start at".
+  Thai needs no target word (`เป้าหมาย`), as order decides; the exclusions (`ห้าม`, `อย่า`,
+  `ไม่ต้อง`, `ยกเว้น`, `ไม่รวม`), `ที่`/`บน` before a URL and `เริ่มที่`/`เริ่มจาก` are recognised.
+  Names in .md, .py and .sh are hosts only under a registry label (`www.example.com.py`) and
+  only when nothing else is named; .zip names are always files.
   The upstream PR differs from this branch, also from its review: the global and task
   intercept rules decide first, so a denied target is never seeded; a permitted target in the
-  text goes before an exact allow rule; the start-up fingerprint uses the seeded URL.
+  text goes before an exact allow rule; its text parser puts a URL first; the start-up
+  fingerprint uses the seeded URL.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.
 - Patch G: the planner round input carries a "Sandbox egress denials" block

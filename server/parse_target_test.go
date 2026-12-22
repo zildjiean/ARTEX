@@ -1,6 +1,8 @@
 package server
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -79,6 +81,58 @@ func TestParseTargetPrefersURLOverIncidentalNames(t *testing.T) {
 	}
 	if _, h, _, ok := parseTarget("Summarise README.md and config.yml"); ok {
 		t.Errorf("file names only: got target %q", h)
+	}
+}
+
+// The earliest name in the text is the target unless its own surroundings say
+// otherwise, whatever its form, its language and the length of the text.
+func TestParseTargetKeepsEarliestTarget(t *testing.T) {
+	cases := []struct{ text, want string }{
+		// A later excluded or reference URL is not the target.
+		{"Scan example.com, do not use https://dns.google", "https://example.com:443"},
+		{"No, target example.com; https://dns.google", "https://example.com:443"},
+		{"Scan example.com and https://dns.google", "https://example.com:443"},
+		{"Scan example.com with resolver at https://dns.google", "https://example.com:443"},
+		{"Scan example.com; docs at https://docs.example.com", "https://example.com:443"},
+		{"Target " + strings.Repeat("x", 250) + " example.com https://dns.google", "https://example.com:443"},
+		// Neither is a later IP; an earlier one is.
+		{"Scan example.com from 10.0.0.5", "https://example.com:443"},
+		{"Pentest example.com using resolver 10.0.0.5", "https://example.com:443"},
+		{"Test example.com and 10.0.0.5", "https://example.com:443"},
+		{"Test 10.0.0.5 and example.com", "http://10.0.0.5:80"},
+		// Only the excluded names are passed over.
+		{"exclude admin.example.com, target app.example.com; resolver https://dns.google", "https://app.example.com:443"},
+		{"Exclude a.example.com, b.example.com and c.example.com; target example.org", "https://example.org:443"},
+		{"Do not use https://dns.google, scan example.com", "https://example.com:443"},
+		{"Do not target example.com", "https://example.com:443"},
+		// A limit on an action, a part of a site or a double negation excludes no host.
+		{"Do not scan example.com at night; resolver https://dns.google", "https://example.com:443"},
+		{"Exclude example.com/admin; resolver https://dns.google", "https://example.com:443"},
+		{"Do not test https://example.com/admin. Resolver https://dns.google", "https://example.com:443"},
+		{"Do not exclude example.com; resolver https://dns.google", "https://example.com:443"},
+		{"Target example.com, do not start at https://app.example.com", "https://example.com:443"},
+		// Thai.
+		{"เป้าหมาย example.com ใช้ resolver https://dns.google/dns-query", "https://example.com:443"},
+		{"ทดสอบ example.com จาก 10.0.0.5 ห้ามใช้ https://dns.google", "https://example.com:443"},
+		{"ยกเว้น admin.example.com, เป้าหมาย app.example.com; resolver https://dns.google", "https://app.example.com:443"},
+		{"ห้ามทดสอบ example.org ให้ทดสอบ https://shop.example.com", "https://shop.example.com:443"},
+		{"ทดสอบ SQLi ที่ /login.php บน http://juiceshop:3000", "http://juiceshop:3000"},
+		// Pages, paths and mail addresses, but not other names after a slash or @.
+		{"Check login.php for SQLi. Site: http://juiceshop:3000", "http://juiceshop:3000"},
+		{"Contact john.smith@example.org, target example.com", "https://example.com:443"},
+		{"ssh root@host.example.com, docs https://example.org", "https://host.example.com:443"},
+		{"Scan wss://ws.example.com, docs https://example.org", "https://ws.example.com:443"},
+		{"Scan dev/staging.example.com, docs https://example.org", "https://staging.example.com:443"},
+		{"app.example.com staging on https://juiceshop:3000", "https://juiceshop:3000"},
+		// A name that may be a file gives way to any other.
+		{"Read www.example.com.md, then test http://juiceshop:3000", "http://juiceshop:3000"},
+		{"Read report.final.md, unpack example.com.zip", "://:0"},
+	}
+	for _, c := range cases {
+		scheme, host, port, _ := parseTarget(c.text)
+		if got := fmt.Sprintf("%s://%s:%d", scheme, host, port); got != c.want {
+			t.Errorf("parseTarget(%q) = %s, want %s", c.text, got, c.want)
+		}
 	}
 }
 
