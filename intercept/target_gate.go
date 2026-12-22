@@ -603,7 +603,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 	switch ct.Kind {
 	case TargetDomain:
 		h := strings.ToLower(strings.TrimSuffix(ct.Host, "."))
-		if h == "" {
+		if h == "" || db.ImpossibleDomain(h) {
 			return false
 		}
 		for _, g := range grants {

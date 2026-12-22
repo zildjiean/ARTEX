@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/net/idna"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Kinds of target.
@@ -29,12 +29,12 @@ type Target struct {
 // with. A URL of another scheme without an explicit port has port 0.
 var schemePorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 
-// hostProfile maps a name the way a lookup does (case, width, punycode). It is
+// hostASCII maps a name the way a lookup does (case, width, punycode). It uses
 // idna.Lookup, the profile db.CanonicalInterceptDomain applies to asset rules,
 // so a target and a rule written the same way canonicalize the same way. It
 // applies the STD3 rules: a label with an underscore is refused, and
 // normalizeHost then keeps the name lower-cased as written.
-var hostProfile = idna.Lookup
+var hostASCII = db.LookupASCII
 
 // NormalizeTarget parses one target written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
@@ -160,8 +160,10 @@ func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
 		return TargetDomain, h, true
 	}
 	// A name the profile refuses is kept as written: it then fails to resolve and
-	// the call is blocked, instead of passing as a call without a target.
-	if name, err := hostProfile.ToASCII(h); err == nil && name != "" {
+	// the call is blocked, instead of passing as a call without a target. Block
+	// rules match it label by label (db.BlockDomain); grants, pins and exemptions
+	// compare the name as kept here.
+	if name, err := hostASCII(h); err == nil && name != "" {
 		h = name
 	}
 	return TargetDomain, h, true
