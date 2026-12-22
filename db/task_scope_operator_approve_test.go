@@ -5,7 +5,7 @@ import (
 )
 
 // TestOperatorApproveMarksExistingIPRow pins the scope banner approval of an
-// agent-discovered address (ton-ai-pentest task 89): the banner sends the row's
+// agent-discovered address: the banner sends the row's
 // net ("203.0.113.34/32") with kind ip. The operator approval must promote that
 // ip row instead of adding a cidr row beside it, which left the ip row
 // unapproved and kept it in the banner. A legacy cidr /32 row for the same net
