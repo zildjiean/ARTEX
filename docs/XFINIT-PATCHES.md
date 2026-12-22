@@ -31,6 +31,7 @@ patches below.
 | N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; upstream fixed the ip/cidr part on its own (BaaRai/ARTEX#1185, a566ce82, 63a281f5, a7464a3a), so take upstream's version at the next upstream merge and keep only the domain-row part |
 | O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | merged upstream (5104e78b); drop it here at the next upstream merge. Fork PR zildjiean/ARTEX#2 (squash b710bd7) |
 | P | fix(db,intercept): domain block rules match an internationalized name label by label when IDNA refuses one of its labels; allow rules, grants and exemptions do not widen | fork `zildjiean:fix/idn-block-rules` | fork only. Upstream main has the same whole-name fallback (checked at 299b7894), so keep this patch at the next upstream merge |
+| Q | deps: golang.org/x/net v0.64.0 (GO-2026-7051), no other module moves. Needs P: v0.64.0 refuses more names | fork `zildjiean:fix/idn-block-rules` | upstream main already has v0.64.0 (939bda53); drop it here at the next upstream merge |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
