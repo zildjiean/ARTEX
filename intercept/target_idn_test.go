@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -50,5 +51,45 @@ func TestRuleAndTargetSpellingsMeet(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A target with a label the IDNA profile refuses meets a block rule through its
+// other labels, with or without a port, and a URL naming it is gated. Its host
+// stays as written, so grants and exemptions cover what they did before.
+func TestRefusedLabelTargets(t *testing.T) {
+	for _, prefix := range []string{"a_b.", "xn--a.", "ab--c.", "-a.", "ไทยabc_1."} {
+		for _, tail := range []string{"", ".", ":8443"} {
+			raw := "https://" + prefix + "ไทย.example.com" + tail + "/"
+			tg, ok := NormalizeTarget(raw)
+			if !ok || tg.Host != prefix+"ไทย.example.com" {
+				t.Errorf("NormalizeTarget(%q) = %+v, %v; want the host as written", raw, tg, ok)
+				continue
+			}
+			ct := &checkedTarget{Target: tg}
+			for _, kind := range []string{"domain_suffix", "fuzzy_domain"} {
+				r := []db.AssetInterceptRule{{Enabled: true, Kind: kind, Pattern: "xn--o3cw4h.example.com"}}
+				if _, hit := blockRule(r, ct); !hit {
+					t.Errorf("%s rule misses %q", kind, raw)
+				}
+			}
+			if scopeGrantCover([]db.ScopeEgress{{Kind: "domain", Value: "xn--o3cw4h.example.com"}}, ct) {
+				t.Errorf("a punycode grant covers %q", raw)
+			}
+			if prefix == "-a." {
+				continue // not taken from command text, as with an ASCII name
+			}
+			if got := extractDeclared("Bash", []byte(`{"command":"curl `+raw+`"}`)).targets; len(got) != 1 || got[0].Host != tg.Host {
+				t.Errorf("targets of a command with %q = %+v", raw, got)
+			}
+		}
+	}
+}
+
+// No grant covers a name that cannot exist.
+func TestImpossibleNameHasNoGrant(t *testing.T) {
+	ct := &checkedTarget{Target: Target{Kind: TargetDomain, Host: strings.Repeat("ก", 300) + ".example.com"}}
+	if scopeGrantCover([]db.ScopeEgress{{Kind: "domain", Value: "example.com"}}, ct) {
+		t.Error("the grant for example.com covers an over-long label")
 	}
 }

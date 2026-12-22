@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // executeExtraTool is the tool that runs a deferred tool (every MCP tool, and
@@ -317,8 +319,9 @@ func (l *targetList) scan(s string) {
 			scheme, found := string(b[m[2]:m[3]]), false
 			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 				// A host that is not a name ($HOST, a glob) is what the shell or the
-				// client will make of it, which the gate cannot read.
-				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
+				// client will make of it, which the gate cannot read. A name is judged by
+				// its mapped labels, as the block rules are.
+				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(db.BlockDomain(t.Host))) {
 					l.add(t)
 					found = true
 				}
