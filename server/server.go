@@ -2149,49 +2149,97 @@ func trimURLTail(s string) string {
 	return s
 }
 
+var (
+	// reNamedTarget matches text that ends by introducing the next name as the
+	// target: "*.", "target: ", "pentest of the domain ".
+	reNamedTarget = regexp.MustCompile("(?i)(?:\\*\\.|\\b(?:targets?|(?:pentest|penetration test|assessment|audit) of)(?:\\s+(?:is|are|the|domain|host|ip|site))*\\s*[:=]?\\s*)$")
+	reNegation    = regexp.MustCompile(`(?i)\b(?:not|never|no|don't|except|exclud\w*|avoid|skip|without|out[ -]of[ -]scope)\b`)
+	// reLocatedAt matches the text between a name and the URL it is served from:
+	// "login.do at http://...", "acme.com staging on https://...".
+	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
+)
+
+// lastClause returns the end of text that belongs to the same sentence or list
+// item as what follows it.
+func lastClause(text string) string {
+	for _, sep := range []string{". ", ";", "\n"} {
+		if i := strings.LastIndex(text, sep); i >= 0 {
+			text = text[i+len(sep):]
+		}
+	}
+	return text
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 //
-// The earliest candidate in the text wins, whatever its form. A URL used to win
-// over an earlier bare domain, so a goal that names its target as a domain and
-// later mentions a reference URL (a DoH resolver, an OSINT service) seeded that
-// URL as the target. A "domain" that is a file name (report.md, scope.txt) is
-// not a candidate.
+// The first URL wins, then the first IP, then the first domain. A bare name
+// before the first URL goes ahead of it only when the text calls it the target
+// ("Full pentest of *.example.com. Resolve names with DoH at
+// https://dns.google"), and then a URL on that name still wins. Any other name
+// before a URL (a path, a file, a product) leaves the URL first. A "domain" that
+// is a file name (report.md, scope.txt) is not a candidate.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
+	type target struct {
+		scheme, host string
+		port         int
+	}
 	text = strings.TrimSpace(text)
-	best := -1
-	consider := func(at int, sch, h string, p int) {
-		if at < 0 || h == "" || (best >= 0 && at >= best) {
-			return
-		}
-		best, scheme, host, port = at, sch, h, p
-	}
+	var urls, ips, domains []target
+	var named *target
+	namedAt, firstURL := len(text), len(text)
+	masked := []byte(text) // text without its URLs, so their parts are not read as bare names
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
-		m := trimURLTail(text[loc[0]:loc[1]])
-		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
-			sch := strings.ToLower(u.Scheme)
-			consider(loc[0], sch, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(sch)))
-			break // later URLs start later
-		}
-	}
-	if m := reIPPort.FindStringSubmatchIndex(text); m != nil {
-		p := portOr(submatch(text, m, 2), 80)
-		consider(m[0], schemeForPort(p), text[m[2]:m[3]], p)
-	}
-	for _, m := range reDomain.FindAllStringSubmatchIndex(text, -1) {
-		h := strings.ToLower(text[m[2]:m[3]])
-		if looksLikeFileName(h) {
+		raw := trimURLTail(text[loc[0]:loc[1]])
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		if pstr := submatch(text, m, 2); pstr == "" {
-			consider(m[0], "https", h, 443)
-		} else {
-			p := portOr(pstr, 443)
-			consider(m[0], schemeForPort(p), h, p)
+		firstURL = min(firstURL, loc[0])
+		sch := strings.ToLower(u.Scheme)
+		urls = append(urls, target{sch, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(sch))})
+		for i := loc[0]; i < loc[0]+len(raw); i++ {
+			masked[i] = ' '
 		}
-		break
 	}
-	return scheme, host, port, best >= 0
+	add := func(list *[]target, c target, start, end int) {
+		*list = append(*list, c)
+		before := lastClause(text[:start])
+		if start < min(namedAt, firstURL) && reNamedTarget.MatchString(before) && !reNegation.MatchString(before) &&
+			!reLocatedAt.MatchString(text[end:firstURL]) {
+			named, namedAt = &c, start
+		}
+	}
+	for _, m := range reIPPort.FindAllSubmatchIndex(masked, -1) {
+		p := portOr(submatch(text, m, 2), 80)
+		add(&ips, target{schemeForPort(p), text[m[2]:m[3]], p}, m[0], m[1])
+	}
+	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
+		c := target{"https", strings.ToLower(text[m[2]:m[3]]), 443}
+		if looksLikeFileName(c.host) {
+			continue
+		}
+		if pstr := submatch(text, m, 2); pstr != "" {
+			c.port = portOr(pstr, 443)
+			c.scheme = schemeForPort(c.port)
+		}
+		add(&domains, c, m[0], m[1])
+	}
+	all := slices.Concat(urls, ips, domains)
+	if named != nil {
+		first := *named
+		for _, u := range urls {
+			if u.host == named.host || strings.HasSuffix(u.host, "."+named.host) {
+				first = u
+				break
+			}
+		}
+		all = []target{first}
+	}
+	if len(all) == 0 {
+		return "", "", 0, false
+	}
+	return all[0].scheme, all[0].host, all[0].port, true
 }
 
 // submatch returns capture group n of a FindStringSubmatchIndex result, or "".
@@ -2215,7 +2263,14 @@ var fileNameSuffixes = map[string]bool{
 
 func looksLikeFileName(host string) bool {
 	i := strings.LastIndexByte(host, '.')
-	return i >= 0 && fileNameSuffixes[host[i+1:]]
+	if i < 0 || !fileNameSuffixes[host[i+1:]] {
+		return false
+	}
+	switch host[i+1:] {
+	case "md", "py", "sh", "zip": // also TLDs: www.example.com.py is a host
+		return !strings.Contains(host[:i], ".")
+	}
+	return true
 }
 
 func portOr(s string, d int) int {

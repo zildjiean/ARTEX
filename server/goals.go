@@ -446,7 +446,8 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 				emit(db.Activity{Worker: "planner", Kind: "text",
 					Summary: fmt.Sprintf("Goal decomposition was refused by %s (%v); retrying once on %s", from, err, to)})
 			}
-			decomposed, err = agent.DecomposeGoalsWithProvider(fbCtx, fbRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, fbRuntime.nonStreaming(), fbRuntime.maxTokens(), emit)
+			cfg, ok := fbRuntime.activeCfgFor(fbCtx) // the fallback profile, not the refusing one
+			decomposed, err = agent.DecomposeGoalsWithProvider(fbCtx, fbRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, ok && !cfg.Stream, cfg.MaxTokens, emit)
 		}
 	}
 	s.engine.EndLLMCall(t.ID)
