@@ -32,6 +32,7 @@ patches below.
 | O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | merged upstream (5104e78b); drop it here at the next upstream merge. Fork PR zildjiean/ARTEX#2 (squash b710bd7) |
 | P | fix(db,intercept): domain block rules match an internationalized name label by label when IDNA refuses one of its labels; allow rules, grants and exemptions do not widen | fork `zildjiean:fix/idn-block-rules` | fork only. Upstream main has the same whole-name fallback (checked at 299b7894), so keep this patch at the next upstream merge |
 | Q | deps: golang.org/x/net v0.64.0 (GO-2026-7051), no other module moves. Needs P: v0.64.0 refuses more names | fork `zildjiean:fix/idn-block-rules` | upstream main already has v0.64.0 (939bda53); drop it here at the next upstream merge |
+| R | deps: Go 1.26.12 in go.mod and the Dockerfiles; the govulncheck CI job scans with the go.mod version instead of the latest stable Go | fork `zildjiean:chore/go-1.26.12` | upstream main already builds its images on 1.26.12 (b8af973e, same digest) but still has `go 1.26.11` in go.mod and scans with stable; keep the go.mod and CI parts at the next upstream merge |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 

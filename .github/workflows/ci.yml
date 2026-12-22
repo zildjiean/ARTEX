@@ -178,10 +178,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The official action uses the Go version declared by go.mod and reports
-      # only vulnerabilities reachable from this module's packages.
+      # Scan with the Go version go.mod declares, the one the images are built
+      # with. The action's go-version-input defaults to "stable" and would win
+      # over go-version-file, so it is emptied. Only vulnerabilities reachable
+      # from this module's packages are reported.
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
         with:
+          go-version-input: ''
           go-version-file: go.mod
           go-package: ./...
 
