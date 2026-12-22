@@ -11,7 +11,7 @@ patches below.
   are opened; new fixes (H, I and later ones) live on fork branches and on
   `xfinit/patched` only. Exception: patch O also went upstream (BaaRai/ARTEX#1661),
   owner decision 2026-12-17.
-- Deploys: every deploy to ton-ai-pentest is tagged `xfinit-<sha>` on the fork,
+- Deploys: every deploy to the deployment host is tagged `xfinit-<sha>` on the fork,
   for the deployed commit. The images carry the same tag.
 
 | # | Patch | Upstream PR | Status |
@@ -36,7 +36,7 @@ Base at last update: upstream `f2723d4` (2026-12-11).
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
 `xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on ton-ai-pentest: `b710bd7` (patches A-O) on 2026-12-17 22:16 (UTC+7),
+Deployed on the deployment host: `b710bd7` (patches A-O) on 2026-12-17 22:16 (UTC+7),
 image `artex:xfinit-b710bd7`. Only the panel was recreated (`docker compose up -d --no-build
 --no-deps --force-recreate artex`): O touches no runner, worker or proxy code, so the runner
 (still `artex-runner:xfinit-052f32f`) and all task workers and egress proxies kept running.
@@ -69,7 +69,7 @@ In the same deploy the worker prompt in `agent_prompts` was restored to the curr
 body (new version 3; the older built-in copy, row 11, is kept in history and in the table
 `agent_prompts_backup_pre_m`).
 
-Deploy notes (ton-ai-pentest):
+Deploy notes:
 - Deploy with `docker compose up -d --no-build --force-recreate artex artex-runner`:
   without `--force-recreate` compose keeps the old runner container after a retag.
   On start the new runner removes an egress proxy whose worker is gone; resuming the
@@ -109,8 +109,8 @@ Deploy notes (ton-ai-pentest):
   stays open for it: a reply reopens the intent (blocked -> paused -> running) with the answer.
   Poll-loop and failure-loop handoffs still wait for a human.
 - Patch N: Approve in the "Scope approval needed" banner on an agent's ip row (kind ip,
-  net `x.x.x.x/32`) no longer adds a separate approved cidr row next to it (seen on task 89,
-  rows 37674/37678): the server stores a single-host prefix as kind ip, so the approval hits the
+  net `x.x.x.x/32`) no longer adds a separate approved cidr row next to
+  it: the server stores a single-host prefix as kind ip, so the approval hits the
   existing row, and it also approves any other ip/cidr row of the task with the same net. The
   banner drops unapproved ip/cidr rows inside an approved own ip/cidr row and domain rows equal to
   or under an approved own root_domain/subdomain row (egress already admits them). Egress unchanged.

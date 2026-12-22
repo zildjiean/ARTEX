@@ -231,13 +231,13 @@ test("no allow rules leaves every row pending", () => {
   assert.equal(listed[0].coveredBy, undefined);
 });
 
-// ton-ai-pentest task 89: the agent's ip row stayed listed after the operator's approval
+// Regression: the agent's ip row stayed listed after the operator's approval
 // landed in a separate cidr row with the same net.
 test("an unapproved ip row inside an approved ip or cidr row is not listed", () => {
   const pending = pendingScopeApprovals(
     [
-      row({ id: 37674, kind: "ip", net: "203.170.18.34/32", source: "auto" }),
-      row({ id: 37678, kind: "cidr", net: "203.170.18.34/32", source: "manual", approved_by_operator: true }),
+      row({ id: 1, kind: "ip", net: "203.0.113.34/32", source: "auto" }),
+      row({ id: 2, kind: "cidr", net: "203.0.113.34/32", source: "manual", approved_by_operator: true }),
       row({ id: 3, kind: "ip", net: "198.51.100.3/32" }),
       row({ id: 4, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
       row({ id: 5, kind: "cidr", net: "198.51.100.128/25" }),
