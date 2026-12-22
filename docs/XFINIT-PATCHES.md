@@ -16,20 +16,20 @@ patches below.
 
 | # | Patch | Upstream PR | Status |
 |---|-------|-------------|--------|
-| A | fix(sandbox): open the recording proxy as a proxy hop for WebFetch and http tools | BaaRai/ARTEX#1241 | open |
-| B | fix(sandbox): record worker traffic through the egress proxy while capture is on | BaaRai/ARTEX#1269 | open, depends on #1241 |
-| C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | open, independent |
-| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, failover to the next profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272 | open, independent |
-| E | Seed the earliest target and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, independent |
-| F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | open; conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
-| G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | open, depends on F |
+| A | fix(sandbox): open the recording proxy as a proxy hop for WebFetch and http tools | BaaRai/ARTEX#1241 | merged upstream (5689f163); drop it here at the next upstream merge |
+| B | fix(sandbox): record worker traffic through the egress proxy while capture is on | BaaRai/ARTEX#1269 | merged upstream (1182df1b); drop it here at the next upstream merge |
+| C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | closed, superseded upstream by BaaRai/ARTEX#1337 (d3456d2d); take upstream's version at the next upstream merge |
+| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, failover to the next profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272 | open, updated after maintainer review; independent |
+| E | Seed the target the task text names, not a reference URL, and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, updated after maintainer review; independent |
+| F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | merged upstream (eb2b52b0); drop it here at the next upstream merge. Conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
+| G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | merged upstream (ce1bd3e5); drop it here at the next upstream merge |
 | H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | fork only (no upstream PR, by decision) |
 | I | fix(web): mark scope rows a task allow rule already covers in the approval banner | fork `zildjiean:fix/scope-banner-allow-rule` | fork only (no upstream PR, by decision) |
 | J | fix(server): close a value-sweep guard pause nobody answers within one planner heartbeat, so the planner re-plans instead of idling | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | L | fix(server,web): close an unanswered ask_operator question as blocked after one planner heartbeat; a late reply reopens the intent | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | M | feat(agent): code-owned assessment rules in the worker system prompt (evidence, POE, CVE/EOL, depth); role-proof binding rule in the finding guidance while binding is on | `xfinit/patched` only | fork only (no upstream PR, by decision) |
 | N | fix(db,web): an operator approval of an ip scope row promotes that row (a /32 or /128 is kind ip, and rows with the same net are approved too); the banner hides rows an approved own ip/cidr or domain row already covers | fork `zildjiean:fix/scope-approve-marks-row` | fork only; upstream fixed the ip/cidr part on its own (BaaRai/ARTEX#1185, a566ce82, 63a281f5, a7464a3a), so take upstream's version at the next upstream merge and keep only the domain-row part |
-| O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | open, independent (same function as #1634, the hard-link fix, which it does not touch); drop it here once upstream merges it or an equivalent; fork PR zildjiean/ARTEX#2 (squash b710bd7) |
+| O | fix(server): the startup permission walk skips sockets, FIFOs and device nodes (left unopened and unchanged) instead of failing the panel start on a stale unix socket | BaaRai/ARTEX#1661 | merged upstream (5104e78b); drop it here at the next upstream merge. Fork PR zildjiean/ARTEX#2 (squash b710bd7) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -85,9 +85,31 @@ Deploy notes:
   tasks that had already finished (workspaces stay on disk).
 - Patch D: a refused goal decomposition fails over once to the role without its
   agent binding, or to the next ready profile of the task; with nothing to fail
-  over to, the task fails with an error naming the stop reason.
+  over to, the task fails with an error naming the stop reason. The rerun uses the
+  streaming mode and output cap of the fallback profile (review of BaaRai/ARTEX#1272; before, a task
+  chain fallback used those of the refusing profile).
+  The upstream PR differs from this branch, also from its review: a bound profile fails
+  over only while the LLM pool and its bound-profile fallback are both on, a global pool
+  headed by the refusing profile is not tried, and there is no rerun once the refused
+  attempt has called a tool. Before taking the upstream version, check that the pool
+  and bound-profile fallback settings are on, or a bound Goal Decomposer stops failing over.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
-  or URL), else from the earliest target in its description and goal.
+  or URL), else from the earliest URL, IP or domain in its description and goal. The form
+  does not matter: a domain before an IP wins ("Scan example.com from 10.0.0.5"), an IP
+  before a domain wins too. A candidate is passed over only for what stands right next to it:
+  a page or path (`/login.php`), a mail address, a name served from the URL after it
+  ("login.do at https://…"), or an exclusion ("do not use", "exclude"). A bare "at" or "on"
+  after a host name keeps that host unless the URL is on it; "is at" and "staging on" move to
+  the URL. A negated exclusion ("do not exclude", "without excluding", `ไม่ต้องยกเว้น`)
+  excludes nothing. If all are passed over, the earliest is used. A URL on the chosen name replaces it only after "start at".
+  Thai needs no target word (`เป้าหมาย`), as order decides; the exclusions (`ห้าม`, `อย่า`,
+  `ไม่ต้อง`, `ยกเว้น`, `ไม่รวม`), `ที่`/`บน` before a URL and `เริ่มที่`/`เริ่มจาก` are recognised.
+  Names in .md, .py and .sh are hosts only under a registry label (`www.example.com.py`) and
+  only when nothing else is named; .zip names are always files.
+  The upstream PR differs from this branch, also from its review: the global and task
+  intercept rules decide first, so a denied target is never seeded; a permitted target in the
+  text goes before an exact allow rule; its text parser puts a URL first; the start-up
+  fingerprint uses the seeded URL.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.
 - Patch G: the planner round input carries a "Sandbox egress denials" block

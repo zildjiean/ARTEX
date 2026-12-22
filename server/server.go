@@ -2149,49 +2149,187 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// The words that exclude the name after them, and those that negate such a word
+// ("do not exclude", "without excluding", "ไม่ต้องยกเว้น"). A space also matches a
+// hyphen and ' also matches ’.
+var (
+	exclusionCues = []string{"exclude", "excludes", "excluded", "excluding", "except", "except for",
+		"avoid", "skip", "without", "out of scope", "ยกเว้น", "ไม่รวม"}
+	// prohibitionCues exclude a name alone or with one of prohibitedActions.
+	prohibitionCues   = []string{"not", "never", "don't", "ห้าม", "อย่า", "ไม่ต้อง"}
+	prohibitedActions = []string{"use", "test", "target", "touch", "scan", "attack", "assess", "visit", "access", "include",
+		"ใช้", "ทดสอบ", "สแกน", "โจมตี", "แตะ"}
+	negatingCues = append([]string{"no", "none", "nothing", "cannot", "can't", "dont", "doesn't", "didn't", "isn't", "aren't",
+		"won't", "shouldn't", "mustn't", "needn't", "avoid", "skip", "without", "except",
+		"ไม่", "ไม่ได้", "ไม่ควร", "ไม่ให้", "ไม่มีการ", "ไม่จำเป็นต้อง"}, prohibitionCues...)
+)
+
+// cuePattern returns a pattern for any of cues as a whole word. Thai has no
+// spaces between words, so a Thai cue needs no boundary.
+func cuePattern(cues []string) string {
+	var alt []string
+	for _, c := range cues {
+		q := strings.NewReplacer(" ", `[\s-]+`, "'", "['’]").Replace(c)
+		if c[0] < utf8.RuneSelf {
+			q = `\b` + q + `\b`
+		}
+		alt = append(alt, q)
+	}
+	return "(?:" + strings.Join(alt, "|") + ")"
+}
+
+// negatedPrefix is group 1 of a cue pattern: a negating cue directly before it.
+var negatedPrefix = "(?i)(" + cuePattern(negatingCues) + `\s*(?:\b(?:is|are|to|be|ever)\s+)?)?`
+
+var (
+	// reExclusion matches text that ends by excluding the name after it: "do not
+	// use ", "exclude *.".
+	reExclusion = regexp.MustCompile(negatedPrefix + "(?:" + cuePattern(exclusionCues) +
+		"|" + cuePattern(prohibitionCues) + `(?:\s*` + cuePattern(prohibitedActions) + ")?)" +
+		`(?:\s+(?:the|host|domain|site|url))*\s*:?\s*(?:\*\.)?$`)
+	// reExclusionEnd matches what may follow an excluded name. Anything else
+	// restricts only a part or an action: "do not scan example.com at night".
+	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;!)。]|\.?(?:\s*$|\s*\n)|\.\s|\s+(?:and|or|but|then|test|use|target)\b|\s+(?:และ|หรือ|แต่|แล้ว|ให้|ทดสอบ))`)
+	// reListJoin matches the text between two names of one list.
+	reListJoin = regexp.MustCompile(`(?i)^\s*(?:,\s*)?(?:(?:and|or|และ|หรือ)\s*)?(?:\*\.)?$`)
+	// reServedAt matches the text between a name and the URL it is served from:
+	// "login.do at http://...", "app.example.com staging on https://...". Group 1
+	// is the wording that says so for a host name too.
+	reServedAt = regexp.MustCompile(`(?i)^[\s(]+((?:(?:is|hosted|running|staging|login|page|app|site|portal|server)\s+)*)(?:at|on|ที่|บน)\s*$`)
+	// reServerAction matches a page name such as login.do, whose suffix is also a TLD.
+	reServerAction = regexp.MustCompile(`^[^.]+\.do$`)
+	// reStartAt matches text that ends by sending the test to the URL after it.
+	reStartAt = regexp.MustCompile(negatedPrefix + `(?:\b(?:start|begin)(?:ning|ing)?\s+(?:at|from|with|on)|เริ่ม(?:ที่|จาก))\s*$`)
+	// reRemoteLogin matches text that ends with the user part of an SSH address.
+	reRemoteLogin = regexp.MustCompile(`(?i)\b(?:ssh|scp|sftp)\s+[^\s@]*@$`)
+)
+
+// targetCandidate is one host a free text mentions, at text[start:end].
+type targetCandidate struct {
+	start, end   int
+	scheme, host string
+	port         int
+	url          bool
+	partial      bool // a URL with a path: excluding it does not exclude its host
+	incidental   bool // probably a file name, used only when nothing else is there
+}
+
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 //
-// The earliest candidate in the text wins, whatever its form. A URL used to win
-// over an earlier bare domain, so a goal that names its target as a domain and
-// later mentions a reference URL (a DoH resolver, an OSINT service) seeded that
-// URL as the target. A "domain" that is a file name (report.md, scope.txt) is
-// not a candidate.
+// The earliest candidate in the text wins, whatever its form and language, so a
+// resolver, source address or reference URL mentioned after the target is not
+// seeded. A candidate is passed over for the next one only when its own
+// surroundings show that it is not the target: a page or path (/login.php), a
+// mail address, a name served from the URL right after it (a bare "at" is not
+// enough for a host name), or a name the text excludes. When every candidate is passed over the earliest is used. A chosen
+// bare name gives way to a URL on that name that the text says to start at.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
-	best := -1
-	consider := func(at int, sch, h string, p int) {
-		if at < 0 || h == "" || (best >= 0 && at >= best) {
-			return
-		}
-		best, scheme, host, port = at, sch, h, p
+	all := findTargetCandidates(text)
+	if len(all) == 0 {
+		return "", "", 0, false
 	}
+	pick := slices.IndexFunc(all, func(c targetCandidate) bool { return !c.incidental })
+	pick = max(pick, 0)
+	tokenStart, prevEnd, prevExcluded := 0, 0, false
+	for i, c := range all {
+		gap := text[prevEnd:c.start]
+		if j := strings.LastIndexAny(gap, " \t\r\n\"'(<"); j >= 0 {
+			tokenStart = prevEnd + j + 1
+		}
+		excluded := !c.partial && reExclusionEnd.MatchString(text[c.end:]) &&
+			(prevExcluded && reListJoin.MatchString(gap) || endsWithCue(reExclusion, gap))
+		if !excluded && !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
+			pick = i
+			break
+		}
+		prevEnd, prevExcluded = c.end, excluded
+	}
+	c := all[pick]
+	if !c.url {
+		for i := pick + 1; i < len(all); i++ {
+			u := all[i]
+			if u.url && (u.host == c.host || strings.HasSuffix(u.host, "."+c.host)) && endsWithCue(reStartAt, text[all[i-1].end:u.start]) {
+				c = u
+				break
+			}
+		}
+	}
+	return c.scheme, c.host, c.port, true
+}
+
+// passedOver reports whether a bare name is a page, a path, a mail address or
+// served from the URL that follows it. gap is the text between the previous
+// candidate and the name, token the part before the name in the same word.
+func (c targetCandidate) passedOver(text, gap, token string, later []targetCandidate) bool {
+	if c.url {
+		return false
+	}
+	if len(later) > 0 && later[0].url {
+		m := reServedAt.FindStringSubmatchIndex(text[c.end:later[0].start])
+		if m != nil && (m[2] < m[3] || reServerAction.MatchString(c.host) || c.host == later[0].host) {
+			return true
+		}
+	}
+	if net.ParseIP(c.host) != nil {
+		return false
+	}
+	if pageSuffixes[c.host[strings.LastIndexByte(c.host, '.')+1:]] {
+		return true
+	}
+	if strings.HasPrefix(token, "/") && !strings.HasPrefix(token, "//") {
+		return true
+	}
+	return strings.HasPrefix(text[c.end:], "@") ||
+		strings.HasSuffix(token, "@") && !reRemoteLogin.MatchString(gap)
+}
+
+// endsWithCue reports whether before ends with a cue that is not itself negated
+// (group 1 of re).
+func endsWithCue(re *regexp.Regexp, before string) bool {
+	m := re.FindStringSubmatchIndex(before)
+	return m != nil && m[2] < 0
+}
+
+// findTargetCandidates returns the URLs, IPs and domains of text by position.
+func findTargetCandidates(text string) []targetCandidate {
+	var all []targetCandidate
+	masked := []byte(text) // text without its URLs, so their parts are not read as names
 	for _, loc := range reURL.FindAllStringIndex(text, -1) {
-		m := trimURLTail(text[loc[0]:loc[1]])
-		if u, err := url.Parse(m); err == nil && u.Hostname() != "" {
-			sch := strings.ToLower(u.Scheme)
-			consider(loc[0], sch, strings.ToLower(u.Hostname()), portOr(u.Port(), defaultPort(sch)))
-			break // later URLs start later
-		}
-	}
-	if m := reIPPort.FindStringSubmatchIndex(text); m != nil {
-		p := portOr(submatch(text, m, 2), 80)
-		consider(m[0], schemeForPort(p), text[m[2]:m[3]], p)
-	}
-	for _, m := range reDomain.FindAllStringSubmatchIndex(text, -1) {
-		h := strings.ToLower(text[m[2]:m[3]])
-		if looksLikeFileName(h) {
+		raw := trimURLTail(text[loc[0]:loc[1]])
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		if pstr := submatch(text, m, 2); pstr == "" {
-			consider(m[0], "https", h, 443)
-		} else {
-			p := portOr(pstr, 443)
-			consider(m[0], schemeForPort(p), h, p)
+		sch := strings.ToLower(u.Scheme)
+		end := loc[0] + len(raw)
+		all = append(all, targetCandidate{start: loc[0], end: end, scheme: sch, host: strings.ToLower(u.Hostname()),
+			port: portOr(u.Port(), defaultPort(sch)), url: true, partial: strings.Trim(u.Path, "/") != ""})
+		for i := loc[0]; i < end; i++ {
+			masked[i] = ' '
 		}
-		break
 	}
-	return scheme, host, port, best >= 0
+	for _, m := range reIPPort.FindAllSubmatchIndex(masked, -1) {
+		p := portOr(submatch(text, m, 2), 80)
+		all = append(all, targetCandidate{start: m[0], end: m[1], scheme: schemeForPort(p), host: text[m[2]:m[3]], port: p})
+	}
+	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
+		c := targetCandidate{start: m[0], end: m[1], scheme: "https", host: strings.ToLower(text[m[2]:m[3]]), port: 443}
+		if looksLikeFileName(c.host) {
+			if !reCountryDomain.MatchString(c.host) {
+				continue
+			}
+			c.incidental = true
+		}
+		if pstr := submatch(text, m, 2); pstr != "" {
+			c.port = portOr(pstr, 443)
+			c.scheme = schemeForPort(c.port)
+		}
+		all = append(all, c)
+	}
+	slices.SortStableFunc(all, func(a, b targetCandidate) int { return a.start - b.start })
+	return all
 }
 
 // submatch returns capture group n of a FindStringSubmatchIndex result, or "".
@@ -2212,6 +2350,13 @@ var fileNameSuffixes = map[string]bool{
 	"tgz": true, "gz": true, "tar": true, "png": true, "jpg": true, "jpeg": true, "gif": true,
 	"svg": true, "har": true, "pcap": true, "conf": true, "ini": true, "env": true,
 }
+
+// pageSuffixes are last labels that name a server page and are no TLD.
+var pageSuffixes = map[string]bool{"php": true, "asp": true, "aspx": true, "jsp": true, "jspx": true, "cgi": true}
+
+// reCountryDomain matches hosts under a second-level registry of a country TLD
+// that is also a file suffix, such as www.example.com.py.
+var reCountryDomain = regexp.MustCompile(`[^.]\.(?:com|org|net|edu|gov|co)\.(?:md|py|sh)$`)
 
 func looksLikeFileName(host string) bool {
 	i := strings.LastIndexByte(host, '.')
