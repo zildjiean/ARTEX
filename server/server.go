@@ -2159,9 +2159,14 @@ var (
 	reLocatedAt = regexp.MustCompile(`(?i)^(?:\s+\w+)?\s+(?:at|on)\s+$`)
 )
 
+// contextWindow bounds how far back the parser looks for what introduces a name,
+// so a long text with many names stays cheap.
+const contextWindow = 200
+
 // lastClause returns the end of text that belongs to the same sentence or list
 // item as what follows it.
 func lastClause(text string) string {
+	text = text[max(0, len(text)-contextWindow):]
 	for _, sep := range []string{". ", ";", "\n"} {
 		if i := strings.LastIndex(text, sep); i >= 0 {
 			text = text[i+len(sep):]
