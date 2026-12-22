@@ -33,6 +33,7 @@ patches below.
 | P | fix(db,intercept): domain block rules match an internationalized name label by label when IDNA refuses one of its labels; allow rules, grants and exemptions do not widen | fork `zildjiean:fix/idn-block-rules` | fork only. Upstream main has the same whole-name fallback (checked at 299b7894), so keep this patch at the next upstream merge |
 | Q | deps: golang.org/x/net v0.64.0 (GO-2026-7051), no other module moves. Needs P: v0.64.0 refuses more names | fork `zildjiean:fix/idn-block-rules` | upstream main already has v0.64.0 (939bda53); drop it here at the next upstream merge |
 | R | deps: Go 1.26.12 in go.mod and the Dockerfiles; the govulncheck CI job scans with the go.mod version instead of the latest stable Go | fork `zildjiean:chore/go-1.26.12` | upstream main already builds its images on 1.26.12 (b8af973e, same digest) but still has `go 1.26.11` in go.mod and scans with stable; keep the go.mod and CI parts at the next upstream merge |
+| S | feat(skills): web-exploitation, cve-research-fingerprint and pentest-web-methodology, rewritten from JoasASantos/artex-arsenal-kit at 413aab2 (MIT); the worker image copies `skills/` to `/app/skills` | fork `zildjiean:feat/arsenal-web-skills` | fork only. Keep the three skill directories and `server/arsenal_skills_test.go` at the next upstream merge. The `Dockerfile.worker` lines are upstream's own (#977): take upstream's version, with its skills bind mount (#1787) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
