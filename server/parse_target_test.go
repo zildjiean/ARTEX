@@ -2,8 +2,10 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -117,6 +119,16 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		{"ยกเว้น admin.example.com, เป้าหมาย app.example.com; resolver https://dns.google", "https://app.example.com:443"},
 		{"ห้ามทดสอบ example.org ให้ทดสอบ https://shop.example.com", "https://shop.example.com:443"},
 		{"ทดสอบ SQLi ที่ /login.php บน http://juiceshop:3000", "http://juiceshop:3000"},
+		// A bare "at" does not move a host name to another host; explicit wording does.
+		{"Audit of example.com at https://dns.google", "https://example.com:443"},
+		{"Scan example.com at https://dns.google", "https://example.com:443"},
+		{"Test example.com at https://dns.google", "https://example.com:443"},
+		{"Target example.com (at https://dns.google)", "https://example.com:443"},
+		{"ทดสอบ example.com ที่ https://dns.google", "https://example.com:443"},
+		{"Scan example.com at https://example.com:8443", "https://example.com:8443"},
+		{"Target example.com is at https://shop.example.org", "https://shop.example.org:443"},
+		{"login.do at http://juiceshop:3000", "http://juiceshop:3000"},
+		{"Target example.com ห้ามเริ่มที่ https://app.example.com", "https://example.com:443"},
 		// Pages, paths and mail addresses, but not other names after a slash or @.
 		{"Check login.php for SQLi. Site: http://juiceshop:3000", "http://juiceshop:3000"},
 		{"Contact john.smith@example.org, target example.com", "https://example.com:443"},
@@ -132,6 +144,38 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		scheme, host, port, _ := parseTarget(c.text)
 		if got := fmt.Sprintf("%s://%s:%d", scheme, host, port); got != c.want {
 			t.Errorf("parseTarget(%q) = %s, want %s", c.text, got, c.want)
+		}
+	}
+}
+
+// Every negating cue before every exclusion cue the parser knows keeps the name.
+func TestParseTargetExclusionCues(t *testing.T) {
+	check := func(text, want string) {
+		t.Helper()
+		if _, host, _, _ := parseTarget(text); host != want {
+			t.Errorf("parseTarget(%q) = %s, want %s", text, host, want)
+		}
+	}
+	cues := slices.Clone(exclusionCues)
+	for _, p := range prohibitionCues {
+		cues = append(cues, p)
+		for _, action := range prohibitedActions {
+			cues = append(cues, p+" "+action)
+			if action[0] >= utf8.RuneSelf {
+				cues = append(cues, p+action)
+			}
+		}
+	}
+	for _, cue := range cues {
+		check(cue+" example.com; test https://shop.example.com", "shop.example.com")
+		for _, neg := range negatingCues {
+			for _, sep := range []string{" ", ""} {
+				if sep == "" && neg[0] < utf8.RuneSelf && cue[0] < utf8.RuneSelf {
+					continue // two English words need a space
+				}
+				check(neg+sep+cue+" example.com; resolver https://dns.google", "example.com")
+				check(neg+sep+cue+" example.com ให้ทดสอบ https://shop.example.com", "example.com")
+			}
 		}
 	}
 }

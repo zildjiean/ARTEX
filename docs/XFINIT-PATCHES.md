@@ -98,8 +98,10 @@ Deploy notes:
   does not matter: a domain before an IP wins ("Scan example.com from 10.0.0.5"), an IP
   before a domain wins too. A candidate is passed over only for what stands right next to it:
   a page or path (`/login.php`), a mail address, a name served from the URL after it
-  ("login.do at https://…"), or an exclusion ("do not use", "exclude"). If all are passed
-  over, the earliest is used. A URL on the chosen name replaces it only after "start at".
+  ("login.do at https://…"), or an exclusion ("do not use", "exclude"). A bare "at" or "on"
+  after a host name keeps that host unless the URL is on it; "is at" and "staging on" move to
+  the URL. A negated exclusion ("do not exclude", "without excluding", `ไม่ต้องยกเว้น`)
+  excludes nothing. If all are passed over, the earliest is used. A URL on the chosen name replaces it only after "start at".
   Thai needs no target word (`เป้าหมาย`), as order decides; the exclusions (`ห้าม`, `อย่า`,
   `ไม่ต้อง`, `ยกเว้น`, `ไม่รวม`), `ที่`/`บน` before a URL and `เริ่มที่`/`เริ่มจาก` are recognised.
   Names in .md, .py and .sh are hosts only under a registry label (`www.example.com.py`) and

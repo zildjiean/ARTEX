@@ -2149,13 +2149,43 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// The words that exclude the name after them, and those that negate such a word
+// ("do not exclude", "without excluding", "ไม่ต้องยกเว้น"). A space also matches a
+// hyphen and ' also matches ’.
+var (
+	exclusionCues = []string{"exclude", "excludes", "excluded", "excluding", "except", "except for",
+		"avoid", "skip", "without", "out of scope", "ยกเว้น", "ไม่รวม"}
+	// prohibitionCues exclude a name alone or with one of prohibitedActions.
+	prohibitionCues   = []string{"not", "never", "don't", "ห้าม", "อย่า", "ไม่ต้อง"}
+	prohibitedActions = []string{"use", "test", "target", "touch", "scan", "attack", "assess", "visit", "access", "include",
+		"ใช้", "ทดสอบ", "สแกน", "โจมตี", "แตะ"}
+	negatingCues = append([]string{"no", "none", "nothing", "cannot", "can't", "dont", "doesn't", "didn't", "isn't", "aren't",
+		"won't", "shouldn't", "mustn't", "needn't", "avoid", "skip", "without", "except",
+		"ไม่", "ไม่ได้", "ไม่ควร", "ไม่ให้", "ไม่มีการ", "ไม่จำเป็นต้อง"}, prohibitionCues...)
+)
+
+// cuePattern returns a pattern for any of cues as a whole word. Thai has no
+// spaces between words, so a Thai cue needs no boundary.
+func cuePattern(cues []string) string {
+	var alt []string
+	for _, c := range cues {
+		q := strings.NewReplacer(" ", `[\s-]+`, "'", "['’]").Replace(c)
+		if c[0] < utf8.RuneSelf {
+			q = `\b` + q + `\b`
+		}
+		alt = append(alt, q)
+	}
+	return "(?:" + strings.Join(alt, "|") + ")"
+}
+
+// negatedPrefix is group 1 of a cue pattern: a negating cue directly before it.
+var negatedPrefix = "(?i)(" + cuePattern(negatingCues) + `\s*(?:\b(?:is|are|to|be|ever)\s+)?)?`
+
 var (
 	// reExclusion matches text that ends by excluding the name after it: "do not
-	// use ", "exclude *.". A match with group 1 is a double negation ("do not
-	// exclude ") and excludes nothing.
-	reExclusion = regexp.MustCompile(`(?i)(?:(\b(?:not|never|don['’]t)\s+)?\b(?:exclud(?:e|es|ed|ing)|except(?:\s+for)?|avoid|skip|without|out[ -]of[ -]scope)` +
-		`|\b(?:not|never|don['’]t)(?:\s+(?:use|test|target|touch|scan|attack|assess|visit|access|include))?` +
-		`|(?:ห้าม|อย่า|ไม่ต้อง)(?:ใช้|ทดสอบ|สแกน|โจมตี|แตะ)?|ยกเว้น|ไม่รวม)` +
+	// use ", "exclude *.".
+	reExclusion = regexp.MustCompile(negatedPrefix + "(?:" + cuePattern(exclusionCues) +
+		"|" + cuePattern(prohibitionCues) + `(?:\s*` + cuePattern(prohibitedActions) + ")?)" +
 		`(?:\s+(?:the|host|domain|site|url))*\s*:?\s*(?:\*\.)?$`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else
 	// restricts only a part or an action: "do not scan example.com at night".
@@ -2163,11 +2193,13 @@ var (
 	// reListJoin matches the text between two names of one list.
 	reListJoin = regexp.MustCompile(`(?i)^\s*(?:,\s*)?(?:(?:and|or|และ|หรือ)\s*)?(?:\*\.)?$`)
 	// reServedAt matches the text between a name and the URL it is served from:
-	// "login.do at http://...", "app.example.com staging on https://...".
-	reServedAt = regexp.MustCompile(`(?i)^[\s(]+(?:(?:is|hosted|running|staging|login|page|app|site|portal|server)\s+)*(?:at|on|ที่|บน)\s*$`)
-	// reStartAt matches text that ends by sending the test to the URL after it,
-	// with group 1 when it is told not to.
-	reStartAt = regexp.MustCompile(`(?i)(?:(\b(?:not|never|don['’]t)\s+)?\b(?:start|begin)(?:ning|ing)?\s+(?:at|from|with|on)|เริ่ม(?:ที่|จาก))\s*$`)
+	// "login.do at http://...", "app.example.com staging on https://...". Group 1
+	// is the wording that says so for a host name too.
+	reServedAt = regexp.MustCompile(`(?i)^[\s(]+((?:(?:is|hosted|running|staging|login|page|app|site|portal|server)\s+)*)(?:at|on|ที่|บน)\s*$`)
+	// reServerAction matches a page name such as login.do, whose suffix is also a TLD.
+	reServerAction = regexp.MustCompile(`^[^.]+\.do$`)
+	// reStartAt matches text that ends by sending the test to the URL after it.
+	reStartAt = regexp.MustCompile(negatedPrefix + `(?:\b(?:start|begin)(?:ning|ing)?\s+(?:at|from|with|on)|เริ่ม(?:ที่|จาก))\s*$`)
 	// reRemoteLogin matches text that ends with the user part of an SSH address.
 	reRemoteLogin = regexp.MustCompile(`(?i)\b(?:ssh|scp|sftp)\s+[^\s@]*@$`)
 )
@@ -2189,8 +2221,8 @@ type targetCandidate struct {
 // resolver, source address or reference URL mentioned after the target is not
 // seeded. A candidate is passed over for the next one only when its own
 // surroundings show that it is not the target: a page or path (/login.php), a
-// mail address, a name served from the URL right after it, or a name the text
-// excludes. When every candidate is passed over the earliest is used. A chosen
+// mail address, a name served from the URL right after it (a bare "at" is not
+// enough for a host name), or a name the text excludes. When every candidate is passed over the earliest is used. A chosen
 // bare name gives way to a URL on that name that the text says to start at.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
@@ -2234,8 +2266,11 @@ func (c targetCandidate) passedOver(text, gap, token string, later []targetCandi
 	if c.url {
 		return false
 	}
-	if len(later) > 0 && later[0].url && reServedAt.MatchString(text[c.end:later[0].start]) {
-		return true
+	if len(later) > 0 && later[0].url {
+		m := reServedAt.FindStringSubmatchIndex(text[c.end:later[0].start])
+		if m != nil && (m[2] < m[3] || reServerAction.MatchString(c.host) || c.host == later[0].host) {
+			return true
+		}
 	}
 	if net.ParseIP(c.host) != nil {
 		return false
