@@ -241,18 +241,23 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 	if len(blocks) == 0 {
 		return true // this batch has no ≥2 connected/shared-parent block — nothing to fold (§7)
 	}
-	complete := true
+	complete, folded := true, 0
 	for _, b := range blocks {
-		if ctx.Err() != nil {
-			return false // run budget spent: leave the rest for the next round instead of logging every block as failed
+		if err := ctx.Err(); err != nil {
+			// run budget spent: leave the rest for the next round, with one line instead of one per block
+			logCompactionBatchAborted(ts, len(blocks), folded, err)
+			return false
 		}
 		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
 		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
+			continue
 		}
+		folded++
 	}
 	// A minor may have pushed the segment count over M → merge in the same run.
-	if ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), folded, err)
 		return false
 	}
 	if ad, e := ts.ActiveDigests(); e == nil && len(ad) >= c.m {

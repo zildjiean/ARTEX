@@ -1,0 +1,322 @@
+package agent
+
+// Our regressions for the background compaction running past its budget: the
+// run stops with one log line and no further provider call, the digests in
+// force stay in force, and the next round goes on where the last one stopped.
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
+)
+
+// budgetProvider answers a summary until answer, given the 1-based call number
+// and the request, returns something else.
+type budgetProvider struct {
+	llm.Provider
+	mu     sync.Mutex
+	calls  int
+	inputs []string
+	answer func(ctx context.Context, call int, req llm.CompletionRequest) (stop string, err error)
+}
+
+func (p *budgetProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.inputs = append(p.inputs, req.Messages[0].Text())
+	p.mu.Unlock()
+	stop := "end_turn"
+	if p.answer != nil {
+		s, err := p.answer(ctx, call, req)
+		if err != nil {
+			return llm.Message{}, "", llm.Usage{}, err
+		}
+		if s != "" {
+			stop = s
+		}
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("summary")}}, stop, llm.Usage{}, nil
+}
+
+// reset starts a new round: it returns the inputs of the last one.
+func (p *budgetProvider) reset() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	in := p.inputs
+	p.calls, p.inputs = 0, nil
+	return in
+}
+
+// expiringBudget is a run context whose deadline passes when expire is called.
+type expiringBudget struct {
+	context.Context
+	done chan struct{}
+	once sync.Once
+}
+
+func newExpiringBudget(t *testing.T) *expiringBudget {
+	return &expiringBudget{Context: t.Context(), done: make(chan struct{})}
+}
+func (b *expiringBudget) expire()               { b.once.Do(func() { close(b.done) }) }
+func (b *expiringBudget) Done() <-chan struct{} { return b.done }
+func (b *expiringBudget) Err() error {
+	select {
+	case <-b.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// compactionLines returns the compaction log lines, message and attributes.
+func compactionLines(h *recordCaptureHandler) (msgs []string, attrs []map[string]any) {
+	for _, r := range h.snapshot() {
+		if strings.HasPrefix(r.Message, "[compaction]") {
+			msgs, attrs = append(msgs, r.Message), append(attrs, recordAttrs(r))
+		}
+	}
+	return msgs, attrs
+}
+
+func wantOneBudgetLine(t *testing.T, h *recordCaptureHandler, blocks, prepared int64) {
+	t.Helper()
+	msgs, attrs := compactionLines(h)
+	if len(msgs) != 1 || msgs[0] != "[compaction] batch aborted" || attrs[0]["reason"] != "run_budget" ||
+		attrs[0]["blocks"] != blocks || attrs[0]["prepared"] != prepared {
+		t.Fatalf("log = %v %v, want one run_budget line with blocks=%d prepared=%d", msgs, attrs, blocks, prepared)
+	}
+}
+
+func coveredMembers(t *testing.T, s *db.ExplorationStore) map[int64]int64 {
+	t.Helper()
+	covered, err := s.CoveredMembers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return covered
+}
+
+func addOldDigest(t *testing.T, s *db.ExplorationStore, ids []int64) int64 {
+	t.Helper()
+	// The payload the images before this change wrote.
+	id, err := s.AddDigest(map[string]any{
+		"body": "old", "generation": 1, "signature": "old",
+		"member_ids": map[string]any{"facts": ids[1:], "intents": ids[:1]},
+	}, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestMinorCompactionBudgetSpentMidRun(t *testing.T) {
+	s := guardTaskStore(t)
+	const blocks = 12
+	for range blocks {
+		addColdChain(t, s, 2, 1)
+	}
+	advanceColdRounds(t, s, 7)
+	h := captureCompactionSlog(t)
+	budget := newExpiringBudget(t)
+	p := &budgetProvider{answer: func(ctx context.Context, call int, _ llm.CompletionRequest) (string, error) {
+		if call == 4 {
+			budget.expire()
+		}
+		return "", ctx.Err()
+	}}
+	c := NewCompactor(p, "test")
+	c.m = 100 // keep the run in minor
+	if c.minor(budget, s) {
+		t.Fatal("a cut-short minor reported completion")
+	}
+	first := p.reset()
+	if len(first) != 4 {
+		t.Fatalf("%d provider calls, want none after the budget ended in call 4", len(first))
+	}
+	wantOneBudgetLine(t, h, blocks, 3)
+	if n := len(coveredMembers(t, s)); n != 6 {
+		t.Fatalf("%d members covered, want the 6 of the three folded blocks", n)
+	}
+
+	p.answer = nil
+	if !c.minor(t.Context(), s) {
+		t.Fatal("the next round did not complete")
+	}
+	next := p.reset()
+	if len(next) != blocks-3 || len(coveredMembers(t, s)) != 2*blocks {
+		t.Fatalf("next round made %d calls, %d members covered; want %d calls and all covered", len(next), len(coveredMembers(t, s)), blocks-3)
+	}
+	for _, in := range next {
+		if slices.Contains(first[:3], in) {
+			t.Fatal("the next round compressed a finished block again")
+		}
+	}
+}
+
+func TestMajorCompactionBudgetSpentMidRun(t *testing.T) {
+	s := guardTaskStore(t)
+	const digests = 12
+	old := map[int64]bool{}
+	for range digests {
+		old[addOldDigest(t, s, addColdChain(t, s, 2, 1))] = true
+	}
+	advanceColdRounds(t, s, 7)
+	before := coveredMembers(t, s)
+	h := captureCompactionSlog(t)
+	budget := newExpiringBudget(t)
+	p := &budgetProvider{answer: func(ctx context.Context, call int, _ llm.CompletionRequest) (string, error) {
+		if call == 4 {
+			budget.expire()
+		}
+		return "", ctx.Err()
+	}}
+	c := NewCompactor(p, "test")
+	if c.major(budget, s) {
+		t.Fatal("a cut-short major reported completion")
+	}
+	first := p.reset()
+	if len(first) != 4 {
+		t.Fatalf("%d provider calls, want none after the budget ended in call 4", len(first))
+	}
+	wantOneBudgetLine(t, h, 1, 0)
+	covered, kept := coveredMembers(t, s), 0
+	for m, d := range before {
+		if covered[m] == 0 {
+			t.Fatalf("member %d lost its digest", m)
+		}
+		if covered[m] == d {
+			kept++
+		}
+	}
+	if kept != 2*(digests-3) {
+		t.Fatalf("%d members kept their old digest, want %d", kept, 2*(digests-3))
+	}
+
+	p.answer = nil
+	if !c.major(t.Context(), s) {
+		t.Fatal("the next round did not complete")
+	}
+	next := p.reset()
+	if len(next) != digests-3 {
+		t.Fatalf("next round made %d calls, want the %d blocks left", len(next), digests-3)
+	}
+	for _, in := range next {
+		if slices.Contains(first[:3], in) {
+			t.Fatal("the next round compressed a finished block again")
+		}
+	}
+	for m, d := range coveredMembers(t, s) {
+		if old[d] {
+			t.Fatalf("member %d is still on an old digest", m)
+		}
+	}
+}
+
+// One digest from before the block cap splits into many blocks, which commit
+// together. The budget ending among them keeps that digest whole.
+func TestMajorCompactionBudgetSpentInOldLargeDigest(t *testing.T) {
+	s := guardTaskStore(t)
+	addOldDigest(t, s, addColdChain(t, s, 20*32, 1))
+	advanceColdRounds(t, s, 7)
+	before := coveredMembers(t, s)
+	h := captureCompactionSlog(t)
+	budget := newExpiringBudget(t)
+	p := &budgetProvider{answer: func(ctx context.Context, call int, _ llm.CompletionRequest) (string, error) {
+		if call <= 3 {
+			return "", nil
+		}
+		if call == 3+compactionPrepareConcurrency {
+			budget.expire()
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	c := NewCompactor(p, "test")
+	if c.major(budget, s) {
+		t.Fatal("a cut-short major reported completion")
+	}
+	if n := len(p.reset()); n != 3+compactionPrepareConcurrency {
+		t.Fatalf("%d provider calls, want none after the budget ended", n)
+	}
+	wantOneBudgetLine(t, h, 20, 3)
+	if !maps.Equal(coveredMembers(t, s), before) {
+		t.Fatal("the old digest did not stay in force")
+	}
+}
+
+// A provider that answers 429 for one block costs that block only.
+func TestMajorCompactionRateLimitedKeepsOldDigest(t *testing.T) {
+	s := guardTaskStore(t)
+	for range 4 {
+		addOldDigest(t, s, addColdChain(t, s, 2, 1))
+	}
+	advanceColdRounds(t, s, 7)
+	before := coveredMembers(t, s)
+	h := captureCompactionSlog(t)
+	p := &budgetProvider{answer: func(_ context.Context, call int, _ llm.CompletionRequest) (string, error) {
+		if call == 2 {
+			return "", errors.New("provider: status 429: rate limited")
+		}
+		return "", nil
+	}}
+	c := NewCompactor(p, "test")
+	if c.major(t.Context(), s) {
+		t.Fatal("a run with a failed block reported completion")
+	}
+	p.reset()
+	after, kept := coveredMembers(t, s), 0
+	for m, d := range before {
+		if after[m] == 0 {
+			t.Fatalf("member %d lost its digest", m)
+		}
+		if after[m] == d {
+			kept++
+		}
+	}
+	if kept != 2 {
+		t.Fatalf("%d members kept the old digest, want the 2 of the refused block", kept)
+	}
+	if msgs, _ := compactionLines(h); len(msgs) != 2 { // the block and its batch
+		t.Fatalf("log = %v, want one block and one batch line", msgs)
+	}
+	p.answer = nil
+	if !c.major(t.Context(), s) || len(p.reset()) != 1 {
+		t.Fatal("the next round should compress only the refused block")
+	}
+}
+
+// A model whose thinking uses up the output cap: the truncated body is never
+// stored, and a profile cap above the default leaves room for the summary.
+func TestMinorCompactionThinkingUsesUpOutput(t *testing.T) {
+	s := guardTaskStore(t)
+	for range 3 {
+		addColdChain(t, s, 2, 1)
+	}
+	advanceColdRounds(t, s, 7)
+	captureCompactionSlog(t)
+	p := &budgetProvider{answer: func(_ context.Context, _ int, req llm.CompletionRequest) (string, error) {
+		if req.MaxTokens < 4000 {
+			return "max_tokens", nil
+		}
+		return "", nil
+	}}
+	c := NewCompactor(p, "test")
+	if c.minor(t.Context(), s) || len(coveredMembers(t, s)) != 0 {
+		t.Fatal("a truncated summary was stored")
+	}
+	if n := len(p.reset()); n != 3 {
+		t.Fatalf("%d provider calls, want one per block", n)
+	}
+	c.SetMaxTokens(func() int { return 8000 })
+	if !c.minor(t.Context(), s) || len(coveredMembers(t, s)) != 6 {
+		t.Fatal("the larger profile cap did not let the summaries finish")
+	}
+}
