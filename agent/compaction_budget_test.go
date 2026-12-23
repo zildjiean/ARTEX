@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
@@ -342,6 +343,31 @@ func TestCompactionStopsRunOnRateLimit(t *testing.T) {
 			p.answer = nil
 			if !run(t.Context(), s) || len(p.reset()) != 5 {
 				t.Fatal("the next round should compress the five blocks left")
+			}
+		})
+	}
+}
+
+func TestCompactionConcurrencyFromEnv(t *testing.T) {
+	for raw, tc := range map[string]struct{ want, lines int }{
+		"": {2, 0}, " 4 ": {4, 0}, "1": {1, 0}, "8": {8, 0},
+		"0": {2, 1}, "9": {2, 1}, "-1": {2, 1}, "two": {2, 1}, "2.5": {2, 1},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv(CompactionConcurrencyEnv, raw)
+			h := captureCompactionSlog(t)
+			got := CompactionConcurrencyFromEnv()
+			if msgs, _ := compactionLines(h); got != tc.want || len(msgs) != tc.lines {
+				t.Fatalf("got %d with log %v, want %d with %d lines", got, msgs, tc.want, tc.lines)
+			}
+			p := &probeCompactionProvider{delay: 20 * time.Millisecond}
+			c := NewCompactor(p, "test")
+			c.SetConcurrency(got)
+			if _, err := c.prepareBlocks(t.Context(), nil, newColdGraph(nil, nil), probeBlocks(12), nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if p.maxActive > tc.want || (tc.want > 1 && p.maxActive < 2) {
+				t.Fatalf("%d calls at once, want up to %d", p.maxActive, tc.want)
 			}
 		})
 	}

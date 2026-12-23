@@ -23,9 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +47,7 @@ type Compactor struct {
 	n, m     int           // minor / major thresholds (§7 N=20, M=8)
 	cooldown time.Duration // min gap between compactions per task (§7 60s)
 	maxDur   time.Duration // hard cap on one background compaction
+	parallel int           // compaction calls at once
 
 	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
 
@@ -73,6 +76,7 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		m:        8,
 		cooldown: 60 * time.Second,
 		maxDur:   5 * time.Minute,
+		parallel: compactionPrepareConcurrency,
 		running:  map[int64]bool{},
 		lastRun:  map[int64]time.Time{},
 		pending:  map[int64]int{},
@@ -430,7 +434,36 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 // budget, aborting before replaceBatch and retrying the same batch forever.
 // Upstream uses 8. We stay at 2: the model is shared with the agents doing the
 // actual work, and an outside provider answers 429 under more load.
-const compactionPrepareConcurrency = 2
+// CompactionConcurrencyEnv changes it without a new build.
+const (
+	compactionPrepareConcurrency    = 2
+	maxCompactionPrepareConcurrency = 8
+	CompactionConcurrencyEnv        = "ARTEX_COMPACTION_CONCURRENCY"
+)
+
+// CompactionConcurrencyFromEnv reads CompactionConcurrencyEnv. A value that is
+// not a whole number from 1 to 8 falls back to the default with one warning,
+// so call it once at start.
+func CompactionConcurrencyFromEnv() int {
+	raw := strings.TrimSpace(os.Getenv(CompactionConcurrencyEnv))
+	if raw == "" {
+		return compactionPrepareConcurrency
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > maxCompactionPrepareConcurrency {
+		slog.Warn("[compaction] "+CompactionConcurrencyEnv+" must be a whole number from 1 to 8, using the default",
+			"value", raw, "default", compactionPrepareConcurrency)
+		return compactionPrepareConcurrency
+	}
+	return n
+}
+
+// SetConcurrency sets the compaction calls at once; values below 1 are ignored.
+func (c *Compactor) SetConcurrency(n int) {
+	if c != nil && n > 0 {
+		c.parallel = n
+	}
+}
 
 var rateLimitedRe = regexp.MustCompile(`\bstatus 429\b`)
 
@@ -463,7 +496,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 		prepared[0] = p
 		return prepared, nil
 	}
-	workers := min(compactionPrepareConcurrency, len(blocks))
+	workers := min(c.parallel, len(blocks))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	jobs := make(chan int)

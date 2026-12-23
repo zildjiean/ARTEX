@@ -91,6 +91,8 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # Background compaction calls at once per task, 1 to 8 (empty = 2).
+      ARTEX_COMPACTION_CONCURRENCY: ${ARTEX_COMPACTION_CONCURRENCY:-}
       # Agent execution runs in disposable per-task worker containers. The
       # sandbox images are published beside the panel image.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}

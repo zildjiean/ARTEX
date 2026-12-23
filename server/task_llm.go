@@ -854,6 +854,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if compactor == nil {
 		compactor = agent.NewCompactor(plannerRuntime, "task-router")
 		compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+		compactor.SetConcurrency(s.compactionConcurrency)
 		if s.taskCompactors == nil {
 			s.taskCompactors = map[string]*agent.Compactor{}
 		}
