@@ -72,6 +72,8 @@ type TaskDTO struct {
 	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off by default, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
+	// Why a paused task paused; task detail only, absent when the pause recorded no reason.
+	PauseReason string `json:"pause_reason,omitempty"`
 }
 
 // PlanningDTO is a task's planner_progress row: state, why, the consecutive

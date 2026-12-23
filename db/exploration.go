@@ -1648,6 +1648,24 @@ type queryRower interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
+// PauseReasonMetadata marks a system activity whose summary tells why the task paused.
+const PauseReasonMetadata = `{"pause_reason":true}`
+
+// PauseReason returns why the task is paused now: the last activity marked with
+// PauseReasonMetadata since the current pause began. It is empty when the task
+// is not paused or the pause recorded none.
+func (s *ExplorationStore) PauseReason(ctx context.Context) (string, error) {
+	var reason string
+	err := s.db.QueryRowContext(ctx, `
+SELECT COALESCE(a.summary,'') FROM tasks t JOIN activity a ON a.exploration_id=t.exploration_id
+WHERE t.exploration_id=$1 AND t.paused AND a.worker='system' AND a.metadata @> $2::jsonb AND a.created_at>=t.paused_at
+ORDER BY a.id DESC LIMIT 1`, s.expID, PauseReasonMetadata).Scan(&reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return reason, err
+}
+
 // AppendActivity records one worker step and returns its id.
 func (s *ExplorationStore) AppendActivity(a Activity) (int64, error) {
 	return s.appendActivity(s.db, a)

@@ -2480,6 +2480,13 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		} else {
 			dto.Planning = planningDTO(progress)
 		}
+		if dto.Paused {
+			reason, err := t.Store.PauseReason(r.Context())
+			if err != nil {
+				log.Printf("[tasks] detail pause reason query failed for %s: %v", t.ID, err)
+			}
+			dto.PauseReason = reason
+		}
 	}
 	writeJSON(w, 200, dto)
 }

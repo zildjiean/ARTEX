@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -33,8 +34,20 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
 	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
 		log.Printf("[sandbox] task %s pause: %v", taskID, err)
+		return
+	}
+	// Written after the pause, so it is newer than paused_at (see PauseReason).
+	if errors.Is(runnerErr, sandbox.ErrAddressPoolsExhausted) {
+		s.engine.emitActivity(task, db.Activity{Worker: "system", Kind: "text", IsError: true,
+			Summary: addressPoolsPauseReason, Detail: runnerErr.Error(), Metadata: json.RawMessage(db.PauseReasonMetadata)})
 	}
 }
+
+// addressPoolsPauseReason tells the operator why the task paused and what to do.
+const addressPoolsPauseReason = "Task paused: Docker on the sandbox host has no free network address range left, so the task's isolated network could not be created. " +
+	"The runner already removed the task networks nothing uses and tried once more. " +
+	"To fix it, free a range on the sandbox host: delete or archive tasks you no longer need, or list the networks with \"docker network ls\" and remove unused ones with \"docker network rm <name>\". " +
+	"If this happens often, add more ranges under \"default-address-pools\" in Docker's daemon.json and restart Docker. Then resume the task."
 
 // WithSandbox configures the panel's sandbox execution mode ("required" or "off")
 // and its artex-runner client (CONTRACT.md §6).

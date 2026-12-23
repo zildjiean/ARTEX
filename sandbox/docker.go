@@ -98,6 +98,11 @@ type DockerBackend struct {
 	http  *http.Client
 	mu    sync.Mutex
 	tasks map[string]*taskContainers
+	// sweeping holds tasks without a record whose network is being removed; the
+	// channel closes when that ends. Protected by mu.
+	sweeping map[string]chan struct{}
+	// netSweepMu serializes network sweeps. It may be taken with a cleanupMu held.
+	netSweepMu sync.Mutex
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -138,9 +143,10 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		},
 	}
 	return &DockerBackend{
-		cfg:   cfg,
-		http:  &http.Client{Transport: tr},
-		tasks: map[string]*taskContainers{},
+		cfg:      cfg,
+		http:     &http.Client{Transport: tr},
+		tasks:    map[string]*taskContainers{},
+		sweeping: map[string]chan struct{}{},
 	}
 }
 
@@ -252,7 +258,37 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			log.Printf("[runner] recover: %v", err)
 		}
 	}
-	return n, nil
+	if _, err := b.sweepOrphanNetworks(ctx); err != nil {
+		log.Printf("[runner] recover: network sweep: %v", err)
+	}
+	// A failed delete can leave just the network. Keep its immutable ID so
+	// cleanup cannot remove a network that later takes the same name.
+	nets, err := b.dockerDo(ctx, http.MethodGet, "/networks?filters="+url.QueryEscape(string(filters)), nil)
+	if err != nil {
+		return n, err
+	}
+	defer nets.Body.Close()
+	if nets.StatusCode != http.StatusOK {
+		return n, fmt.Errorf("list task networks: HTTP %d", nets.StatusCode)
+	}
+	var networks []struct {
+		ID     string `json:"Id"`
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.NewDecoder(nets.Body).Decode(&networks); err != nil {
+		return n, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, network := range networks {
+		id := network.Labels[LabelTask]
+		if network.Labels[LabelManagedBy] == ManagedByRunner && ValidateTaskID(id) == nil &&
+			network.Name == b.cfg.TaskNetPrefix+id && network.ID != "" && b.tasks[id] == nil {
+			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID}
+		}
+	}
+	return len(b.tasks), nil
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
@@ -292,6 +328,20 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
+	err = b.createNetwork(ctx, name, payload)
+	if errors.Is(err, ErrAddressPoolsExhausted) {
+		// Orphaned task networks may hold the ranges: remove them and try once more.
+		removed, serr := b.sweepOrphanNetworks(ctx)
+		log.Printf("[runner] no address range left for network %s; removed %d orphaned task network(s), trying once more", name, removed)
+		if serr != nil {
+			log.Printf("[runner] network sweep: %v", serr)
+		}
+		err = b.createNetwork(ctx, name, payload)
+	}
+	return err
+}
+
+func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload map[string]any) error {
 	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
 	if err != nil {
 		return err
@@ -299,6 +349,9 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 	defer cresp.Body.Close()
 	if cresp.StatusCode >= 300 && cresp.StatusCode != http.StatusConflict {
 		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
+		if isAddressPoolsExhausted(string(raw)) {
+			return fmt.Errorf("create network %s: %w: HTTP %d: %s", name, ErrAddressPoolsExhausted, cresp.StatusCode, string(raw))
+		}
 		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
 	}
 	return nil
@@ -734,13 +787,10 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
 func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, capture *bool) (*taskContainers, error) {
-	b.mu.Lock()
-	tc := b.tasks[taskID]
-	if tc == nil {
-		tc = &taskContainers{taskID: taskID, netName: b.cfg.TaskNetPrefix + taskID}
-		b.tasks[taskID] = tc
+	tc, _, err := b.taskRecord(ctx, taskID)
+	if err != nil {
+		return nil, err
 	}
-	b.mu.Unlock()
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, nil, capture)
 }
 

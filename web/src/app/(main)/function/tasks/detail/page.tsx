@@ -531,6 +531,12 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        {paused && task.pause_reason && (
+          <Alert variant="destructive">
+            <CircleAlertIcon />
+            <AlertDescription>{task.pause_reason}</AlertDescription>
+          </Alert>
+        )}
         <ScopeApprovalBanner taskId={id} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">

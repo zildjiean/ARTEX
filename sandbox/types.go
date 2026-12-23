@@ -81,6 +81,9 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrAddressPoolsExhausted: Docker has no free subnet for a new network. The
+	// client reports it together with ErrRunnerUnavailable, so the task pauses.
+	ErrAddressPoolsExhausted = errors.New("docker has no free network address range left")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be

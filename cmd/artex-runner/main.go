@@ -115,6 +115,9 @@ func main() {
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
+	if sweeper, ok := backend.(interface{ RunNetworkSweep(context.Context) }); ok {
+		go sweeper.RunNetworkSweep(ctx)
+	}
 
 	rs, err := sandbox.NewRunnerServer(token, version, backend)
 	if err != nil {
