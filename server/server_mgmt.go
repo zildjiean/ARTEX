@@ -288,6 +288,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			s.engine.StopTask(id)
 			s.taskAgentMu.Lock()
 			delete(s.taskAgents, id)
+			delete(s.taskCompactors, id)
 			s.taskAgentMu.Unlock()
 			deleted = true
 			writeCommittedTaskDelete(w, result, err)
@@ -302,6 +303,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	s.engine.StopTask(id)
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, id)
+	delete(s.taskCompactors, id)
 	s.taskAgentMu.Unlock()
 	deleted = true
 	writeJSON(w, 200, result)
@@ -2456,10 +2458,12 @@ const maxModelRedirects = 5
 const LLMPrivateEndpointsEnv = "ARTEX_LLM_PRIVATE_ENDPOINTS"
 
 type modelURLRefusalError struct {
-	msg string
+	msg   string
+	cause error // the ended context behind a failed lookup, nil otherwise
 }
 
 func (e *modelURLRefusalError) Error() string { return e.msg }
+func (e *modelURLRefusalError) Unwrap() error { return e.cause }
 
 func normalizeModelHost(host string) (kind, normalized string, ok bool) {
 	host = strings.TrimSpace(host)
@@ -2695,7 +2699,7 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 	}
 	addrs, err := g.s.lookupModelIPs(ctx, normHost)
 	if err != nil || len(addrs) == 0 {
-		return nil, &modelURLRefusalError{msg: fmt.Sprintf("failed to resolve %s host", role)}
+		return nil, &modelURLRefusalError{msg: fmt.Sprintf("failed to resolve %s host", role), cause: ctx.Err()}
 	}
 	for _, addr := range addrs {
 		if g.s.isBlockedModelAddr(addr, allowPrivate) {

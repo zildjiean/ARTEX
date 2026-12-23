@@ -297,6 +297,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	s.engine.StopTask(taskID)
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)
+	delete(s.taskCompactors, taskID)
 	s.taskAgentMu.Unlock()
 	s.m.forgetTask(taskID, job.TaskID)
 	return nil
