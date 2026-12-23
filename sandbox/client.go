@@ -86,6 +86,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 		default:
+			if isAddressPoolsExhausted(msg) {
+				return fmt.Errorf("%w: %w: HTTP %d: %s", ErrRunnerUnavailable, ErrAddressPoolsExhausted, resp.StatusCode, msg)
+			}
 			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
 		}
 	}

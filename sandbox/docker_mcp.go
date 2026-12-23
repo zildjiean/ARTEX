@@ -33,14 +33,10 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	}()
 	// Capture the lifecycle before setup. A pause between ensureTask and
 	// session registration must also invalidate this call.
-	b.mu.Lock()
-	tc := b.tasks[taskID]
-	if tc == nil {
-		tc = &taskContainers{taskID: taskID}
-		b.tasks[taskID] = tc
+	tc, epoch, err := b.taskRecord(ctx, taskID)
+	if err != nil {
+		return out, err
 	}
-	epoch := tc.mcpEpoch
-	b.mu.Unlock()
 	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, &epoch); err != nil {
 		return out, err
 	}

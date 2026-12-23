@@ -34,6 +34,7 @@ patches below.
 | Q | deps: golang.org/x/net v0.64.0 (GO-2026-7051), no other module moves. Needs P: v0.64.0 refuses more names | fork `zildjiean:fix/idn-block-rules` | upstream main already has v0.64.0 (939bda53); drop it here at the next upstream merge |
 | R | deps: Go 1.26.12 in go.mod and the Dockerfiles; the govulncheck CI job scans with the go.mod version instead of the latest stable Go | fork `zildjiean:chore/go-1.26.12` | upstream main already builds its images on 1.26.12 (b8af973e, same digest) but still has `go 1.26.11` in go.mod and scans with stable; keep the go.mod and CI parts at the next upstream merge |
 | S | feat(skills): web-exploitation, cve-research-fingerprint and pentest-web-methodology, rewritten from JoasASantos/artex-arsenal-kit at 413aab2 (MIT); the worker image copies `skills/` to `/app/skills` | fork `zildjiean:feat/arsenal-web-skills` | fork only. Keep the three skill directories and `server/arsenal_skills_test.go` at the next upstream merge. The `Dockerfile.worker` lines are upstream's own (#977): take upstream's version, with its skills bind mount (#1787) |
+| T | fix(sandbox,server,web): the runner removes orphaned task networks (at start, every 15 min, and once before a second try when Docker's address pools are full); a pause for full pools says why and what to do | fork `zildjiean:fix/orphan-task-networks` | fork only. The network adoption in `Recover` is upstream's own (21f40896, BaaRai/ARTEX#1981): take upstream's version at the next upstream merge and keep the sweep call before it, `sandbox/docker_network_sweep.go`, the retry in `ensureNetwork` and the pause reason |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -159,6 +160,19 @@ Deploy notes:
   is left unrecorded in the permission cache, so the next start walks it again. Regular files,
   directories and the hard-link refusal are unchanged. Once O is deployed, the
   `find data -type s` check before a restart is no longer needed.
+- Patch T: `artex-task-<id>` networks without any container (stopped ones count as attached) are
+  removed when they carry our managed-by and task labels, the name matches the task label, and no
+  lifecycle operation of the task runs; the sweep holds the task lock from the container check to the
+  removal and removes by network ID. The task's next command creates the network again. Upstream main
+  (checked at 1a42d611) covers this only in part: since 21f40896 `Recover` adopts networks left
+  without a container, and the panel's reaper then deletes them for finished tasks at panel start and for
+  paused ones after 30 min idle. It does not react to full pools, and it needs the
+  panel. Of that commit only the adoption is taken over here (it makes Delete work for a task that
+  has only a network left); the panel reaper with its generations and `scheduler_state` markers comes
+  with the next upstream merge. When the pools stay full, the pause reason is a system activity and
+  the `pause_reason` of `GET /api/tasks/{id}`, shown above the tabs of the task page. There is no
+  warning for few ranges left: Docker does not report the free ranges, its built-in pools depend on
+  the engine version, and it also skips ranges the host routes elsewhere, which the runner cannot see.
 - Patch M: workers never see the task goal text, so the general assessment rules are a
   code tail of the worker system prompt (after the untrusted-content block, in the static
   cached part); a DB-edited worker body cannot drop them, and operation constraints keep

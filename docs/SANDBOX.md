@@ -174,6 +174,14 @@ replacement worker or another task's worker. Failed removal returns an error and
 keeps the worker tracked for retry. Deleting a task removes its worker before its
 proxy and network, including when no application processes remain in the worker.
 
+The Docker runner also removes task networks that no container, running or
+stopped, is attached to: at startup, every 15 minutes, and once when Docker has
+no free address range for a new network, before it tries again. It touches only
+networks with its own labels and the task prefix, and none of a task that is
+being set up or cleaned up. The task's next command creates the network again.
+If the ranges are still exhausted, the task pauses and the task page and its
+activity log say what to do.
+
 Run the unit and simulated Engine tests with `go test -race ./sandbox`. On a
 dedicated Docker host with the sandbox images built, enable the detached-child
 cleanup test with:
