@@ -453,7 +453,7 @@ func TestMajorCompactionLateLowID(t *testing.T) {
 	}{
 		{7, 8, 256, false}, // eight full blocks
 		{6, 2, 256, true},  // the second half of the split fails
-		{1, 2, 257, false}, // retry just the tail
+		{1, 1, 257, false}, // retry just the failed half, the other summary was kept
 		{1, 0, 257, false}, // all signatures match
 	} {
 		advanceColdRounds(t, s, pass.rounds)
@@ -546,6 +546,7 @@ func TestMajorCompactionRevivalDuringBatch(t *testing.T) {
 	}
 
 	state.calls = 0
+	c = NewCompactor(majorFakeProvider{state: state}, "test") // without the summaries kept from the cancelled run
 	var setOpenErr error
 	state.onComplete = func() {
 		if state.calls == 2 {

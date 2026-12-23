@@ -52,6 +52,10 @@ type Compactor struct {
 	running map[int64]bool
 	lastRun map[int64]time.Time
 	pending map[int64]int // exp id → off-threshold retries left for an incomplete pass
+
+	kept      map[int64]map[string]*keptSummary // exp id → block signature → finished summary (compaction_kept.go)
+	keptBytes int
+	keptMax   int
 }
 
 // maxCompactionPendingRetries bounds how many times an incomplete pass is
@@ -72,6 +76,8 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		running:  map[int64]bool{},
 		lastRun:  map[int64]time.Time{},
 		pending:  map[int64]int{},
+		kept:     map[int64]map[string]*keptSummary{},
+		keptMax:  maxKeptSummaryBytes,
 	}
 }
 
@@ -320,6 +326,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 		}
 		toCreate = append(toCreate, b)
 	}
+	c.expectSummaries(ts.ID(), toCreate, cvers, stamps)
 	// Each connected set of stale digests and replacement blocks must commit
 	// together (#1452). A block is represented by its first member ID, which
 	// cannot collide with a digest ID (only facts and intents are folded).
@@ -402,7 +409,9 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 		}
 		if !replaceBatch(ctx, ts, nodeByID, bt.stale, prepared) {
 			complete = false
+			continue
 		}
+		c.dropSummaries(ts.ID(), bt.blocks, cvers)
 	}
 	return complete
 }
@@ -434,7 +443,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 	}
 	prepared := make([]db.PreparedDigest, len(blocks))
 	if len(blocks) == 1 {
-		p, failure := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
+		p, failure := c.prepareKeptBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
 		if failure != nil {
 			logCompactionBatchAborted(ts, len(blocks), 0, failure.ctxErr)
 			return nil, failure.err
@@ -462,7 +471,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 				if runCtx.Err() != nil {
 					return
 				}
-				p, failure := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
+				p, failure := c.prepareKeptBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
 				if failure != nil {
 					// A canceled sibling must not win the race to record the failure.
 					if failure.ctxErr == nil {
