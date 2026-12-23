@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -249,6 +250,10 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 			return false
 		}
 		p, failure := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, 1)
+		if failure != nil && isRateLimited(failure.err) {
+			logCompactionBatchAborted(ts, len(blocks), folded, nil)
+			return false // more calls now would only be refused too
+		}
 		if failure != nil || !replaceBatch(ctx, ts, nodeByID, nil, []db.PreparedDigest{p}) {
 			complete = false
 			continue
@@ -389,6 +394,9 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 			if ctx.Err() != nil {
 				return false // run budget spent: leave this whole batch (stale + blocks) untouched
 			}
+			if isRateLimited(err) {
+				return false // more calls now would only be refused too
+			}
 			complete = false
 			continue
 		}
@@ -403,7 +411,17 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
 // compressed at once. A batch can hold the replacement blocks for a large
 // pre-upgrade digest; preparing them sequentially can exceed the whole-pass
 // budget, aborting before replaceBatch and retrying the same batch forever.
-const compactionPrepareConcurrency = 8
+// Upstream uses 8. We stay at 2: the model is shared with the agents doing the
+// actual work, and an outside provider answers 429 under more load.
+const compactionPrepareConcurrency = 2
+
+var rateLimitedRe = regexp.MustCompile(`\bstatus 429\b`)
+
+// isRateLimited reports a provider's 429. The SDK has no typed error, only the
+// text "<prefix>: status <code>: <body>" (see llmpool.statusOf).
+func isRateLimited(err error) bool {
+	return err != nil && rateLimitedRe.MatchString(err.Error())
+}
 
 // prepareBlocks compresses the blocks of one major batch with bounded
 // concurrency, preserving input order in the result. The first error cancels

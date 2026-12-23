@@ -177,6 +177,9 @@ type Server struct {
 	// the persisted current profile at every new LLM call.
 	taskAgentMu sync.Mutex
 	taskAgents  map[string]*taskAgentBundle
+	// taskCompactors outlives the bundles: a settings change rebuilds those, and a
+	// second compactor beside a running one would double the task's calls.
+	taskCompactors map[string]*agent.Compactor
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.

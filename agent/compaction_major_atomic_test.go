@@ -201,7 +201,7 @@ func (p majorFakeProvider) Complete(_ context.Context, _ llm.CompletionRequest) 
 	p.state.calls++
 	err := p.err
 	if p.state.calls == p.state.failCall {
-		err = errors.New("provider: status 429")
+		err = errors.New("provider: status 500") // a 429 would end the whole run
 	}
 	// Run the test callback under the same lock so callbacks that inspect
 	// state.calls stay race-free when a batch prepares blocks concurrently.

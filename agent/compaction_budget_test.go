@@ -231,7 +231,7 @@ func TestMajorCompactionBudgetSpentInOldLargeDigest(t *testing.T) {
 	budget := newExpiringBudget(t)
 	p := &budgetProvider{answer: func(ctx context.Context, call int, _ llm.CompletionRequest) (string, error) {
 		if call <= 3 {
-			return "", nil
+			return "", nil // the calls after these hold until the budget ends
 		}
 		if call == 3+compactionPrepareConcurrency {
 			budget.expire()
@@ -249,47 +249,6 @@ func TestMajorCompactionBudgetSpentInOldLargeDigest(t *testing.T) {
 	wantOneBudgetLine(t, h, 20, 3)
 	if !maps.Equal(coveredMembers(t, s), before) {
 		t.Fatal("the old digest did not stay in force")
-	}
-}
-
-// A provider that answers 429 for one block costs that block only.
-func TestMajorCompactionRateLimitedKeepsOldDigest(t *testing.T) {
-	s := guardTaskStore(t)
-	for range 4 {
-		addOldDigest(t, s, addColdChain(t, s, 2, 1))
-	}
-	advanceColdRounds(t, s, 7)
-	before := coveredMembers(t, s)
-	h := captureCompactionSlog(t)
-	p := &budgetProvider{answer: func(_ context.Context, call int, _ llm.CompletionRequest) (string, error) {
-		if call == 2 {
-			return "", errors.New("provider: status 429: rate limited")
-		}
-		return "", nil
-	}}
-	c := NewCompactor(p, "test")
-	if c.major(t.Context(), s) {
-		t.Fatal("a run with a failed block reported completion")
-	}
-	p.reset()
-	after, kept := coveredMembers(t, s), 0
-	for m, d := range before {
-		if after[m] == 0 {
-			t.Fatalf("member %d lost its digest", m)
-		}
-		if after[m] == d {
-			kept++
-		}
-	}
-	if kept != 2 {
-		t.Fatalf("%d members kept the old digest, want the 2 of the refused block", kept)
-	}
-	if msgs, _ := compactionLines(h); len(msgs) != 2 { // the block and its batch
-		t.Fatalf("log = %v, want one block and one batch line", msgs)
-	}
-	p.answer = nil
-	if !c.major(t.Context(), s) || len(p.reset()) != 1 {
-		t.Fatal("the next round should compress only the refused block")
 	}
 }
 
@@ -318,5 +277,57 @@ func TestMinorCompactionThinkingUsesUpOutput(t *testing.T) {
 	c.SetMaxTokens(func() int { return 8000 })
 	if !c.minor(t.Context(), s) || len(coveredMembers(t, s)) != 6 {
 		t.Fatal("the larger profile cap did not let the summaries finish")
+	}
+}
+
+// A 429 ends the run: the other batches are not sent this round.
+func TestCompactionStopsRunOnRateLimit(t *testing.T) {
+	for _, mode := range []string{"minor", "major"} {
+		t.Run(mode, func(t *testing.T) {
+			s := guardTaskStore(t)
+			for range 6 {
+				ids := addColdChain(t, s, 2, 1)
+				if mode == "major" {
+					addOldDigest(t, s, ids)
+				}
+			}
+			advanceColdRounds(t, s, 7)
+			before := coveredMembers(t, s)
+			h := captureCompactionSlog(t)
+			p := &budgetProvider{answer: func(_ context.Context, call int, _ llm.CompletionRequest) (string, error) {
+				if call == 2 {
+					return "", errors.New("provider: status 429: rate limited")
+				}
+				return "", nil
+			}}
+			c := NewCompactor(p, "test")
+			c.m = 100
+			run := c.minor
+			if mode == "major" {
+				run = c.major
+			}
+			if run(t.Context(), s) {
+				t.Fatal("a refused run reported completion")
+			}
+			if n := len(p.reset()); n != 2 {
+				t.Fatalf("%d provider calls, want none after the 429", n)
+			}
+			after := coveredMembers(t, s)
+			if mode == "minor" && len(after) != 2 {
+				t.Fatalf("%d members covered, want the first block's 2", len(after))
+			}
+			for m := range before {
+				if after[m] == 0 {
+					t.Fatalf("member %d lost its digest", m)
+				}
+			}
+			if msgs, _ := compactionLines(h); len(msgs) != 2 { // the block and its batch
+				t.Fatalf("log = %v, want one block and one batch line", msgs)
+			}
+			p.answer = nil
+			if !run(t.Context(), s) || len(p.reset()) != 5 {
+				t.Fatal("the next round should compress the five blocks left")
+			}
+		})
 	}
 }
