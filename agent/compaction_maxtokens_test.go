@@ -20,8 +20,8 @@ func TestCompactorCompressMaxTokensFollowsLargerProfileCap(t *testing.T) {
 		profile func() int
 		want    float64
 	}{
-		{"no resolver", nil, 1500},
-		{"profile sets no cap", func() int { return 0 }, 1500},
+		{"no resolver", nil, 4096},
+		{"profile sets no cap", func() int { return 0 }, 4096},
 		{"smaller profile cap", func() int { return 1000 }, 1500},
 		{"larger profile cap", func() int { return 8000 }, 8000},
 	}

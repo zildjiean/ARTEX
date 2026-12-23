@@ -81,9 +81,14 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionMaxTokens is the output cap of one compaction summary when the
+	// profile sets a smaller one.
+	compactionMaxTokens = 1500
+	// compactionUncappedTokens is the cap when the profile sets none: thinking
+	// models use up 1500 before the summary starts.
+	compactionUncappedTokens = 4096
+)
 
 // SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
 // above compactionMaxTokens raises the summary's cap to it, so models whose
@@ -95,13 +100,16 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 	c.maxTokensFn = fn
 }
 
-func (c *Compactor) maxTokens() int {
+// maxTokens returns the output cap of one summary, and whether the profile
+// leaves it to us, so that a truncated summary may be tried with more room.
+func (c *Compactor) maxTokens() (n int, uncapped bool) {
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
-		}
+		n = c.maxTokensFn()
 	}
-	return compactionMaxTokens
+	if n <= 0 {
+		return compactionUncappedTokens, true
+	}
+	return max(n, compactionMaxTokens), false
 }
 
 // OnPlannerRound is the single entry the planner calls each wake-up. It bumps the
@@ -914,25 +922,32 @@ func isThinkingBetweenToolsError(err error) bool {
 	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
 }
 
+func isTruncatedStop(stop string) bool { return stop == "max_tokens" || stop == "length" }
+
 // compress runs the §4 body LLM call on one block. Uses the same model the agent
 // runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	maxTokens, uncapped := c.maxTokens()
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
-		MaxTokens: c.maxTokens(),
+		MaxTokens: maxTokens,
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil && isThinkingBetweenToolsError(err) {
 		req.Thinking = "between_tools"
 		msg, stop, _, err = c.prov.Complete(ctx, req)
 	}
+	if err == nil && uncapped && isTruncatedStop(stop) && ctx.Err() == nil {
+		req.MaxTokens *= 2 // once; a cap the operator set is never exceeded this way
+		msg, stop, _, err = c.prov.Complete(ctx, req)
+	}
 	if err != nil {
 		return "", err
 	}
-	if stop == "max_tokens" || stop == "length" {
+	if isTruncatedStop(stop) {
 		return "", fmt.Errorf("%w (%s)", errCompactionTruncated, stop)
 	}
 	body := strings.TrimSpace(msg.Text())

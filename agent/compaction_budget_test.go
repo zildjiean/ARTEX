@@ -252,31 +252,45 @@ func TestMajorCompactionBudgetSpentInOldLargeDigest(t *testing.T) {
 	}
 }
 
-// A model whose thinking uses up the output cap: the truncated body is never
-// stored, and a profile cap above the default leaves room for the summary.
+// A model whose thinking uses up the output cap. Without a profile cap one
+// retry gets double the room; a cap the operator set is not exceeded. A
+// truncated body is never stored.
 func TestMinorCompactionThinkingUsesUpOutput(t *testing.T) {
-	s := guardTaskStore(t)
-	for range 3 {
-		addColdChain(t, s, 2, 1)
-	}
-	advanceColdRounds(t, s, 7)
-	captureCompactionSlog(t)
-	p := &budgetProvider{answer: func(_ context.Context, _ int, req llm.CompletionRequest) (string, error) {
-		if req.MaxTokens < 4000 {
-			return "max_tokens", nil
-		}
-		return "", nil
-	}}
-	c := NewCompactor(p, "test")
-	if c.minor(t.Context(), s) || len(coveredMembers(t, s)) != 0 {
-		t.Fatal("a truncated summary was stored")
-	}
-	if n := len(p.reset()); n != 3 {
-		t.Fatalf("%d provider calls, want one per block", n)
-	}
-	c.SetMaxTokens(func() int { return 8000 })
-	if !c.minor(t.Context(), s) || len(coveredMembers(t, s)) != 6 {
-		t.Fatal("the larger profile cap did not let the summaries finish")
+	for _, tc := range []struct {
+		name          string
+		profile, need int
+		asked         []int
+		stored        bool
+	}{
+		{"no cap, enough", 0, 4000, []int{4096}, true},
+		{"no cap, enough after the retry", 0, 6000, []int{4096, 8192}, true},
+		{"no cap, never enough", 0, 20000, []int{4096, 8192}, false},
+		{"small cap", 1000, 4000, []int{1500}, false},
+		{"larger cap, enough", 8000, 6000, []int{8000}, true},
+		{"larger cap, not enough", 8000, 9000, []int{8000}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := guardTaskStore(t)
+			addColdChain(t, s, 2, 1)
+			advanceColdRounds(t, s, 7)
+			captureCompactionSlog(t)
+			var asked []int
+			p := &budgetProvider{answer: func(_ context.Context, _ int, req llm.CompletionRequest) (string, error) {
+				asked = append(asked, req.MaxTokens)
+				if req.MaxTokens < tc.need {
+					return "max_tokens", nil
+				}
+				return "", nil
+			}}
+			c := NewCompactor(p, "test")
+			c.SetMaxTokens(func() int { return tc.profile })
+			if done := c.minor(t.Context(), s); done != tc.stored || (len(coveredMembers(t, s)) == 2) != tc.stored {
+				t.Fatalf("done=%v, %d members covered, want stored=%v", done, len(coveredMembers(t, s)), tc.stored)
+			}
+			if !slices.Equal(asked, tc.asked) {
+				t.Fatalf("asked for %v tokens, want %v", asked, tc.asked)
+			}
+		})
 	}
 }
 
