@@ -35,6 +35,7 @@ patches below.
 | R | deps: Go 1.26.12 in go.mod and the Dockerfiles; the govulncheck CI job scans with the go.mod version instead of the latest stable Go | fork `zildjiean:chore/go-1.26.12` | upstream main already builds its images on 1.26.12 (b8af973e, same digest) but still has `go 1.26.11` in go.mod and scans with stable; keep the go.mod and CI parts at the next upstream merge |
 | S | feat(skills): web-exploitation, cve-research-fingerprint and pentest-web-methodology, rewritten from JoasASantos/artex-arsenal-kit at 413aab2 (MIT); the worker image copies `skills/` to `/app/skills` | fork `zildjiean:feat/arsenal-web-skills` | fork only. Keep the three skill directories and `server/arsenal_skills_test.go` at the next upstream merge. The `Dockerfile.worker` lines are upstream's own (#977): take upstream's version, with its skills bind mount (#1787) |
 | T | fix(sandbox,server,web): the runner removes orphaned task networks (at start, every 15 min, and once before a second try when Docker's address pools are full); a pause for full pools says why and what to do | fork `zildjiean:fix/orphan-task-networks` | fork only. The network adoption in `Recover` is upstream's own (21f40896, BaaRai/ARTEX#1981): take upstream's version at the next upstream merge and keep the sweep call before it, `sandbox/docker_network_sweep.go`, the retry in `ensureNetwork` and the pause reason |
+| U | fix(agent): background compaction uses the profile's larger output cap, prepares replacements before it retires a digest, works in bounded blocks and stops when its time budget ends | BaaRai/ARTEX#1415, BaaRai/ARTEX#1454, BaaRai/ARTEX#1465, BaaRai/ARTEX#1656, and the `prepareBlocks` part of BaaRai/ARTEX#1619 | all from upstream main (48b02e87, 920492c3, 4556798f, ae2cf9bb, part of a3fe2e3b): drop them here at the next upstream merge and take upstream's `agent/compaction.go`, `agent/coldgraph.go` and `db/digest.go`. Two small additions are fork only, keep them: `minor()` logs one line when the budget ends, and a host lookup cut off by an ended context unwraps to that context error (`modelURLRefusalError`); tests in `agent/compaction_budget_test.go` and `server/llm_url_guard_deadline_test.go` |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -173,6 +174,15 @@ Deploy notes:
   the `pause_reason` of `GET /api/tasks/{id}`, shown above the tabs of the task page. There is no
   warning for few ranges left: Docker does not report the free ranges, its built-in pools depend on
   the engine version, and it also skips ranges the host routes elsewhere, which the runner cannot see.
+- Patch U: no schema change and no migration. A digest keeps its payload fields and signature.
+  Old digests stay valid; one with more than 32 members is split at the next major run (one
+  extra compression per new block). An older image can run on the new digests: it regroups
+  them into its larger blocks again, with its old faults. The nodes themselves are never changed.
+  The output cap of a summary is the profile's own cap when that is above 1500, else 1500: a
+  thinking model needs a profile with a larger cap, also when the profile sets none. A failed
+  block no longer logs the provider's error text (upstream's choice), only its members. The
+  blocks that replace one old digest commit together, 8 at a time; if they do not fit into
+  the 5 minutes, that digest stays in force and the next run starts its blocks again.
 - Patch M: workers never see the task goal text, so the general assessment rules are a
   code tail of the worker system prompt (after the untrusted-content block, in the static
   cached part); a DB-edited worker body cannot drop them, and operation constraints keep
