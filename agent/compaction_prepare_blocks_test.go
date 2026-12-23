@@ -282,7 +282,7 @@ func checkCompactionAbort(t *testing.T, handler *recordCaptureHandler, reason, c
 	var aborted, compressFailed int
 	for _, rec := range handler.snapshot() {
 		a := recordAttrs(rec)
-		if strings.Contains(fmt.Sprint(rec.Message, a), "status 500") {
+		if strings.Contains(fmt.Sprint(rec.Message, a), "status ") {
 			t.Errorf("provider text leaked into %q", rec.Message)
 		}
 		switch rec.Message {
@@ -295,6 +295,9 @@ func checkCompactionAbort(t *testing.T, handler *recordCaptureHandler, reason, c
 			}
 		case "[compaction] compress failed":
 			compressFailed++
+			if reason == "block_error" && a["err"] != code {
+				t.Errorf("block warning %v, want err=%s", a, code)
+			}
 		}
 	}
 	if aborted != 1 || compressFailed != failures {
@@ -445,7 +448,9 @@ func TestPrepareBlocksFailureCause(t *testing.T) {
 		{"provider failure", providerErr, false, providerErr, "block_error", "compression_failed", 1},
 		{"failure with cancellation", providerErr, true, providerErr, "block_error", "compression_failed", 1},
 		{"wrapped cancellation", fmt.Errorf("provider: %w", context.Canceled), true, context.Canceled, "context_canceled", "canceled", 0},
-		{"provider timeout", fmt.Errorf("provider: %w", context.DeadlineExceeded), false, context.DeadlineExceeded, "block_error", "compression_failed", 1},
+		{"provider timeout", fmt.Errorf("provider: %w", context.DeadlineExceeded), false, context.DeadlineExceeded, "block_error", "deadline_exceeded", 1},
+		{"rate limit", errors.New("provider: status 429: slow down"), false, nil, "block_error", "rate_limited", 1},
+		{"truncation", fmt.Errorf("%w (max_tokens)", errCompactionTruncated), false, errCompactionTruncated, "block_error", "truncated", 1},
 	} {
 		for _, n := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%s/blocks=%d", tc.name, n), func(t *testing.T) {
@@ -458,7 +463,7 @@ func TestPrepareBlocksFailureCause(t *testing.T) {
 				}
 				c := NewCompactor(p, "test-model")
 				_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(n), nil, nil, nil)
-				if !errors.Is(err, tc.wantErr) || (ctx.Err() != nil) != tc.cancel {
+				if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) || (ctx.Err() != nil) != tc.cancel {
 					t.Errorf("err=%v, ctx.Err()=%v, want %v and canceled=%t", err, ctx.Err(), tc.wantErr, tc.cancel)
 				}
 				checkCompactionAbort(t, handler, tc.reason, tc.code, n, 0, tc.failures)

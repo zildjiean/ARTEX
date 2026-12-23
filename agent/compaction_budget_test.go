@@ -321,8 +321,9 @@ func TestCompactionStopsRunOnRateLimit(t *testing.T) {
 					t.Fatalf("member %d lost its digest", m)
 				}
 			}
-			if msgs, _ := compactionLines(h); len(msgs) != 2 { // the block and its batch
-				t.Fatalf("log = %v, want one block and one batch line", msgs)
+			// The block and its batch.
+			if msgs, attrs := compactionLines(h); len(msgs) != 2 || attrs[0]["err"] != "rate_limited" || attrs[1]["err"] != "rate_limited" {
+				t.Fatalf("log = %v %v, want one block and one batch line with rate_limited", msgs, attrs)
 			}
 			p.answer = nil
 			if !run(t.Context(), s) || len(p.reset()) != 5 {
