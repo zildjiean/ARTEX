@@ -2,8 +2,10 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -104,12 +106,12 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		{"exclude admin.example.com, target app.example.com; resolver https://dns.google", "https://app.example.com:443"},
 		{"Exclude a.example.com, b.example.com and c.example.com; target example.org", "https://example.org:443"},
 		{"Do not use https://dns.google, scan example.com", "https://example.com:443"},
-		{"Do not target example.com", "://:0"},
+		{"Do not target example.com", "https://example.com:443"},
 		// A limit on an action, a part of a site or a double negation excludes no host.
-		{"Do not scan example.com at night; resolver https://dns.google", "://:0"},
-		{"Exclude example.com/admin; resolver https://dns.google", "://:0"},
-		{"Do not test https://example.com/admin. Resolver https://dns.google", "://:0"},
-		{"Do not exclude example.com; resolver https://dns.google", "://:0"},
+		{"Do not scan example.com at night; resolver https://dns.google", "https://example.com:443"},
+		{"Exclude example.com/admin; resolver https://dns.google", "https://example.com:443"},
+		{"Do not test https://example.com/admin. Resolver https://dns.google", "https://example.com:443"},
+		{"Do not exclude example.com; resolver https://dns.google", "https://example.com:443"},
 		{"Target example.com, do not start at https://app.example.com", "https://example.com:443"},
 		// Thai.
 		{"เป้าหมาย example.com ใช้ resolver https://dns.google/dns-query", "https://example.com:443"},
@@ -142,6 +144,38 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		scheme, host, port, _ := parseTarget(c.text)
 		if got := fmt.Sprintf("%s://%s:%d", scheme, host, port); got != c.want {
 			t.Errorf("parseTarget(%q) = %s, want %s", c.text, got, c.want)
+		}
+	}
+}
+
+// Every negating cue before every exclusion cue the parser knows keeps the name.
+func TestParseTargetExclusionCues(t *testing.T) {
+	check := func(text, want string) {
+		t.Helper()
+		if _, host, _, _ := parseTarget(text); host != want {
+			t.Errorf("parseTarget(%q) = %s, want %s", text, host, want)
+		}
+	}
+	cues := slices.Clone(exclusionCues)
+	for _, p := range prohibitionCues {
+		cues = append(cues, p)
+		for _, action := range prohibitedActions {
+			cues = append(cues, p+" "+action)
+			if action[0] >= utf8.RuneSelf {
+				cues = append(cues, p+action)
+			}
+		}
+	}
+	for _, cue := range cues {
+		check(cue+" example.com; test https://shop.example.com", "shop.example.com")
+		for _, neg := range negatingCues {
+			for _, sep := range []string{" ", ""} {
+				if sep == "" && neg[0] < utf8.RuneSelf && cue[0] < utf8.RuneSelf {
+					continue // two English words need a space
+				}
+				check(neg+sep+cue+" example.com; resolver https://dns.google", "example.com")
+				check(neg+sep+cue+" example.com ให้ทดสอบ https://shop.example.com", "example.com")
+			}
 		}
 	}
 }

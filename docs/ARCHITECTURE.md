@@ -66,7 +66,7 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
    dial time. When a call's traffic goes through a proxy, the gate checks its pins by
    name only: the proxy makes the outbound connection, so no IP binding can be claimed.
    This is decided per check, never stored on the pin: a connection the platform opens
-   itself (`PinnedDialer`: the target fingerprint, asset enrichment, an http tool without
+   itself (`PinnedDialer`: the target fingerprint, off by default, asset enrichment, an http tool without
    a proxy) always goes to the addresses it compared, whatever proxy is set.
 7. **Findings.** `addFinding` (`agent/tools.go`) records severity, class, confidence and
    asset references; `db/findings.go` dedups and keeps the status workflow. Evidence is

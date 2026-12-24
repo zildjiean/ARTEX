@@ -2154,7 +2154,49 @@ func trimURLTail(s string) string {
 	return s
 }
 
+// The words that exclude the name after them, and those that negate such a word
+// ("do not exclude", "without excluding", "ไม่ต้องยกเว้น"). A space also matches a
+// hyphen and ' also matches ’.
 var (
+	exclusionCues = []string{"exclude", "excludes", "excluded", "excluding", "except", "except for",
+		"avoid", "skip", "without", "out of scope", "ยกเว้น", "ไม่รวม"}
+	// prohibitionCues exclude a name alone or with one of prohibitedActions.
+	prohibitionCues   = []string{"not", "never", "don't", "ห้าม", "อย่า", "ไม่ต้อง"}
+	prohibitedActions = []string{"use", "test", "target", "touch", "scan", "attack", "assess", "visit", "access", "include",
+		"ใช้", "ทดสอบ", "สแกน", "โจมตี", "แตะ"}
+	negatingCues = append([]string{"no", "none", "nothing", "cannot", "can't", "dont", "doesn't", "didn't", "isn't", "aren't",
+		"won't", "shouldn't", "mustn't", "needn't", "avoid", "skip", "without", "except",
+		"ไม่", "ไม่ได้", "ไม่ควร", "ไม่ให้", "ไม่มีการ", "ไม่จำเป็นต้อง"}, prohibitionCues...)
+)
+
+// cuePattern returns a pattern for any of cues as a whole word. Thai has no
+// spaces between words, so a Thai cue needs no boundary.
+func cuePattern(cues []string) string {
+	var alt []string
+	for _, c := range cues {
+		q := strings.NewReplacer(" ", `[\s-]+`, "'", "['’]").Replace(c)
+		if c[0] < utf8.RuneSelf {
+			q = `\b` + q + `\b`
+		}
+		alt = append(alt, q)
+	}
+	return "(?:" + strings.Join(alt, "|") + ")"
+}
+
+// negatedPrefix is group 1 of a cue pattern: a negating cue directly before it.
+var negatedPrefix = "(?i)(" + cuePattern(negatingCues) + `\s*(?:\b(?:is|are|to|be|ever)\s+)?)?`
+
+var (
+	// reExclusion matches text that ends by excluding the name after it: "do not
+	// use ", "exclude *.".
+	reExclusion = regexp.MustCompile(negatedPrefix + "(?:" + cuePattern(exclusionCues) +
+		"|" + cuePattern(prohibitionCues) + `(?:\s*` + cuePattern(prohibitedActions) + ")?)" +
+		`(?:\s+(?:the|host|domain|site|url))*\s*:?\s*(?:\*\.)?$`)
+	// reExclusionEnd matches what may follow an excluded name. Anything else
+	// restricts only a part or an action: "do not scan example.com at night".
+	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;!)。]|\.?(?:\s*$|\s*\n)|\.\s|\s+(?:and|or|but|then|test|use|target)\b|\s+(?:และ|หรือ|แต่|แล้ว|ให้|ทดสอบ))`)
+	// reListJoin matches the text between two names of one list.
+	reListJoin = regexp.MustCompile(`(?i)^\s*(?:,\s*)?(?:(?:and|or|และ|หรือ)\s*)?(?:\*\.)?$`)
 	// reServedAt matches the text between a name and the URL it is served from:
 	// "login.do at http://...", "app.example.com staging on https://...". Group 1
 	// is the wording that says so for a host name too.
@@ -2162,7 +2204,7 @@ var (
 	// reServerAction matches a page name such as login.do, whose suffix is also a TLD.
 	reServerAction = regexp.MustCompile(`^[^.]+\.do$`)
 	// reStartAt matches text that ends by sending the test to the URL after it.
-	reStartAt = regexp.MustCompile(`(?i)(?:\b(?:start|begin)(?:ning|ing)?\s+(?:at|from|with|on)|เริ่ม(?:ที่|จาก))\s*$`)
+	reStartAt = regexp.MustCompile(negatedPrefix + `(?:\b(?:start|begin)(?:ning|ing)?\s+(?:at|from|with|on)|เริ่ม(?:ที่|จาก))\s*$`)
 	// reRemoteLogin matches text that ends with the user part of an SSH address.
 	reRemoteLogin = regexp.MustCompile(`(?i)\b(?:ssh|scp|sftp)\s+[^\s@]*@$`)
 )
@@ -2173,7 +2215,7 @@ type targetCandidate struct {
 	scheme, host string
 	port         int
 	url          bool
-	partial      bool // it has a path: excluding it does not exclude its host
+	partial      bool // a URL with a path: excluding it does not exclude its host
 	incidental   bool // probably a file name, used only when nothing else is there
 }
 
@@ -2184,41 +2226,36 @@ type targetCandidate struct {
 // resolver, source address or reference URL mentioned after the target is not
 // seeded. A candidate is passed over for the next one only when its own
 // surroundings show that it is not the target: a page or path (/login.php), a
-// mail address, or a name served from the URL right after it (a bare "at" is not
-// enough for a host name). When every candidate is passed over the earliest is
-// used. A chosen bare name gives way to a URL on that name that the text says to
-// start at.
-//
-// A text with any sign of a restriction is read by restrictedText instead.
+// mail address, a name served from the URL right after it (a bare "at" is not
+// enough for a host name), or a name the text excludes. When every candidate is passed over the earliest is used. A chosen
+// bare name gives way to a URL on that name that the text says to start at.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
-	if r, restricted := readRestricted(text); restricted {
-		c, _, ok := r.clearTarget()
-		return c.scheme, c.host, c.port, ok
-	}
 	all := findTargetCandidates(text)
 	if len(all) == 0 {
 		return "", "", 0, false
 	}
 	pick := slices.IndexFunc(all, func(c targetCandidate) bool { return !c.incidental })
 	pick = max(pick, 0)
-	tokenStart, prevEnd := 0, 0
+	tokenStart, prevEnd, prevExcluded := 0, 0, false
 	for i, c := range all {
 		gap := text[min(prevEnd, c.start):c.start] // an IP may end inside the name after it
 		if j := strings.LastIndexAny(gap, " \t\r\n\"'(<"); j >= 0 {
 			tokenStart = prevEnd + j + 1
 		}
-		if !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
+		excluded := !c.partial && reExclusionEnd.MatchString(text[c.end:]) &&
+			(prevExcluded && reListJoin.MatchString(gap) || endsWithCue(reExclusion, gap))
+		if !excluded && !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
 			pick = i
 			break
 		}
-		prevEnd = c.end
+		prevEnd, prevExcluded = c.end, excluded
 	}
 	c := all[pick]
 	if !c.url {
 		for i := pick + 1; i < len(all); i++ {
 			u := all[i]
-			if u.url && (u.host == c.host || strings.HasSuffix(u.host, "."+c.host)) && reStartAt.MatchString(text[all[i-1].end:u.start]) {
+			if u.url && (u.host == c.host || strings.HasSuffix(u.host, "."+c.host)) && endsWithCue(reStartAt, text[all[i-1].end:u.start]) {
 				c = u
 				break
 			}
@@ -2251,6 +2288,13 @@ func (c targetCandidate) passedOver(text, gap, token string, later []targetCandi
 	}
 	return strings.HasPrefix(text[c.end:], "@") ||
 		strings.HasSuffix(token, "@") && !reRemoteLogin.MatchString(gap)
+}
+
+// endsWithCue reports whether before ends with a cue that is not itself negated
+// (group 1 of re).
+func endsWithCue(re *regexp.Regexp, before string) bool {
+	m := re.FindStringSubmatchIndex(before)
+	return m != nil && m[2] < 0
 }
 
 // findTargetCandidates returns the URLs, IPs and domains of text by position.

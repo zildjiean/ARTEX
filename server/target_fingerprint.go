@@ -79,14 +79,7 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
-// firstGoalURL returns the URL that the start-up fingerprint may fetch: the first
-// http(s) URL of text, or in a text with any sign of a restriction only a URL on
-// the host that it clearly names as the target. "" means no request.
 func firstGoalURL(text string) string {
-	if r, restricted := readRestricted(text); restricted {
-		_, fetch, _ := r.clearTarget()
-		return fetch
-	}
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
@@ -105,7 +98,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 	rawURL := strings.TrimSpace(goalURL)
 	if rawURL == "" {
-		rawURL = firstGoalURL(t.Description + "\n" + t.Goal)
+		rawURL = firstGoalURL(t.Goal + " " + t.Description)
 	}
 	if rawURL == "" {
 		return nil, 0, nil
@@ -237,8 +230,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	probePaths := map[string]int{}
 	probeExists := map[string]bool{}
-	// A restriction may cover one of these pages in words the server does not know.
-	if allowFingerprintExtraProbes(t.Goal, t.Description) && !hasRestriction(t.Description+"\n"+t.Goal) {
+	if allowFingerprintExtraProbes(t.Goal, t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
 		for _, p := range []string{"/login", "/signup", "/app", "/docs"} {
 			st := probeHeadThenGet(reqCtx, client, originBase+p)
@@ -373,8 +365,8 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 		return
 	}
 	urlStr := firstGoalURL(seedText)
-	if strings.TrimSpace(seedText) == "" {
-		urlStr = firstGoalURL(t.Description + "\n" + t.Goal)
+	if urlStr == "" {
+		urlStr = firstGoalURL(t.Goal + " " + t.Description)
 	}
 	if urlStr == "" {
 		return

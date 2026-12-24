@@ -21,7 +21,8 @@ type goalSpec struct {
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
 // path (HTTP createTask or orchestration spawn_task), avoiding copy-paste in both places:
-//  1. seed the root assets to feed the event-driven loop;
+//  1. seed the root assets to feed the event-driven loop (rootText); nothing is requested
+//     or resolved, except with ARTEX_START_FINGERPRINT=on;
 //  2. an optional seed intent so the worker starts without waiting for the first planner round;
 //  3. decompose goals asynchronously in the background (emit a "round 0 goal decomposition" round + LLM decomposition steps + each goal, visible in the UI),
 //     then engine.Run once done — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
@@ -31,8 +32,10 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, s.seedTargetText(t, seedText))
-	s.fingerprintTaskAsync(t, seedText)
+	s.seed(t, rootText(s.seedTargetText(t, seedText), seedText))
+	if startFingerprint(seedText) {
+		s.fingerprintTaskAsync(t, seedText)
+	}
 	if seedFirstIntent {
 		s.seedFirstIntent(t)
 	}
