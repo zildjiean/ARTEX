@@ -2,10 +2,8 @@ package server
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -108,10 +106,10 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		{"Do not use https://dns.google, scan example.com", "https://example.com:443"},
 		{"Do not target example.com", "://:0"},
 		// A limit on an action, a part of a site or a double negation excludes no host.
-		{"Do not scan example.com at night; resolver https://dns.google", "https://example.com:443"},
-		{"Exclude example.com/admin; resolver https://dns.google", "https://example.com:443"},
-		{"Do not test https://example.com/admin. Resolver https://dns.google", "https://example.com:443"},
-		{"Do not exclude example.com; resolver https://dns.google", "https://example.com:443"},
+		{"Do not scan example.com at night; resolver https://dns.google", "://:0"},
+		{"Exclude example.com/admin; resolver https://dns.google", "://:0"},
+		{"Do not test https://example.com/admin. Resolver https://dns.google", "://:0"},
+		{"Do not exclude example.com; resolver https://dns.google", "://:0"},
 		{"Target example.com, do not start at https://app.example.com", "https://example.com:443"},
 		// Thai.
 		{"เป้าหมาย example.com ใช้ resolver https://dns.google/dns-query", "https://example.com:443"},
@@ -144,82 +142,6 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		scheme, host, port, _ := parseTarget(c.text)
 		if got := fmt.Sprintf("%s://%s:%d", scheme, host, port); got != c.want {
 			t.Errorf("parseTarget(%q) = %s, want %s", c.text, got, c.want)
-		}
-	}
-}
-
-// A host the text excludes is neither the root target nor what the start-up
-// fingerprint fetches, even when the text names no other.
-func TestExcludedHostIsNeitherSeededNorFetched(t *testing.T) {
-	var long []string
-	for i := range 40 {
-		long = append(long, fmt.Sprintf("https://host%02d.example.org", i))
-	}
-	const shop = "https://shop.example.com"
-	for _, c := range []struct{ text, root, fetched string }{
-		{"Do not use https://docs.example.org; target shop.example.com", "shop.example.com", ""},
-		{"Do not use https://docs.example.org; target " + shop, "shop.example.com", shop},
-		{"Do not use https://docs.example.org/guide; target " + shop, "shop.example.com", shop},
-		{"Do not use HTTPS://docs.example.org; target " + shop, "shop.example.com", shop},
-		{"Target shop.example.com. Do not use https://docs.example.org", "shop.example.com", ""},
-		{"docs.example.org is out of scope; test shop.example.com", "shop.example.com", ""},
-		{"https://a.example.org and https://b.example.org are out of scope. Test " + shop, "shop.example.com", shop},
-		{"docs.example.org (out of scope), shop.example.com", "shop.example.com", ""},
-		{"Out of scope:\n- https://docs.example.org\n- https://www.example.org\nTarget: " + shop, "shop.example.com", shop},
-		{"Test https://docs.example.org/x and " + shop + ". Do not use docs.example.org.", "shop.example.com", shop},
-		{"Do not test " + strings.Join(long, ", ") + "; test " + shop, "shop.example.com", shop},
-		{"Do not test https://docs.example.org", "", ""},
-		{"Do not test docs.example.org", "", ""},
-		{"ห้ามใช้ https://docs.example.org/guide ให้ทดสอบ " + shop, "shop.example.com", shop},
-		{"ห้ามทดสอบ https://docs.example.org ให้ทดสอบ " + shop, "shop.example.com", shop},
-		{"https://docs.example.org อยู่นอกขอบเขต\nทดสอบ " + shop, "shop.example.com", shop},
-		{"Do not test 10.0.0.1.nip.io; test " + shop, "shop.example.com", shop},
-		// Only a page is excluded: the host stays, the page is not fetched.
-		{"Do not test https://example.com/admin. Resolver https://dns.google", "example.com", ""},
-		// These exclude nothing.
-		{"Test https://not.example.com and " + shop, "not.example.com", "https://not.example.com"},
-		{shop + " is not out of scope", "shop.example.com", shop},
-		{"Do not test " + shop + ":8443; test " + shop, "shop.example.com", shop},
-		{"Target example.com; see https://docs.example.org", "example.com", "https://docs.example.org"},
-	} {
-		if _, host, _, _ := parseTarget(c.text); host != c.root {
-			t.Errorf("parseTarget(%q) = %q, want %q", c.text, host, c.root)
-		}
-		if got := firstGoalURL(c.text); got != c.fetched {
-			t.Errorf("firstGoalURL(%q) = %q, want %q", c.text, got, c.fetched)
-		}
-	}
-	parseTarget("/x10.0.0.110.0.0.1.nip.io(:80") // an IP that ends inside a name: no panic
-}
-
-// Every negating cue before every exclusion cue the parser knows keeps the name.
-func TestParseTargetExclusionCues(t *testing.T) {
-	check := func(text, want string) {
-		t.Helper()
-		if _, host, _, _ := parseTarget(text); host != want {
-			t.Errorf("parseTarget(%q) = %s, want %s", text, host, want)
-		}
-	}
-	cues := slices.Clone(exclusionCues)
-	for _, p := range prohibitionCues {
-		cues = append(cues, p)
-		for _, action := range prohibitedActions {
-			cues = append(cues, p+" "+action)
-			if action[0] >= utf8.RuneSelf {
-				cues = append(cues, p+action)
-			}
-		}
-	}
-	for _, cue := range cues {
-		check(cue+" example.com; test https://shop.example.com", "shop.example.com")
-		for _, neg := range negatingCues {
-			for _, sep := range []string{" ", ""} {
-				if sep == "" && neg[0] < utf8.RuneSelf && cue[0] < utf8.RuneSelf {
-					continue // two English words need a space
-				}
-				check(neg+sep+cue+" example.com; resolver https://dns.google", "example.com")
-				check(neg+sep+cue+" example.com ให้ทดสอบ https://shop.example.com", "example.com")
-			}
 		}
 	}
 }

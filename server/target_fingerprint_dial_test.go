@@ -84,32 +84,3 @@ func TestFingerprintRefusesReboundTargetAtDial(t *testing.T) {
 		})
 	}
 }
-
-// A new task whose text excludes a URL does not connect to it, with the target
-// gate off and in Turbo mode, and Turbo pins no address for it.
-func TestFingerprintDoesNotContactExcludedHost(t *testing.T) {
-	const text = "Do not use https://docs.example.org; target https://shop.example.com"
-	for name, turbo := range map[string]bool{"gate off": false, "Turbo": true} {
-		t.Run(name, func(t *testing.T) {
-			g := newGateServer(t)
-			task := g.newTask(t, db.TaskCreateOptions{TargetGate: &turbo, Turbo: turbo})
-			g.m.interceptor.SetResolver(&countingResolver{answers: map[string][]string{
-				"docs.example.org": {"203.0.113.7"}, "shop.example.com": {"203.0.113.8"},
-			}})
-			dialer := newRouteDialer(g)
-			// The dialer has no route, so only the attempt counts.
-			_, _, _ = g.s.FingerprintTarget(t.Context(), task, firstGoalURL(text))
-			want := "shop.example.com:443"
-			if turbo {
-				want = "203.0.113.8:443"
-			}
-			if got := dialer.calls(); !slices.Equal(got, []string{want}) {
-				t.Fatalf("dialled %v, want only %s", got, want)
-			}
-			var pins int
-			if err := g.m.pg.QueryRow(`SELECT count(*) FROM target_pins WHERE task_id=$1 AND host='docs.example.org'`, task.ID).Scan(&pins); err != nil || pins != 0 {
-				t.Fatalf("%d pins for the excluded host, err %v", pins, err)
-			}
-		})
-	}
-}

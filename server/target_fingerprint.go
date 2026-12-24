@@ -79,23 +79,15 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
-// firstGoalURL returns the first http(s) URL of text on a host that the text does
-// not exclude ("do not use https://docs.example.org"). It returns "" when there is
-// none, or when the text excludes only that page or an action on it.
+// firstGoalURL returns the URL that the start-up fingerprint may fetch: the first
+// http(s) URL of text, or in a text with any sign of a restriction only a URL on
+// the host that it clearly names as the target. "" means no request.
 func firstGoalURL(text string) string {
-	mentions := map[int]targetCandidate{}
-	for _, c := range findTargetCandidates(text) {
-		if c.url {
-			mentions[c.start] = c
-		}
+	if r, restricted := readRestricted(text); restricted {
+		_, fetch, _ := r.clearTarget()
+		return fetch
 	}
-	for _, loc := range rawHTTPLinkRe.FindAllStringIndex(text, -1) {
-		if c := mentions[loc[0]]; c.excluded {
-			continue
-		} else if c.listed {
-			return ""
-		}
-		raw := text[loc[0]:loc[1]]
+	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
 			return u.String()
@@ -113,7 +105,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 	rawURL := strings.TrimSpace(goalURL)
 	if rawURL == "" {
-		rawURL = firstGoalURL(t.Goal + " " + t.Description)
+		rawURL = firstGoalURL(t.Description + "\n" + t.Goal)
 	}
 	if rawURL == "" {
 		return nil, 0, nil
@@ -245,7 +237,8 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	probePaths := map[string]int{}
 	probeExists := map[string]bool{}
-	if allowFingerprintExtraProbes(t.Goal, t.Description) {
+	// A restriction may cover one of these pages in words the server does not know.
+	if allowFingerprintExtraProbes(t.Goal, t.Description) && !hasRestriction(t.Description+"\n"+t.Goal) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
 		for _, p := range []string{"/login", "/signup", "/app", "/docs"} {
 			st := probeHeadThenGet(reqCtx, client, originBase+p)
@@ -380,8 +373,8 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 		return
 	}
 	urlStr := firstGoalURL(seedText)
-	if urlStr == "" {
-		urlStr = firstGoalURL(t.Goal + " " + t.Description)
+	if strings.TrimSpace(seedText) == "" {
+		urlStr = firstGoalURL(t.Description + "\n" + t.Goal)
 	}
 	if urlStr == "" {
 		return
