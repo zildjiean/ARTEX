@@ -41,9 +41,16 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
+Deployed on the deployment host: `df8ca72` (patches A-V) on 2026-12-24 21:33 (UTC+7), image
+`artex:xfinit-df8ca72`. Only the panel was recreated, about 4 seconds: V touches no runner, worker
+or proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change.
+The first start replaced the unchanged planner prompt (version 1 to 2); the second start did not.
+Rollback image `artex:xfinit-20bc2b7`; the DB can stay. Backup with `rollback.sh`:
+`~/artex-backups/pre-v-20261224`.
+
+Previous deploy: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
 `*:xfinit-20bc2b7` for panel, runner, worker and egress proxy. Panel and runner were recreated once
 (`docker compose up -d --no-build --force-recreate artex artex-runner`), about 10 seconds. No
 migration. `.env` gained `ARTEX_COMPACTION_CONCURRENCY=2`, which needs the `docker-compose.yml` of
@@ -55,7 +62,7 @@ host folders and stay. Rollback: panel `artex:xfinit-b710bd7`, runner `artex-run
 worker and egress proxy `:pre-stu-20261223-1639`; the DB can stay. Backup with `rollback.sh`:
 `~/artex-backups/pre-stu-20261223-1639`.
 
-Previous deploy: `b710bd7` (patches A-O) on 2026-12-17 22:16 (UTC+7),
+Before that: `b710bd7` (patches A-O) on 2026-12-17 22:16 (UTC+7),
 image `artex:xfinit-b710bd7`. Only the panel was recreated (`docker compose up -d --no-build
 --no-deps --force-recreate artex`): O touches no runner, worker or proxy code, so the runner
 (still `artex-runner:xfinit-052f32f`) and all task workers and egress proxies kept running.
