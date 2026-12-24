@@ -36,6 +36,7 @@ patches below.
 | S | feat(skills): web-exploitation, cve-research-fingerprint and pentest-web-methodology, rewritten from JoasASantos/artex-arsenal-kit at 413aab2 (MIT); the worker image copies `skills/` to `/app/skills` | fork `zildjiean:feat/arsenal-web-skills` | fork only. Keep the three skill directories and `server/arsenal_skills_test.go` at the next upstream merge. The `Dockerfile.worker` lines are upstream's own (#977): take upstream's version, with its skills bind mount (#1787) |
 | T | fix(sandbox,server,web): the runner removes orphaned task networks (at start, every 15 min, and once before a second try when Docker's address pools are full); a pause for full pools says why and what to do | fork `zildjiean:fix/orphan-task-networks` | fork only. The network adoption in `Recover` is upstream's own (21f40896, BaaRai/ARTEX#1981): take upstream's version at the next upstream merge and keep the sweep call before it, `sandbox/docker_network_sweep.go`, the retry in `ensureNetwork` and the pause reason |
 | U | fix(agent): background compaction uses the profile's larger output cap, prepares replacements before it retires a digest, works in bounded blocks and stops when its time budget ends | BaaRai/ARTEX#1415, BaaRai/ARTEX#1454, BaaRai/ARTEX#1465, BaaRai/ARTEX#1656, and the `prepareBlocks` part of BaaRai/ARTEX#1619 | all from upstream main (48b02e87, 920492c3, 4556798f, ae2cf9bb, part of a3fe2e3b): drop them here at the next upstream merge and take upstream's `agent/compaction.go`, `agent/coldgraph.go` and `db/digest.go`. Fork only, keep them on top: `minor()` logs one line when the budget ends; a host lookup cut off by an ended context unwraps to that context error (`modelURLRefusalError`); finished summaries are kept in memory between major runs (`agent/compaction_kept.go`); `ARTEX_COMPACTION_CONCURRENCY` calls at once per task (1 to 8, default 2; upstream 8) and a 429 ends the run; one compactor per task across settings changes (`taskCompactors`); fixed cause codes in the log (`compactionFailureCode`); 4096 output tokens and one retry with 8192 when the profile has no cap. Tests: `agent/compaction_budget_test.go`, `agent/compaction_kept_test.go`, `server/task_compactor_test.go`, `server/llm_url_guard_deadline_test.go` |
+| V | fix(server): the server contacts and resolves nothing at task start, in any mode; the agents make the first contact under the gate of the task. `ARTEX_START_FINGERPRINT=on` brings back the start fingerprint for a text without any sign of a restriction. A text without such a sign gives its root asset as before; a text with one only from an exact allow rule or an explicit label ("Target:", "Scope:", "เป้าหมาย:"), and never a host the text excludes in words the server knows | fork `zildjiean:fix/excluded-host-contact` | fork only. `server/start_target.go` holds the rule, `server/target_fingerprint.go` stays upstream's own; at an upstream merge keep the few lines in `launchTask`, the "\n" between description and goal, the slice bound in `parseTarget` (E, BaaRai/ARTEX#1273) the sentence about the first request in the planner prompt, and `server/prompt_refresh.go` with its call. Whenever the default planner prompt changes, add the sum of the old text there |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -186,6 +187,24 @@ Deploy notes:
   the `pause_reason` of `GET /api/tasks/{id}`, shown above the tabs of the task page. There is no
   warning for few ranges left: Docker does not report the free ranges, its built-in pools depend on
   the engine version, and it also skips ranges the host routes elsewhere, which the runner cannot see.
+- Patch V: no schema change and no migration. Lost: the automatic `target_fingerprint` fact with its extra
+  probes (`/login`, `/signup`, `/app`, `/docs`). The planner prompt now has the first worker record status,
+  redirect, Server header, JSON or HTML, title and other host names from its own first request. An existing
+  database gets it at the first start: a stored planner prompt that the system wrote and that is exactly an
+  earlier default is replaced by a new version, the old one stays in the history. A prompt saved in the web UI
+  is never touched, also not an old default brought back there; the log then says so at each start. Check at
+  deploy: the log line `[prompts] planner prompt: replaced the unchanged earlier default with the current one
+  (version N)` once, and no such line at the next start; the planner prompt in the agent editor contains "what
+  its first request shows" and no longer `target_fingerprint`. With `planner prompt was edited and is kept`
+  instead, add the sentence by hand or restore the default. An older image keeps using the new prompt. The
+  worker and pentest prompts also contain the word fingerprint, but mean the technology of a site: unchanged.
+  Also lost: the root of a text with a restriction but without a label ("test https://shop.example.com, no
+  DoS"); the task then starts without a root asset. "Without login", "without credentials" and "no rate limit"
+  right behind the only host of a text cost no root; other harmless uses of such words do ("in scope", "do not
+  forget"). Known limits: an excluded host can still become the root when the text has no word the server
+  knows as a restriction, or when a label names it and only a later sentence takes it back ("Target: X.
+  Cancelled."). The server does not contact it; what an agent may contact is up to the task text, the gate and
+  the block rules.
 - Patch U: no schema change and no migration. A digest keeps its payload fields and signature.
   Old digests stay valid; one with more than 32 members is split at the next major run (one
   extra compression per new block). An older image can run on the new digests: it regroups

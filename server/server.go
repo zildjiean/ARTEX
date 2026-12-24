@@ -2058,7 +2058,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
+	s.launchTask(t, req.Description+"\n"+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -2239,7 +2239,7 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	pick = max(pick, 0)
 	tokenStart, prevEnd, prevExcluded := 0, 0, false
 	for i, c := range all {
-		gap := text[prevEnd:c.start]
+		gap := text[min(prevEnd, c.start):c.start] // an IP may end inside the name after it
 		if j := strings.LastIndexAny(gap, " \t\r\n\"'(<"); j >= 0 {
 			tokenStart = prevEnd + j + 1
 		}

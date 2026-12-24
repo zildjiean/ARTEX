@@ -1,0 +1,219 @@
+package server
+
+import (
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The server contacts nothing when a task starts: the agents read the whole
+// text and make the first request, under the gate of the task. The text still
+// gives the root asset. Once it holds any sign of a restriction, only a host
+// with an explicit label ("Target: example.com") becomes the root, and never one
+// that the text excludes as well.
+
+// startFingerprint reports whether the server may fetch the first URL of the
+// text at start (ARTEX_START_FINGERPRINT=on). Even then a text with any sign of
+// a restriction is not used.
+func startFingerprint(text string) bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_START_FINGERPRINT")), "on") && !restricted(text)
+}
+
+// rootText returns what the root is seeded from. seed is text itself, or the
+// target of the operator's exact allow rule.
+func rootText(seed, text string) string {
+	if !restricted(text) {
+		return seed
+	}
+	target, excluded := labelledTarget(text)
+	if seed != text {
+		if _, host, _, ok := parseTarget(seed); !ok || !excluded(host) {
+			return seed
+		}
+	}
+	if target == nil {
+		return ""
+	}
+	return target.scheme + "://" + net.JoinHostPort(target.host, strconv.Itoa(target.port))
+}
+
+// restricted reports any sign of a restriction outside the names of the hosts.
+func restricted(text string) bool {
+	any := func(s string) bool { return hasSign(s, hardSigns) || hasSign(s, softSigns) }
+	if !any(text) {
+		return false
+	}
+	rest := []byte(text)
+	hosts := findTargetCandidates(text)
+	for _, c := range hosts {
+		end := c.end
+		if len(hosts) == 1 { // no other host that the text could mean
+			end += len(reHarmless.FindString(text[end:]))
+		}
+		for i := c.start; i < end; i++ {
+			rest[i] = '.'
+		}
+	}
+	return any(string(rest))
+}
+
+// The signs of a restriction. "*" ends a stem. Only hardSigns exclude the hosts
+// they stand before.
+var (
+	hardSigns = indexSigns("no not never none nothing nobody nowhere neither nor non cannot dont* exclu* excl except excepts excepted excepting exception exceptions exempt* avoid* skip* without omit* ignor* refrain* abstain* " +
+		"forgo forbid* forbad* prohibit* disallow* ban bans banned blacklist* blocklist* denylist* deny denied out outside oos off stay steer keep hands leave leaving stop halt cease " +
+		"unless until besides barring minus sans apart aside rather instead third belong* owned untouch* spare beware miss forget drop remove* descop* de-scop* unauthori* refus* vendor* " +
+		"ห้าม อย่า เว้น ไม่ งด เลี่ยง ข้าม นอก ระวัง เลิก หยุด มิให้ มิได้ ปล่อย เป็นของ บุคคลที่สาม ยุ่ง ยกเลิก ตัดออก เอาออก 不 勿 禁 除 别")
+	softSigns = indexSigns("only solely scope limit* restrict* allow* permi* other others else another party parties careful* caution* reserved block* wait hold someone somebody supplier* legal " +
+		"เฉพาะ เท่านั้น ขอบเขต อื่น จำกัด อนุญาต สงวน เกี่ยวข้อง")
+)
+
+// indexSigns sorts words by their first letter, or by the third byte in Thai and
+// Chinese.
+func indexSigns(words string) (index [256][]string) {
+	for _, w := range strings.Fields(words) {
+		k := w[0]
+		if k >= utf8.RuneSelf {
+			k = w[2]
+		}
+		index[k] = append(index[k], w)
+	}
+	return index
+}
+
+// hasSign reports whether text holds one of the words. One pass over the bytes
+// is far cheaper than a pattern of all words.
+func hasSign(text string, index [256][]string) bool {
+	letter := func(i int) bool {
+		return i >= 0 && i < len(text) && (text[i]|0x20 >= 'a' && text[i]|0x20 <= 'z')
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case letter(i) && !letter(i-1):
+			for _, w := range index[c|0x20] {
+				stem, isStem := strings.CutSuffix(w, "*")
+				if end := i + len(stem); end <= len(text) && strings.EqualFold(text[i:end], stem) && (isStem || !letter(end)) {
+					return true
+				}
+			}
+			if c|0x20 == 't' && len(index['n']) > 0 && reNt.MatchString(text[max(0, i-4):i]) { // "don't"
+				return true
+			}
+		case c >= utf8.RuneSelf && i+2 < len(text):
+			for _, w := range index[text[i+2]] {
+				if strings.HasPrefix(text[i:], w) && !partOfThaiWord(text, i, w) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// partOfThaiWord reports a sign that is only part of another word: อย่างละเอียด
+// (thoroughly), แสดง (show), ลงด้วย, where a vowel or tone mark follows.
+func partOfThaiWord(text string, i int, sign string) bool {
+	next, _ := utf8.DecodeRuneInString(text[i+len(sign):])
+	return unicode.Is(unicode.Mn, next) || sign == "อย่า" && next == 'ง' || sign == "งด" && strings.HasSuffix(text[:i], "แส")
+}
+
+const (
+	labelWords = `(?:targets?|scope|เป้าหมาย|ขอบเขต)`
+	labelRest  = `[\s:：=–>*_|"'()\[\]<` + "`" + `•-]|\d{1,3}[.)]\s|` +
+		`\b(?:urls?|hosts?|domains?|sites?|websites?|web|app|application|system|is|are|list|the|at|of|this|test|only|targets?|production|staging)\b|` +
+		`หลัก|จริง|ของงาน|การทดสอบ|ที่ทดสอบ|ในการทดสอบ|คือ|ได้แก่|เป็น|เว็บไซต์|เว็บ|ระบบ|โดเมน|แอป|นี้|ที่|https?`
+)
+
+var (
+	reNt = regexp.MustCompile("(?i)n(?:['’‘`´ʼ′])$")
+	// reGlued matches what may stand right behind a name without a space.
+	reGlued = regexp.MustCompile(`([A-Za-z0-9/])([\p{Thai}\p{Han}，。；：！？（）「」]|,http)`)
+	reQuote = regexp.MustCompile("[\\[\\]()<>|`]|\\*\\*")
+	// reHarmless matches words behind the only host that say how to test it.
+	reHarmless = regexp.MustCompile(`(?i)^(?:/[^\s,()]*)?[ ,(–-]*(?:without (?:any |valid )?(?:login|credentials?|authentication|an account)|(?:with |has )?no rate[ -]limit(?:s|ing)?)\b`)
+	reScheme   = regexp.MustCompile(`(?i)https?://`)
+	reHost     = regexp.MustCompile(`^[a-z0-9.:-]+$`)
+	// reLabel matches text that ends by labelling the host after it. The label
+	// starts a line, a sentence or a part of one, or follows another host.
+	reLabel = regexp.MustCompile(`(?i)(?:^|[\n.;,:!?()|\]>])[\s#>*_|{"'•–-]*(?:\d{1,3}[.)]\s*)?` +
+		`(?:(?:the|our|my|main|primary|real|actual|only|in|and|but|then|allowed|authori[sz]ed|แต่|และ|ให้|โดย|ส่วน)[\s-]+|แต่|และ|โดย|ระบบ|เว็บไซต์|เว็บ|โดเมน)*` +
+		labelWords + `(?:` + labelRest + `)*$`)
+	// reWeakLabel matches a label anywhere, also with a description after its
+	// colon: "Target: the shop (https://". It does not outweigh an exclusion.
+	reWeakLabel = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{M}]|ข้อมูล)` + labelWords + `(?:(?:` + labelRest + `)*|` +
+		`[^\n.;!?]*[:：=][^\n.;!?]*(?:\n[\s*•>-]*(?:url|link|เว็บไซต์|เว็บ)\s*[:：][\s*]*)?)$`)
+	// reExcludedAfter matches what excludes the host in front of it, and not a
+	// restriction on an action: "example.com, no denial of service".
+	reExcludedAfter = regexp.MustCompile(`(?i)^[ \t"'\])*_` + "`" + `–—-]*(?:(?:is|are|was|must|should|may|can|has|which)\s+(?:not|never|no)\b|\(\s*(?:not?|never|do\s+not|don['’]?t|ไม่|ห้าม|อย่า)[^.:()\n]*\)|` +
+		`(?:(?:is|are|which|that)\s+|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
+		`(?:do\s+not|don['’]?t|never|no|ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*(?:test(?:ing)?|scan(?:ning|s)?|touch|access|visit|attack|ทดสอบ|สแกน|แตะต้อง|แตะ|ยุ่ง|เข้า|โจมตี|เจาะ|ยิง)\s*(?:$|[\n.,;)]))`)
+	reListed = regexp.MustCompile(`(?i)^(?:[\s,&/+|"'()\[\]*•–-]|\d{1,3}[.)]|\band\b|\bor\b|และ|หรือ|กับ)*$`)
+)
+
+// labelledTarget returns the host that an explicit label names as the target,
+// and the hosts that the text excludes.
+func labelledTarget(text string) (target *targetCandidate, excluded func(host string) bool) {
+	text = reScheme.ReplaceAllStringFunc(text, strings.ToLower)
+	text = reGlued.ReplaceAllString(reQuote.ReplaceAllString(text, " $0 "), "$1 $2")
+	names, parents := map[string]bool{}, map[string]bool{}
+	var labelled []targetCandidate
+	var heading, last bool // the heading above, and the host before, exclude
+	prevEnd := 0
+	for _, c := range findTargetCandidates(text) {
+		start := max(prevEnd, c.start)
+		gap := text[prevEnd:start]
+		prevEnd = max(prevEnd, c.end)
+		line := gap[strings.LastIndexByte(gap, '\n')+1:]
+		above := gap[:len(gap)-len(line)]
+		if start > len(gap) { // the end of the line of the host before
+			_, above, _ = strings.Cut(above, "\n")
+		}
+		if above = strings.TrimSpace(above); above != "" {
+			heading = hasSign(above[strings.LastIndexByte(above, '\n')+1:], hardSigns)
+		}
+		out := hasSign(line[lastClause(line):], hardSigns) || heading && len(line) < len(gap) || last && reListed.MatchString(gap)
+		after := reExcludedAfter.MatchString(text[c.end:min(c.end+200, len(text))])
+		before := strings.ToValidUTF8(gap[max(0, len(gap)-200):], " ")
+		if !after && reHost.MatchString(c.host) && (reLabel.MatchString(before) || !out && reWeakLabel.MatchString(before)) {
+			labelled = append(labelled, c)
+			out, heading = false, false
+		}
+		last = out || after
+		if !last {
+			continue
+		}
+		if strings.HasSuffix(gap, "*.") {
+			parents[c.host] = true
+		} else if !c.partial {
+			names[c.host] = true
+		}
+	}
+	excluded = func(host string) bool {
+		if names[host] {
+			return true
+		}
+		for more := true; more; {
+			_, host, more = strings.Cut(host, ".")
+			if parents[host] {
+				return true
+			}
+		}
+		return false
+	}
+	if i := slices.IndexFunc(labelled, func(c targetCandidate) bool { return !excluded(c.host) }); i >= 0 {
+		target = &labelled[i]
+	}
+	return target, excluded
+}
+
+// lastClause returns where the last part of a line starts.
+func lastClause(line string) int {
+	at := strings.LastIndexAny(line, ";!?") + 1
+	return max(at, strings.LastIndex(line, ". ")+1)
+}
