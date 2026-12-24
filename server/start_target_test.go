@@ -119,6 +119,21 @@ func TestRestrictedSigns(t *testing.T) {
 	}
 }
 
+// Words that only say how to test the single host cost it no root. With another
+// host in the text, or another sign, they change nothing.
+func TestHarmlessWords(t *testing.T) {
+	for text, want := range map[string]string{
+		"Test {S} without login": shopURL + ":443", "Test {S}/shop without valid credentials": shopURL + ":443", "Test {S} (no rate limit)": shopURL + ":443",
+		"Test {S}, no rate limiting": shopURL + ":443", "Test {S} with exceptional care": shopURL + ":443",
+		"Test {S} without login. {D} had its turn": "", "Test {S} without touching {D}": "", "Leave {D} without login": "", "Test all without login. Give {D} a miss": "",
+		"{D} without login is an exception": "", "All sites except {D} without login": "", "Not {D} without login": "", "{D} without a login page": "",
+	} {
+		if got := rootOf(fill(text)); got != want {
+			t.Errorf("%q: root %q, want %q", text, got, want)
+		}
+	}
+}
+
 // Long and broken texts neither panic nor take long.
 func TestStartTextIsRobust(t *testing.T) {
 	for _, unit := range []string{"no DoS, ", "do not test " + docsURL + " ", "ห้ามทดสอบ", "target: ", "- do not delete data\n", docsURL + ", ", "10.0.0.110.0.0.1.nip.io(:80 ", "\xe0\xb8", "[](", "Target: \xff" + docsURL + "\n"} {

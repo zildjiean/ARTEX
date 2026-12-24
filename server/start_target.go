@@ -49,8 +49,13 @@ func restricted(text string) bool {
 		return false
 	}
 	rest := []byte(text)
-	for _, c := range findTargetCandidates(text) {
-		for i := c.start; i < c.end; i++ {
+	hosts := findTargetCandidates(text)
+	for _, c := range hosts {
+		end := c.end
+		if len(hosts) == 1 { // no other host that the text could mean
+			end += len(reHarmless.FindString(text[end:]))
+		}
+		for i := c.start; i < end; i++ {
 			rest[i] = '.'
 		}
 	}
@@ -60,7 +65,7 @@ func restricted(text string) bool {
 // The signs of a restriction. "*" ends a stem. Only hardSigns exclude the hosts
 // they stand before.
 var (
-	hardSigns = indexSigns("no not never none nothing nobody nowhere neither nor non cannot dont* exclu* excl except* exempt* avoid* skip* without omit* ignor* refrain* abstain* " +
+	hardSigns = indexSigns("no not never none nothing nobody nowhere neither nor non cannot dont* exclu* excl except excepts excepted excepting exception exceptions exempt* avoid* skip* without omit* ignor* refrain* abstain* " +
 		"forgo forbid* forbad* prohibit* disallow* ban bans banned blacklist* blocklist* denylist* deny denied out outside oos off stay steer keep hands leave leaving stop halt cease " +
 		"unless until besides barring minus sans apart aside rather instead third belong* owned untouch* spare beware miss forget drop remove* descop* de-scop* unauthori* refus* vendor* " +
 		"ห้าม อย่า เว้น ไม่ งด เลี่ยง ข้าม นอก ระวัง เลิก หยุด มิให้ มิได้ ปล่อย เป็นของ บุคคลที่สาม ยุ่ง ยกเลิก ตัดออก เอาออก 不 勿 禁 除 别")
@@ -128,10 +133,12 @@ const (
 var (
 	reNt = regexp.MustCompile("(?i)n(?:['’‘`´ʼ′])$")
 	// reGlued matches what may stand right behind a name without a space.
-	reGlued  = regexp.MustCompile(`([A-Za-z0-9/])([\p{Thai}\p{Han}，。；：！？（）「」]|,http)`)
-	reQuote  = regexp.MustCompile("[\\[\\]()<>|`]|\\*\\*")
-	reScheme = regexp.MustCompile(`(?i)https?://`)
-	reHost   = regexp.MustCompile(`^[a-z0-9.:-]+$`)
+	reGlued = regexp.MustCompile(`([A-Za-z0-9/])([\p{Thai}\p{Han}，。；：！？（）「」]|,http)`)
+	reQuote = regexp.MustCompile("[\\[\\]()<>|`]|\\*\\*")
+	// reHarmless matches words behind the only host that say how to test it.
+	reHarmless = regexp.MustCompile(`(?i)^(?:/[^\s,()]*)?[ ,(–-]*(?:without (?:any |valid )?(?:login|credentials?|authentication|an account)|(?:with |has )?no rate[ -]limit(?:s|ing)?)\b`)
+	reScheme   = regexp.MustCompile(`(?i)https?://`)
+	reHost     = regexp.MustCompile(`^[a-z0-9.:-]+$`)
 	// reLabel matches text that ends by labelling the host after it. The label
 	// starts a line, a sentence or a part of one, or follows another host.
 	reLabel = regexp.MustCompile(`(?i)(?:^|[\n.;,:!?()|\]>])[\s#>*_|{"'•–-]*(?:\d{1,3}[.)]\s*)?` +

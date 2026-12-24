@@ -228,6 +228,9 @@ func TestStartContactsNothing(t *testing.T) {
 			if !strings.Contains(model.read, "http://docs.example.org/") {
 				t.Errorf("the planner did not read the whole goal: %.600s", model.read)
 			}
+			if !strings.Contains(model.read, firstRequestRule) {
+				t.Error("the planner was not told to have the first request recorded")
+			}
 		})
 	}
 }
