@@ -79,8 +79,23 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
+// firstGoalURL returns the first http(s) URL of text on a host that the text does
+// not exclude ("do not use https://docs.example.org"). It returns "" when there is
+// none, or when the text excludes only that page or an action on it.
 func firstGoalURL(text string) string {
-	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
+	mentions := map[int]targetCandidate{}
+	for _, c := range findTargetCandidates(text) {
+		if c.url {
+			mentions[c.start] = c
+		}
+	}
+	for _, loc := range rawHTTPLinkRe.FindAllStringIndex(text, -1) {
+		if c := mentions[loc[0]]; c.excluded {
+			continue
+		} else if c.listed {
+			return ""
+		}
+		raw := text[loc[0]:loc[1]]
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
 			return u.String()

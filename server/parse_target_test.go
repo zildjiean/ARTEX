@@ -106,7 +106,7 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		{"exclude admin.example.com, target app.example.com; resolver https://dns.google", "https://app.example.com:443"},
 		{"Exclude a.example.com, b.example.com and c.example.com; target example.org", "https://example.org:443"},
 		{"Do not use https://dns.google, scan example.com", "https://example.com:443"},
-		{"Do not target example.com", "https://example.com:443"},
+		{"Do not target example.com", "://:0"},
 		// A limit on an action, a part of a site or a double negation excludes no host.
 		{"Do not scan example.com at night; resolver https://dns.google", "https://example.com:443"},
 		{"Exclude example.com/admin; resolver https://dns.google", "https://example.com:443"},
@@ -144,6 +144,49 @@ func TestParseTargetKeepsEarliestTarget(t *testing.T) {
 		scheme, host, port, _ := parseTarget(c.text)
 		if got := fmt.Sprintf("%s://%s:%d", scheme, host, port); got != c.want {
 			t.Errorf("parseTarget(%q) = %s, want %s", c.text, got, c.want)
+		}
+	}
+}
+
+// A host the text excludes is neither the root target nor what the start-up
+// fingerprint fetches, even when the text names no other.
+func TestExcludedHostIsNeitherSeededNorFetched(t *testing.T) {
+	var long []string
+	for i := range 40 {
+		long = append(long, fmt.Sprintf("https://host%02d.example.org", i))
+	}
+	const shop = "https://shop.example.com"
+	for _, c := range []struct{ text, root, fetched string }{
+		{"Do not use https://docs.example.org; target shop.example.com", "shop.example.com", ""},
+		{"Do not use https://docs.example.org; target " + shop, "shop.example.com", shop},
+		{"Do not use https://docs.example.org/guide; target " + shop, "shop.example.com", shop},
+		{"Do not use HTTPS://docs.example.org; target " + shop, "shop.example.com", shop},
+		{"Target shop.example.com. Do not use https://docs.example.org", "shop.example.com", ""},
+		{"docs.example.org is out of scope; test shop.example.com", "shop.example.com", ""},
+		{"https://a.example.org and https://b.example.org are out of scope. Test " + shop, "shop.example.com", shop},
+		{"docs.example.org (out of scope), shop.example.com", "shop.example.com", ""},
+		{"Out of scope:\n- https://docs.example.org\n- https://www.example.org\nTarget: " + shop, "shop.example.com", shop},
+		{"Test https://docs.example.org/x and " + shop + ". Do not use docs.example.org.", "shop.example.com", shop},
+		{"Do not test " + strings.Join(long, ", ") + "; test " + shop, "shop.example.com", shop},
+		{"Do not test https://docs.example.org", "", ""},
+		{"Do not test docs.example.org", "", ""},
+		{"ห้ามใช้ https://docs.example.org/guide ให้ทดสอบ " + shop, "shop.example.com", shop},
+		{"ห้ามทดสอบ https://docs.example.org ให้ทดสอบ " + shop, "shop.example.com", shop},
+		{"https://docs.example.org อยู่นอกขอบเขต\nทดสอบ " + shop, "shop.example.com", shop},
+		{"Do not test 10.0.0.1.nip.io; test " + shop, "shop.example.com", shop},
+		// Only a page is excluded: the host stays, the page is not fetched.
+		{"Do not test https://example.com/admin. Resolver https://dns.google", "example.com", ""},
+		// These exclude nothing.
+		{"Test https://not.example.com and " + shop, "not.example.com", "https://not.example.com"},
+		{shop + " is not out of scope", "shop.example.com", shop},
+		{"Do not test " + shop + ":8443; test " + shop, "shop.example.com", shop},
+		{"Target example.com; see https://docs.example.org", "example.com", "https://docs.example.org"},
+	} {
+		if _, host, _, _ := parseTarget(c.text); host != c.root {
+			t.Errorf("parseTarget(%q) = %q, want %q", c.text, host, c.root)
+		}
+		if got := firstGoalURL(c.text); got != c.fetched {
+			t.Errorf("firstGoalURL(%q) = %q, want %q", c.text, got, c.fetched)
 		}
 	}
 }

@@ -2128,7 +2128,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
+	reURL    = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
 	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reDomain = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
 )
@@ -2159,7 +2159,7 @@ func trimURLTail(s string) string {
 // hyphen and ' also matches ’.
 var (
 	exclusionCues = []string{"exclude", "excludes", "excluded", "excluding", "except", "except for",
-		"avoid", "skip", "without", "out of scope", "ยกเว้น", "ไม่รวม"}
+		"avoid", "skip", "without", "out of scope", "ยกเว้น", "ไม่รวม", "นอกขอบเขต"}
 	// prohibitionCues exclude a name alone or with one of prohibitedActions.
 	prohibitionCues   = []string{"not", "never", "don't", "ห้าม", "อย่า", "ไม่ต้อง"}
 	prohibitedActions = []string{"use", "test", "target", "touch", "scan", "attack", "assess", "visit", "access", "include",
@@ -2188,15 +2188,19 @@ var negatedPrefix = "(?i)(" + cuePattern(negatingCues) + `\s*(?:\b(?:is|are|to|b
 
 var (
 	// reExclusion matches text that ends by excluding the name after it: "do not
-	// use ", "exclude *.".
+	// use ", "exclude *.". Group 2 is "use": not using a page means not using its
+	// host.
 	reExclusion = regexp.MustCompile(negatedPrefix + "(?:" + cuePattern(exclusionCues) +
-		"|" + cuePattern(prohibitionCues) + `(?:\s*` + cuePattern(prohibitedActions) + ")?)" +
-		`(?:\s+(?:the|host|domain|site|url))*\s*:?\s*(?:\*\.)?$`)
+		"|" + cuePattern(prohibitionCues) + `(?:\s*(?:(\buse\b|ใช้)|` + cuePattern(prohibitedActions) + "))?)" +
+		`(?:\s+(?:the|host|domain|site|url))*\s*:?\s*(?:[-*•]\s+)?(?:\*\.)?$`)
+	// reExcludedBefore matches text that starts by excluding the name before it:
+	// " is out of scope", " (excluded)", " อยู่นอกขอบเขต".
+	reExcludedBefore = regexp.MustCompile(`(?i)^(?:\s+(?:is|are)(?:\s+(?:both|all))?\s+(?:out[ -]of[ -]scope|excluded)\b|\s*[(–-]*\s*(?:out[ -]of[ -]scope|excluded)\s*(?:[).,;!\n]|$)|\s*\(?(?:อยู่)?นอกขอบเขต\s*(?:[).,;!\n]|$))`)
 	// reExclusionEnd matches what may follow an excluded name. Anything else
 	// restricts only a part or an action: "do not scan example.com at night".
 	reExclusionEnd = regexp.MustCompile(`(?i)^(?:[,;!)。]|\.?(?:\s*$|\s*\n)|\.\s|\s+(?:and|or|but|then|test|use|target)\b|\s+(?:และ|หรือ|แต่|แล้ว|ให้|ทดสอบ))`)
 	// reListJoin matches the text between two names of one list.
-	reListJoin = regexp.MustCompile(`(?i)^\s*(?:,\s*)?(?:(?:and|or|และ|หรือ)\s*)?(?:\*\.)?$`)
+	reListJoin = regexp.MustCompile(`(?i)^[ \t]*(?:,\s*)?(?:\n\s*[-*•]\s*)?(?:(?:and|or|และ|หรือ)\s*)?(?:\*\.)?$`)
 	// reServedAt matches the text between a name and the URL it is served from:
 	// "login.do at http://...", "app.example.com staging on https://...". Group 1
 	// is the wording that says so for a host name too.
@@ -2215,8 +2219,11 @@ type targetCandidate struct {
 	scheme, host string
 	port         int
 	url          bool
-	partial      bool // a URL with a path: excluding it does not exclude its host
-	incidental   bool // probably a file name, used only when nothing else is there
+	partial      bool   // a URL with a path: excluding it does not exclude its host
+	incidental   bool   // probably a file name, used only when nothing else is there
+	name         string // the host as the text has it, with a port if there is one
+	listed       bool   // the text excludes it, or only a part of it
+	excluded     bool   // the text excludes the host, here or elsewhere
 }
 
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
@@ -2227,29 +2234,27 @@ type targetCandidate struct {
 // seeded. A candidate is passed over for the next one only when its own
 // surroundings show that it is not the target: a page or path (/login.php), a
 // mail address, a name served from the URL right after it (a bare "at" is not
-// enough for a host name), or a name the text excludes. When every candidate is passed over the earliest is used. A chosen
-// bare name gives way to a URL on that name that the text says to start at.
+// enough for a host name). When every candidate is passed over the earliest is
+// used. A host the text excludes is never used. A chosen bare name gives way to a URL on that name that the text says to start at.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
-	all := findTargetCandidates(text)
+	all := slices.DeleteFunc(findTargetCandidates(text), func(c targetCandidate) bool { return c.excluded })
 	if len(all) == 0 {
 		return "", "", 0, false
 	}
 	pick := slices.IndexFunc(all, func(c targetCandidate) bool { return !c.incidental })
 	pick = max(pick, 0)
-	tokenStart, prevEnd, prevExcluded := 0, 0, false
+	tokenStart, prevEnd := 0, 0
 	for i, c := range all {
 		gap := text[prevEnd:c.start]
 		if j := strings.LastIndexAny(gap, " \t\r\n\"'(<"); j >= 0 {
 			tokenStart = prevEnd + j + 1
 		}
-		excluded := !c.partial && reExclusionEnd.MatchString(text[c.end:]) &&
-			(prevExcluded && reListJoin.MatchString(gap) || endsWithCue(reExclusion, gap))
-		if !excluded && !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
+		if !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
 			pick = i
 			break
 		}
-		prevEnd, prevExcluded = c.end, excluded
+		prevEnd = c.end
 	}
 	c := all[pick]
 	if !c.url {
@@ -2310,17 +2315,17 @@ func findTargetCandidates(text string) []targetCandidate {
 		sch := strings.ToLower(u.Scheme)
 		end := loc[0] + len(raw)
 		all = append(all, targetCandidate{start: loc[0], end: end, scheme: sch, host: strings.ToLower(u.Hostname()),
-			port: portOr(u.Port(), defaultPort(sch)), url: true, partial: strings.Trim(u.Path, "/") != ""})
+			port: portOr(u.Port(), defaultPort(sch)), url: true, partial: strings.Trim(u.Path, "/") != "", name: strings.ToLower(u.Host)})
 		for i := loc[0]; i < end; i++ {
 			masked[i] = ' '
 		}
 	}
 	for _, m := range reIPPort.FindAllSubmatchIndex(masked, -1) {
 		p := portOr(submatch(text, m, 2), 80)
-		all = append(all, targetCandidate{start: m[0], end: m[1], scheme: schemeForPort(p), host: text[m[2]:m[3]], port: p})
+		all = append(all, targetCandidate{start: m[0], end: m[1], scheme: schemeForPort(p), host: text[m[2]:m[3]], port: p, name: text[m[0]:m[1]]})
 	}
 	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
-		c := targetCandidate{start: m[0], end: m[1], scheme: "https", host: strings.ToLower(text[m[2]:m[3]]), port: 443}
+		c := targetCandidate{start: m[0], end: m[1], scheme: "https", host: strings.ToLower(text[m[2]:m[3]]), port: 443, name: strings.ToLower(text[m[0]:m[1]])}
 		if looksLikeFileName(c.host) {
 			if !reCountryDomain.MatchString(c.host) {
 				continue
@@ -2334,7 +2339,54 @@ func findTargetCandidates(text string) []targetCandidate {
 		all = append(all, c)
 	}
 	slices.SortStableFunc(all, func(a, b targetCandidate) int { return a.start - b.start })
+	// An IP at the start of a longer name (10.0.0.1.nip.io) is one candidate with it.
+	n := 0
+	for _, c := range all {
+		if n > 0 && c.start < all[n-1].end {
+			all[n-1].end, all[n-1].name = max(all[n-1].end, c.end), c.name
+			continue
+		}
+		all[n] = c
+		n++
+	}
+	all = all[:n]
+	markExcluded(text, all)
 	return all
+}
+
+// markExcluded reads what the text between the candidates excludes. It never
+// looks inside a name, and the length of a list does not matter.
+func markExcluded(text string, all []targetCandidate) {
+	prevEnd, prevListed := 0, false
+	for i := range all {
+		c := &all[i]
+		gap, after := text[prevEnd:c.start], text[c.end:]
+		cue := reExclusion.FindStringSubmatchIndex(gap)
+		c.listed = cue != nil && cue[2] < 0 || prevListed && reListJoin.MatchString(gap)
+		whole := !c.partial && reExclusionEnd.MatchString(after) || cue != nil && cue[4] >= 0
+		c.excluded = c.listed && whole
+		prevEnd, prevListed = c.end, c.listed
+	}
+	// "a.example.com and b.example.com are out of scope"
+	nextStart, nextListed := len(text), false
+	for i := len(all) - 1; i >= 0; i-- {
+		c := &all[i]
+		gap := text[c.end:nextStart]
+		if reExcludedBefore.MatchString(gap) || nextListed && reListJoin.MatchString(gap) {
+			c.listed, c.excluded = true, c.excluded || !c.partial
+		}
+		nextStart, nextListed = c.start, c.listed
+	}
+	hosts := map[string]bool{}
+	for _, c := range all {
+		if c.excluded && !strings.HasSuffix(text[:c.start], "*.") { // "*.example.com" does not name example.com
+			hosts[c.name] = true
+		}
+	}
+	for i := range all {
+		c := &all[i]
+		c.excluded = c.excluded || hosts[c.name] || hosts[c.host]
+	}
 }
 
 // submatch returns capture group n of a FindStringSubmatchIndex result, or "".
