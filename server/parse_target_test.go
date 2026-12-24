@@ -189,6 +189,7 @@ func TestExcludedHostIsNeitherSeededNorFetched(t *testing.T) {
 			t.Errorf("firstGoalURL(%q) = %q, want %q", c.text, got, c.fetched)
 		}
 	}
+	parseTarget("/x10.0.0.110.0.0.1.nip.io(:80") // an IP that ends inside a name: no panic
 }
 
 // Every negating cue before every exclusion cue the parser knows keeps the name.

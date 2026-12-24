@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -93,16 +92,13 @@ func TestFingerprintDoesNotContactExcludedHost(t *testing.T) {
 	for name, turbo := range map[string]bool{"gate off": false, "Turbo": true} {
 		t.Run(name, func(t *testing.T) {
 			g := newGateServer(t)
-			g.s.ctx = t.Context()
 			task := g.newTask(t, db.TaskCreateOptions{TargetGate: &turbo, Turbo: turbo})
 			g.m.interceptor.SetResolver(&countingResolver{answers: map[string][]string{
 				"docs.example.org": {"203.0.113.7"}, "shop.example.com": {"203.0.113.8"},
 			}})
 			dialer := newRouteDialer(g)
-			g.s.fingerprintTaskAsync(task, text)
-			for deadline := time.Now().Add(5 * time.Second); len(dialer.calls()) == 0 && time.Now().Before(deadline); {
-				time.Sleep(10 * time.Millisecond)
-			}
+			// The dialer has no route, so only the attempt counts.
+			_, _, _ = g.s.FingerprintTarget(t.Context(), task, firstGoalURL(text))
 			want := "shop.example.com:443"
 			if turbo {
 				want = "203.0.113.8:443"
