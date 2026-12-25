@@ -43,16 +43,23 @@ patches below.
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `df8ca72` (patches A-V) on 2026-12-24 21:33 (UTC+7), image
+Deployed on the deployment host: `6e752d6` (patches A-X) on 2026-12-25 19:07 (UTC+7), image
+`artex:xfinit-6e752d6`, built from `c9677b9`, which has the same tree, so the panel shows version
+`xfinit-df8ca72-12-gc9677b90`. Only the panel was recreated, about 5 seconds: W and X touch no runner,
+worker or proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change.
+Rollback image `artex:xfinit-df8ca72`; the DB can stay. Backup with `rollback.sh`:
+`~/artex-backups/pre-wx-20261225`.
+
+Previous deploy: `df8ca72` (patches A-V) on 2026-12-24 21:33 (UTC+7), image
 `artex:xfinit-df8ca72`. Only the panel was recreated, about 4 seconds: V touches no runner, worker
 or proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change.
 The first start replaced the unchanged planner prompt (version 1 to 2); the second start did not.
 Rollback image `artex:xfinit-20bc2b7`; the DB can stay. Backup with `rollback.sh`:
 `~/artex-backups/pre-v-20261224`.
 
-Previous deploy: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
+Before that: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
 `*:xfinit-20bc2b7` for panel, runner, worker and egress proxy. Panel and runner were recreated once
 (`docker compose up -d --no-build --force-recreate artex artex-runner`), about 10 seconds. No
 migration. `.env` gained `ARTEX_COMPACTION_CONCURRENCY=2`, which needs the `docker-compose.yml` of
