@@ -371,12 +371,10 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     void loadTokens();
     void loadGoals();
     void loadConstraints();
-    const stopPolling = setVisibleInterval(() => {
-      void load();
-      void loadTokens();
-      void loadGoals();
-      void loadConstraints();
-    }, 3000);
+    const stopPolling = setVisibleInterval(
+      () => Promise.all([load(), loadTokens(), loadGoals(), loadConstraints()]),
+      3000,
+    );
     return () => {
       cancelled = true;
       stopPolling();

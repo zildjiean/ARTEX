@@ -847,6 +847,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
+	s.handle(mux, "GET /api/tasks/search", perm.Authenticated, s.searchTaskGoals)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
@@ -1194,7 +1195,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 		securedAPI.ServeHTTP(w, r)
 	})
 	root := http.NewServeMux()
-	root.Handle("/api/", api)
+	root.Handle("/api/", compressJSON(api))
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.
@@ -1334,9 +1335,12 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		if r.URL.Query().Get("goal") != "full" {
+			excerptGoal(&dto)
+		}
 		dtos = append(dtos, dto)
 	}
-	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
+	writeJSONIfChanged(w, r, map[string]any{"tasks": dtos, "active": active})
 }
 
 // applyTaskMetrics fills the aggregate DTO fields (tokens, goal progress,

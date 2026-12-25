@@ -119,3 +119,64 @@ test("a failed background refresh retries on the next interval", async () => {
   assert.equal(calls, 2);
   stop();
 });
+function reloaderSetup() {
+  const timers = new Map();
+  let sequence = 0;
+  const { createReloader } = moduleFor("polling", {
+    AbortController,
+    setTimeout: (callback) => {
+      timers.set(++sequence, callback);
+      return sequence;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  const loads = [];
+  const reloader = createReloader(
+    (signal) =>
+      new Promise((resolve) => {
+        loads.push({ signal, resolve });
+        signal.addEventListener("abort", resolve);
+      }),
+  );
+  const open = () => loads.filter((load) => !load.signal.aborted && !load.done).length;
+  const finish = async (load) => {
+    load.done = true;
+    load.resolve();
+    await settle();
+  };
+  return { reloader, loads, timers, open, finish };
+}
+test("a poll joins the open load; the next one starts after it", async () => {
+  const s = reloaderSetup();
+  const first = s.reloader.refresh();
+  assert.equal(s.reloader.poll(), first);
+  assert.equal(s.loads.length, 1);
+  await s.finish(s.loads[0]);
+  assert.equal(s.timers.size, 0);
+  void s.reloader.poll();
+  assert.equal(s.loads.length, 2);
+});
+test("a user action does not wait for the open poll and leaves one load open", async () => {
+  const s = reloaderSetup();
+  const poll = s.reloader.poll();
+  void s.reloader.refresh();
+  assert.equal(s.loads.length, 2);
+  assert.equal(s.loads[0].signal.aborted, true);
+  assert.equal(s.open(), 1);
+  await poll;
+  await settle();
+  // The end of the cancelled load must not hide the open one.
+  void s.reloader.poll();
+  assert.equal(s.loads.length, 2);
+  s.reloader.cancel();
+  assert.equal(s.open(), 0);
+});
+test("a load that hangs is given up", async () => {
+  const s = reloaderSetup();
+  void s.reloader.poll();
+  for (const [, callback] of s.timers) callback();
+  await settle();
+  assert.equal(s.loads[0].signal.aborted, true);
+  void s.reloader.poll();
+  assert.equal(s.loads.length, 2);
+});

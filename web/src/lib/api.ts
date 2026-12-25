@@ -361,11 +361,27 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
-  tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
-      tasks: arr(r.tasks),
-      active: r.active ?? "",
-    })),
+  // The list has an excerpt of a long goal (goal_truncated). With the etag of the
+  // last answer the result is null when nothing changed since.
+  tasks: async (companyId: number | null = null, etag = "", signal?: AbortSignal) => {
+    const path = `/tasks${companyId ? `?company=${companyId}` : ""}`;
+    type TaskList = { tasks: Task[] | null; active?: string };
+    let list: TaskList;
+    let nextEtag = "";
+    if (MOCK) {
+      list = await get<TaskList>(path);
+    } else {
+      const r = await apiFetch(path, { signal, headers: etag ? { "If-None-Match": etag } : {} });
+      if (r.status === 304) return null;
+      if (!r.ok) throw new ApiError(await errorMessage(r, `GET ${path}: ${r.status}`), r.status);
+      list = await r.json();
+      nextEtag = r.headers.get("ETag") ?? "";
+    }
+    return { tasks: arr(list.tasks), active: list.active ?? "", etag: nextEtag };
+  },
+  // IDs of the tasks whose full goal contains the query, ignoring case.
+  searchTaskGoals: (query: string, signal?: AbortSignal) =>
+    http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;

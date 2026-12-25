@@ -41,6 +41,7 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
+	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // task list only: goal is an excerpt, the task detail has all of it
 	Status              string             `json:"status"` // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)

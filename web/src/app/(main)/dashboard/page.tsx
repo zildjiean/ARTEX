@@ -129,12 +129,14 @@ export default function DashboardPage() {
     let alive = true;
     let loading = false;
     let signature = "";
+    let etag = "";
     const load = async () => {
       if (loading) return;
       loading = true;
       try {
-        const tr = await api.tasks();
-        if (!alive) return;
+        const tr = await api.tasks(null, etag);
+        if (!alive || !tr) return;
+        etag = tr.etag;
         const nextSignature = JSON.stringify(tr.tasks);
         if (nextSignature !== signature) {
           signature = nextSignature;

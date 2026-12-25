@@ -39,3 +39,36 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
   };
 }
+
+// createReloader keeps at most one load open. poll joins the open one. refresh,
+// for use after a user action, cancels it and loads at once: its answer may
+// predate the action, and the user must not wait for it. load gets a signal and
+// must drop its result once that is aborted. A load that hangs (a dropped VPN link)
+// is given up after RELOAD_TIMEOUT_MS, so that it cannot block the later ones.
+const RELOAD_TIMEOUT_MS = 60_000;
+
+export function createReloader(load: (signal: AbortSignal) => Promise<void>) {
+  let open: { controller: AbortController; done: Promise<void> } | undefined;
+  const start = (): Promise<void> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), RELOAD_TIMEOUT_MS);
+    const done = load(controller.signal).finally(() => {
+      clearTimeout(timer);
+      if (open?.controller === controller) open = undefined;
+    });
+    open = { controller, done };
+    return done;
+  };
+  const cancel = () => {
+    open?.controller.abort();
+    open = undefined;
+  };
+  return {
+    poll: (): Promise<void> => open?.done ?? start(),
+    refresh: (): Promise<void> => {
+      cancel();
+      return start();
+    },
+    cancel,
+  };
+}
