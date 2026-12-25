@@ -32,7 +32,7 @@ import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
 import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { startPolling } from "@/lib/polling";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -130,15 +130,6 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { pending: conBusy, error: conErr } = state.requests.constraints;
   const { text: conText, kind: conKind } = state.constraints.form;
   const { id: editingConId, text: editConText, kind: editConKind } = state.constraints.editor;
-
-  const loadTokens = React.useCallback(async () => {
-    try {
-      const resp = await api.tokensByModel(taskId);
-      dispatch({ type: "tokensLoaded", models: resp.models });
-    } catch {
-      // Ignore: without PG the endpoint errors and the card stays empty
-    }
-  }, [taskId]);
 
   const loadScope = React.useCallback(async () => {
     try {
@@ -305,19 +296,16 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     let cancelled = false;
-    let loading = false;
-
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [taskResp, statsResp, intentsResp, findingsResp] = await Promise.all([
-          api.task(taskId),
-          api.stats(taskId),
-          api.intents(taskId),
-          api.findings(taskId),
-        ]);
-        if (cancelled) return;
+    void loadScope();
+    const overview = startPolling({
+      ask: (signal) =>
+        Promise.all([
+          api.task(taskId, signal),
+          api.stats(taskId, signal),
+          api.intents(taskId, signal),
+          api.findings(taskId, undefined, signal),
+        ]),
+      apply: ([taskResp, statsResp, intentsResp, findingsResp]) => {
         const activeTask = statsResp.active_task;
         dispatch({
           type: "overviewLoaded",
@@ -359,27 +347,30 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           .catch(() => {
             // A transient coverage failure is retried by the next poll.
           });
-      } catch {
-        // transient errors are ignored; the next poll will retry
-      } finally {
-        loading = false;
-      }
-    };
-
-    void load();
-    void loadScope();
-    void loadTokens();
-    void loadGoals();
-    void loadConstraints();
-    const stopPolling = setVisibleInterval(
-      () => Promise.all([load(), loadTokens(), loadGoals(), loadConstraints()]),
-      3000,
-    );
+      },
+      delay: 3000,
+    });
+    // Each on its own: without PG or on an error only its card keeps the last state.
+    const tokens = startPolling({
+      ask: (signal) => api.tokensByModel(taskId, signal),
+      apply: ({ models }) => dispatch({ type: "tokensLoaded", models }),
+      delay: 3000,
+    });
+    const goals = startPolling({
+      ask: (signal) => api.taskGoals(taskId, signal),
+      apply: ({ goals }) => dispatch({ type: "goalsLoaded", goals }),
+      delay: 3000,
+    });
+    const constraints = startPolling({
+      ask: (signal) => api.taskConstraints(taskId, signal),
+      apply: ({ constraints }) => dispatch({ type: "constraintsLoaded", constraints }),
+      delay: 3000,
+    });
     return () => {
       cancelled = true;
-      stopPolling();
+      for (const poller of [overview, tokens, goals, constraints]) poller.stop();
     };
-  }, [taskId, loadScope, loadTokens, loadGoals, loadConstraints]);
+  }, [taskId, loadScope]);
 
   const running = intents.filter((i) => i.state === "running");
   const open = intents.filter((i) => i.state === "open");

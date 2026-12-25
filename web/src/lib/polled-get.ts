@@ -1,6 +1,6 @@
 import { ApiError, apiFetch, errorMessage } from "@/lib/api-fetch";
 
-// A request that hangs (a dropped VPN link) must not hold back the later polls.
+// For callers without a signal; startPolling has its own limit.
 const POLLED_GET_TIMEOUT_MS = 60_000;
 
 type Held = { path: string; etag: string; value: unknown };
@@ -11,12 +11,12 @@ type Held = { path: string; etag: string; value: unknown };
 // server is asked every time, so nothing outdated is shown. Do not modify the result.
 export function createPolledGet(request: typeof apiFetch = apiFetch) {
   const slots = new Map<string, Held>();
-  return async <T>(slot: string, path: string): Promise<T> => {
+  return async <T>(slot: string, path: string, signal?: AbortSignal): Promise<T> => {
     const last = slots.get(slot);
     const held = last?.path === path ? last : undefined;
     const r = await request(path, {
       headers: held ? { "If-None-Match": held.etag } : {},
-      signal: AbortSignal.timeout(POLLED_GET_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(POLLED_GET_TIMEOUT_MS),
     });
     if (r.status === 304 && held) return held.value as T;
     if (!r.ok) throw new ApiError(await errorMessage(r, `GET ${path}: ${r.status}`), r.status);

@@ -48,7 +48,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { type Poller, startPolling } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
@@ -266,39 +266,21 @@ function TaskDetailInner() {
   }, []);
 
   React.useEffect(() => {
-    let alive = true;
-    let inFlight = false;
-    const controller = new AbortController();
     dispatch({ type: "pendingSummaryLoaded", summary: { total: 0, agents: [] } });
-    const load = async () => {
-      // The initial load and a visibility refresh must not overlap.
-      if (inFlight || !alive) return;
-      inFlight = true;
-      try {
-        const summary = await api.interceptTaskPendingSummary(id, controller.signal);
-        if (alive) dispatch({ type: "pendingSummaryLoaded", summary });
-      } catch {
-        // Keep the last snapshot; the next visible poll retries.
-      } finally {
-        inFlight = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      controller.abort();
-      stopPolling();
-    };
+    const poller = startPolling({
+      ask: (signal) => api.interceptTaskPendingSummary(id, signal),
+      apply: (summary) => dispatch({ type: "pendingSummaryLoaded", summary }),
+      delay: 5000,
+    });
+    return poller.stop;
   }, [id]);
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
-  const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
+  const pollerRef = React.useRef<Poller | null>(null);
+  const load = React.useCallback(() => void pollerRef.current?.refresh(), []);
+  React.useEffect(() => {
+    const poller = startPolling({
+      ask: (signal) => Promise.all([api.task(id, signal), api.stats(id, signal).catch(() => null)]),
+      apply: ([task, s]) => {
         const base = { ...task };
         const at = s?.active_task;
         if (at) {
@@ -308,23 +290,18 @@ function TaskDetailInner() {
           base.engine_mode = s?.engine_mode ?? at.engine_mode;
           base.paused = at.paused;
         }
-        dispatch({ type: "detailChanged", patch: { task: base, paused: at?.paused ?? base.paused ?? false } });
-      })
-      .catch(() => {
-        // Keep the last rendered task state during a transient poll failure.
-      })
-      .finally(() => {
-        if (taskLoadInFlight.current === id) {
-          taskLoadInFlight.current = null;
-          dispatch({ type: "detailChanged", patch: { loaded: true } });
-        }
-      });
+        dispatch({
+          type: "detailChanged",
+          patch: { task: base, paused: at?.paused ?? base.paused ?? false, loaded: true },
+        });
+      },
+      // Keep the last rendered task state during a transient failure.
+      failed: () => dispatch({ type: "detailChanged", patch: { loaded: true } }),
+      delay: 5000,
+    });
+    pollerRef.current = poller;
+    return poller.stop;
   }, [id]);
-  React.useEffect(() => {
-    load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return stopPolling;
-  }, [load]);
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;

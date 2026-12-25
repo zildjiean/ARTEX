@@ -42,7 +42,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { type Poller, startPolling } from "@/lib/polling";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
@@ -353,7 +353,6 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const { counts, dslError, refreshKey } = listMeta;
   const { addOpen, removeTarget } = dialogs;
   const removing = state.requests.remove.pending;
-  const assetsRequestRef = React.useRef(0);
   const dslMode = query.trim() !== "";
 
   // Switching type tabs resets the search (DSL fields differ per type; matches
@@ -362,43 +361,44 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
-    let active = true;
     const dsl = query.trim();
-    const request = ++assetsRequestRef.current;
-    const load = async () => {
-      dispatch({ type: "list/loadStarted" });
-      try {
-        // The search always stays within this task's assets: taskAssets and
-        // searchTaskAssets both pin task_id server-side.
-        const [current, nextCounts] = await Promise.all([
-          dsl
-            ? api.searchTaskAssets(taskId, dsl, tab, size, page * size)
-            : api.taskAssets(taskId, tab, size, page * size),
-          api.assetCounts(taskId),
-        ]);
-        if (!active || assetsRequestRef.current !== request) return;
-        dispatch({ type: "assetsLoaded", rows: current.assets, total: current.total, counts: nextCounts ?? {} });
-      } catch (reason) {
-        if (!active || assetsRequestRef.current !== request) return;
-        const message = String((reason as Error)?.message ?? reason);
-        if (dsl) {
-          dispatch({ type: "searchFailed", error: message });
-        } else {
-          toast.error(t("Failed to load task assets: {error}", { error: message }));
-        }
-      } finally {
-        if (active && assetsRequestRef.current === request) {
-          dispatch({ type: "list/loadFinished" });
-        }
-      }
-    };
-    // Debounce DSL keystrokes; plain (re)loads and polling run immediately.
-    const debounce = setTimeout(() => void load(), dsl ? 400 : 0);
-    const stopPolling = setVisibleInterval(load, 10_000);
+    let poller: Poller | undefined;
+    // Debounce DSL keystrokes; plain (re)loads run immediately.
+    const debounce = setTimeout(
+      () => {
+        poller = startPolling({
+          ask: (signal) => {
+            dispatch({ type: "list/loadStarted" });
+            // The search always stays within this task's assets: taskAssets and
+            // searchTaskAssets both pin task_id server-side.
+            return Promise.all([
+              dsl
+                ? api.searchTaskAssets(taskId, dsl, tab, size, page * size, signal)
+                : api.taskAssets(taskId, tab, size, page * size, signal),
+              api.assetCounts(taskId, signal),
+            ]);
+          },
+          apply: ([current, nextCounts]) => {
+            dispatch({ type: "assetsLoaded", rows: current.assets, total: current.total, counts: nextCounts ?? {} });
+            dispatch({ type: "list/loadFinished" });
+          },
+          failed: (reason) => {
+            const message = String((reason as Error)?.message ?? reason);
+            if (dsl) {
+              dispatch({ type: "searchFailed", error: message });
+            } else {
+              toast.error(t("Failed to load task assets: {error}", { error: message }));
+            }
+            dispatch({ type: "list/loadFinished" });
+          },
+          delay: 10_000,
+        });
+      },
+      dsl ? 400 : 0,
+    );
     return () => {
-      active = false;
       clearTimeout(debounce);
-      stopPolling();
+      poller?.stop();
     };
   }, [page, query, refreshKey, size, tab, taskId]);
 

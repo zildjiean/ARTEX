@@ -126,7 +126,7 @@ import { api } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { createReloader, setVisibleInterval } from "@/lib/polling";
+import { type Poller, setVisibleInterval, startPolling } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import { GOAL_HOVER_DELAY_MS, loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "@/lib/task-list";
 import type {
@@ -432,26 +432,9 @@ export default function TasksPage() {
   // The ETag of that payload; sent along, it makes an unchanged list an empty answer.
   const etagRef = React.useRef("");
 
-  const reloader = React.useMemo(
-    () =>
-      createReloader(async (signal) => {
-        try {
-          const r = await api.tasks(companyId, lastRef.current ? etagRef.current : "", signal);
-          if (!r || signal.aborted) return;
-          const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
-          const sig = JSON.stringify(next);
-          etagRef.current = r.etag;
-          if (sig === lastRef.current) return;
-          lastRef.current = sig;
-          dispatch({ type: "tasksLoaded", tasks: next });
-        } catch {
-          // Polling is best-effort; the next interval retries automatically.
-        }
-      }),
-    [companyId],
-  );
-  // For everything the user does; only the interval polls.
-  const load = React.useCallback(() => void reloader.refresh(), [reloader]);
+  const pollerRef = React.useRef<Poller | null>(null);
+  // For everything the user does.
+  const load = React.useCallback(() => void pollerRef.current?.refresh(), []);
 
   const loadCategories = React.useCallback(() => {
     api
@@ -465,14 +448,24 @@ export default function TasksPage() {
   }, []);
 
   React.useEffect(() => {
-    load();
-    loadCategories();
-    const stopPolling = setVisibleInterval(reloader.poll, POLL_MS);
-    return () => {
-      stopPolling();
-      reloader.cancel();
-    };
-  }, [load, loadCategories, reloader]);
+    const poller = startPolling({
+      ask: (signal) => api.tasks(companyId, lastRef.current ? etagRef.current : "", signal),
+      apply: (r) => {
+        if (!r) return;
+        const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
+        const sig = JSON.stringify(next);
+        etagRef.current = r.etag;
+        if (sig === lastRef.current) return;
+        lastRef.current = sig;
+        dispatch({ type: "tasksLoaded", tasks: next });
+      },
+      delay: POLL_MS,
+    });
+    pollerRef.current = poller;
+    return poller.stop;
+  }, [companyId]);
+
+  React.useEffect(loadCategories, [loadCategories]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {
     lastRef.current = "";

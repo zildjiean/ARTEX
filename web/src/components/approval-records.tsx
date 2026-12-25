@@ -39,18 +39,23 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { pollNow } from "@/lib/polling";
+import { type Poller, startPolling } from "@/lib/polling";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
   InterceptAudit,
   InterceptDetail,
+  InterceptPending,
   InterceptReviewInput,
   InterceptRisk,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { approvalRecordsReducer, initialApprovalRecordsState } from "./_state/approval-records.reducer";
+import {
+  approvalRecordsReducer,
+  initialApprovalRecordsState,
+  type SettledResult,
+} from "./_state/approval-records.reducer";
 
 function source(row: InterceptApprovalRow) {
   if (row.decision_source) return row.decision_source;
@@ -887,6 +892,16 @@ function ApprovalTable({
   );
 }
 
+type HistoryPage = { items: InterceptApprovalRow[]; total: number };
+
+const failedResult = (reason: unknown): { ok: false; error: string } => ({
+  ok: false,
+  error: (reason as Error)?.message || t("Failed to load"),
+});
+
+const settledResult = <T,>(result: PromiseSettledResult<T>): SettledResult<T> =>
+  result.status === "fulfilled" ? { ok: true, value: result.value } : failedResult(result.reason);
+
 export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const [state, dispatch] = React.useReducer(approvalRecordsReducer, initialApprovalRecordsState);
   const { filter, pagination, list, pendingRows, revision, batch } = state;
@@ -899,7 +914,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const deciding = state.requests.decide.pending;
   const selected = state.selection;
   const { decision: batchDecision, errors: batchErrors } = batch;
-  const request = React.useRef(0);
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
@@ -911,56 +925,53 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "pagination/pageChanged", page: 1 });
   }, [taskId]);
 
-  const load = React.useCallback(
-    async (manual = false) => {
-      const id = ++request.current;
-      if (manual) dispatch({ type: "list/loadStarted" });
-      try {
+  const pollerRef = React.useRef<Poller | null>(null);
+  // Set until the answer to a manual reload is shown, whichever request brings it.
+  const manual = React.useRef(false);
+
+  React.useEffect(() => {
+    const settled = (history: SettledResult<HistoryPage>, pending: SettledResult<InterceptPending[]>) => {
+      dispatch({ type: "loadSettled", history, pending, manual: manual.current });
+      dispatch({ type: "list/loadFinished" });
+      manual.current = false;
+    };
+    const poller = startPolling({
+      ask: async (signal) => {
         // The approval queue is independent of the current history page and its
         // filter. Older requests must remain actionable even when newer decisions
         // fill the page or a filter would hide them.
         const [history, pending] = await Promise.allSettled([
           taskId
-            ? api.interceptTaskPage(taskId, page, pageSize, filter)
-            : api.interceptHistoryPage(page, pageSize, filter),
-          api.interceptPending(),
+            ? api.interceptTaskPage(taskId, page, pageSize, filter, signal)
+            : api.interceptHistoryPage(page, pageSize, filter, signal),
+          api.interceptPending(signal),
         ]);
-        if (id !== request.current) return;
-        dispatch({
-          type: "loadSettled",
-          history:
-            history.status === "fulfilled"
-              ? { ok: true, value: history.value }
-              : { ok: false, error: (history.reason as Error).message || t("Failed to load") },
-          pending:
-            pending.status === "fulfilled"
-              ? { ok: true, value: pending.value }
-              : { ok: false, error: (pending.reason as Error).message || t("Failed to load") },
-          manual,
-        });
-      } catch (e) {
-        if (id === request.current)
-          dispatch({ type: "historyFailed", error: (e as Error).message || t("Failed to load") });
-      } finally {
-        if (id === request.current) dispatch({ type: "list/loadFinished" });
-      }
-    },
-    [taskId, page, pageSize, filter],
-  );
-  const latestLoad = React.useRef(load);
-  latestLoad.current = load;
+        // Nothing loaded is no answer: an older request may still bring one.
+        if (history.status === "rejected" && pending.status === "rejected")
+          throw new AggregateError([history.reason, pending.reason]);
+        return { history: settledResult(history), pending: settledResult(pending) };
+      },
+      apply: ({ history, pending }) => settled(history, pending),
+      failed: (error) => {
+        const [history, pending] = error instanceof AggregateError ? error.errors : [error, error];
+        settled(failedResult(history), failedResult(pending));
+      },
+      delay: 5000,
+    });
+    pollerRef.current = poller;
+    return poller.stop;
+  }, [taskId, page, pageSize, filter]);
 
-  React.useEffect(() => {
-    const stopPolling = pollNow(load, 5000);
-    return () => {
-      request.current++;
-      stopPolling();
-    };
-  }, [load]);
+  const reload = async () => {
+    manual.current = true;
+    dispatch({ type: "list/loadStarted" });
+    // Drops a list request started before a decision, then asks again.
+    await pollerRef.current?.refresh();
+  };
 
   const changeFilter = (next: InterceptApprovalFilter) => {
     // An in-flight response for the old filter must not repopulate the table.
-    request.current++;
+    pollerRef.current?.cancel();
     dispatch({ type: "filterChanged", filter: next });
   };
 
@@ -970,17 +981,15 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "request/started", key: "decide" });
     try {
       await api.interceptDecide(id, decision);
-      // Invalidate a list request started before this decision.
-      request.current++;
       // Optimistically drop the decided item from the independent pending queue
       // for instant feedback; the re-fetch below reconciles with server truth.
       dispatch({ type: "decided", id, decision, at: new Date().toISOString() });
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
       // Re-fetch counts and rows: a decided item may no longer match the filter.
-      await latestLoad.current(true);
+      await reload();
     } catch (e) {
       toast.error((e as Error).message);
-      await latestLoad.current(true);
+      await reload();
     } finally {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });
@@ -1037,7 +1046,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           break;
         }
       }
-      request.current++;
       dispatch({ type: "batchDecided", failed });
       if (failed.length)
         toast.error(
@@ -1059,7 +1067,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });
       dispatch({ type: "batchChanged", patch: { decision: null } });
-      await latestLoad.current(true);
+      await reload();
     }
   };
   const title = taskId ? t("Interception approval") : t("Approval records");
@@ -1071,7 +1079,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           <h1 className="font-semibold text-xl">{title}</h1>
           {pending.length ? <Badge variant="secondary">{t("{count} pending", { count: pending.length })}</Badge> : null}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={loading || refreshing}>
+        <Button variant="outline" size="sm" onClick={() => void reload()} disabled={loading || refreshing}>
           <RefreshCwIcon data-icon="inline-start" className={cn(refreshing && "animate-spin")} />
           {t("Refresh")}
         </Button>

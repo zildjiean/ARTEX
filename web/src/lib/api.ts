@@ -239,9 +239,10 @@ export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, clearSession);
 }
 
-const get = <T>(p: string) => http<T>(p);
+const get = <T>(p: string, signal?: AbortSignal) => http<T>(p, { signal });
 const conditionalGet = createPolledGet();
-const polledGet = <T>(slot: string, p: string) => (MOCK ? get<T>(p) : conditionalGet<T>(slot, p));
+const polledGet = <T>(slot: string, p: string, signal?: AbortSignal) =>
+  MOCK ? get<T>(p) : conditionalGet<T>(slot, p, signal);
 const post = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
 const put = <T>(p: string, body?: unknown) =>
@@ -385,7 +386,7 @@ export const api = {
   // IDs of the tasks whose full goal contains the query, ignoring case.
   searchTaskGoals: (query: string, signal?: AbortSignal) =>
     http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
-  task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  task: (id: string, signal?: AbortSignal) => get<Task>(`/tasks/${encodeURIComponent(id)}`, signal),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -538,7 +539,7 @@ export const api = {
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
-  stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
+  stats: (task?: string, signal?: AbortSignal) => get<Stats>(`/stats${tq(task)}`, signal),
   // Asset test coverage (rough estimate, for reference): share of in-scope assets touched by facts + total/tested per type.
   taskCoverage: (id: string) =>
     get<{
@@ -568,8 +569,10 @@ export const api = {
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
   // ---- Goal management (overview) ----
   // All goals of this task (text/vulnclass/state).
-  taskGoals: (id: string) =>
-    get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`).then((response) => ({ goals: arr(response.goals) })),
+  taskGoals: (id: string, signal?: AbortSignal) =>
+    get<{ goals: TaskGoal[] | null }>(`/tasks/${id}/goals`, signal).then((response) => ({
+      goals: arr(response.goals),
+    })),
   // Manually add a goal: write it into the graph, notify the planner, revive the task.
   addGoal: (id: string, text: string, vulnclass?: string) =>
     post<TaskGoal>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
@@ -581,8 +584,8 @@ export const api = {
 
   // ---- Operation constraints management (overview) ----
   // All operation constraints of this task (allow/deny).
-  taskConstraints: (id: string) =>
-    get<{ constraints: TaskConstraint[] | null }>(`/tasks/${id}/constraints`).then((response) => ({
+  taskConstraints: (id: string, signal?: AbortSignal) =>
+    get<{ constraints: TaskConstraint[] | null }>(`/tasks/${id}/constraints`, signal).then((response) => ({
       constraints: arr(response.constraints),
     })),
   // Add a constraint (no planner notification; the next planning round reads it naturally).
@@ -694,20 +697,22 @@ export const api = {
     get<{ count: number; total: number; assets: Asset[] }>(
       `/assets?dsl=${encodeURIComponent(dsl)}${type ? `&type=${encodeURIComponent(type)}` : ""}&limit=${limit}&offset=${offset}${companyId ? `&company_id=${companyId}` : ""}`,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
-  assetCounts: (taskId = "") =>
-    get<Record<string, number>>(`/assets/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`),
+  assetCounts: (taskId = "", signal?: AbortSignal) =>
+    get<Record<string, number>>(`/assets/counts${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ""}`, signal),
   deleteAssets: (ids: number[]) =>
     http<{ deleted: number }>("/assets", { method: "DELETE", body: JSON.stringify({ ids }) }),
   // task-scoped view of the same endpoint — server-side paginated like `assets`
-  taskAssets: (taskId: string, type = "", limit = 50, offset = 0) =>
+  taskAssets: (taskId: string, type = "", limit = 50, offset = 0, signal?: AbortSignal) =>
     get<{ count: number; total: number; assets: Asset[] }>(
       `/assets?task_id=${encodeURIComponent(taskId)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`,
+      signal,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
   // DSL search scoped to a task — the backend forces the task_id filter, so it
   // always stays within that task's assets (same DSL grammar as `searchAssets`).
-  searchTaskAssets: (taskId: string, dsl: string, type = "", limit = 50, offset = 0) =>
+  searchTaskAssets: (taskId: string, dsl: string, type = "", limit = 50, offset = 0, signal?: AbortSignal) =>
     get<{ count: number; total: number; assets: Asset[] }>(
       `/assets?task_id=${encodeURIComponent(taskId)}&dsl=${encodeURIComponent(dsl)}&type=${encodeURIComponent(type)}&limit=${limit}&offset=${offset}`,
+      signal,
     ).then((r) => ({ assets: r?.assets ?? [], total: r?.total ?? r?.count ?? 0 })),
   attachTaskAssets: (taskId: string, assetIds: number[], sourceSummary: string) =>
     post<TaskAssetMutation>(`/tasks/${taskId}/assets`, {
@@ -749,12 +754,12 @@ export const api = {
 
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),
-  findings: (task?: string, company?: string) => {
+  findings: (task?: string, company?: string, signal?: AbortSignal) => {
     const p = new URLSearchParams();
     if (task) p.set("task", task);
     if (company) p.set("company", company);
     const qs = p.toString();
-    return get<Finding[]>(`/exploration/findings${qs ? `?${qs}` : ""}`).then(arr);
+    return get<Finding[]>(`/exploration/findings${qs ? `?${qs}` : ""}`, signal).then(arr);
   },
   findingsPage: (q: FindingQuery) => {
     const p = findingFilterParams(q);
@@ -916,21 +921,24 @@ export const api = {
     }),
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
-  intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
-  tokenStats: (task?: string) =>
+  intents: (task?: string, signal?: AbortSignal) =>
+    get<TaskNode[]>(`/exploration/intents${tq(task)}`, signal).then(arr),
+  tokenStats: (task?: string, signal?: AbortSignal) =>
     get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
       `/exploration/tokens${tq(task)}`,
+      signal,
     ).then((r) => ({
       workers: arr(r.workers),
       sessions: arr(r.sessions),
       total: r.total,
     })),
   tokenDaily: (days = 30) => get<DailyTokenBucket[]>(`/tokens/daily?days=${days}`).then(arr),
-  conversationTokens: () =>
-    get<ConvTokenSummary[]>("/tokens/conversations")
+  conversationTokens: (signal?: AbortSignal) =>
+    get<ConvTokenSummary[]>("/tokens/conversations", signal)
       .then(arr)
       .catch(() => [] as ConvTokenSummary[]),
-  explorationGraph: (task?: string) => get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`),
+  explorationGraph: (task?: string, signal?: AbortSignal) =>
+    get<{ nodes: TaskNode[]; edges: Edge[] }>(`/exploration/graph${tq(task)}`, signal),
   // Broadcast board: exploration nodes paginated by creation order on the server (newest first by default).
   explorationNodes: (task: string, query: ExplorationNodeQuery = {}) => {
     const q = new URLSearchParams();
@@ -951,13 +959,13 @@ export const api = {
       assets: r.assets ?? {},
     }));
   },
-  activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }) => {
+  activity: (task?: string, opts?: { intent?: string; since?: number; limit?: number }, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (task) q.set("task", task);
     if (opts?.intent) q.set("intent", opts.intent);
     if (opts?.since) q.set("since", String(opts.since));
     if (opts?.limit) q.set("limit", String(opts.limit));
-    return get<{ items: Activity[]; cursor: number }>(`/exploration/activity?${q.toString()}`).then((r) => ({
+    return get<{ items: Activity[]; cursor: number }>(`/exploration/activity?${q.toString()}`, signal).then((r) => ({
       items: arr(r.items),
       cursor: r.cursor ?? 0,
     }));
@@ -1141,7 +1149,7 @@ export const api = {
   dryRunTrafficHook: (body: TamperDryRunRequest) => post<TamperDryRunResult>(`/traffic/hooks/dry-run`, body),
 
   // ---- app settings (runtime toggles) ----
-  settings: () => get<Settings>(`/settings`),
+  settings: (signal?: AbortSignal) => get<Settings>(`/settings`, signal),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
@@ -1595,11 +1603,13 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
-  interceptPending: () =>
-    polledGet<{ pending: InterceptPending[] }>("intercept-pending", "/intercept/pending").then((r) => arr(r.pending)),
+  interceptPending: (signal?: AbortSignal) =>
+    polledGet<{ pending: InterceptPending[] }>("intercept-pending", "/intercept/pending", signal).then((r) =>
+      arr(r.pending),
+    ),
   // How many approvals wait, without their (large) contents.
-  interceptPendingCount: () =>
-    http<{ count: number }>("/intercept/pending/count", { signal: AbortSignal.timeout(60_000) }).then((r) => r.count),
+  interceptPendingCount: (signal?: AbortSignal) =>
+    get<{ count: number }>("/intercept/pending/count", signal).then((r) => r.count),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied") =>
     post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
@@ -1615,10 +1625,11 @@ export const api = {
     ),
   interceptDetail: (id: number) => get<InterceptDetail>(`/intercept/history/${id}`),
   interceptHistory: () => get<{ items: InterceptApprovalRow[] }>("/intercept/history").then((r) => arr(r.items)),
-  interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
+  interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}, signal?: AbortSignal) =>
     polledGet<{ items: InterceptApprovalRow[]; total?: number }>(
       "intercept-history",
       `/intercept/history?${interceptPageQuery(page, size, filter)}`,
+      signal,
     ).then((r) => ({
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
@@ -1632,10 +1643,17 @@ export const api = {
         ),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
-  interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
+  interceptTaskPage: (
+    taskId: string,
+    page = 1,
+    size = 20,
+    filter: InterceptApprovalFilter = {},
+    signal?: AbortSignal,
+  ) =>
     polledGet<{ items: InterceptApprovalRow[]; total?: number }>(
       "intercept-history",
       `/intercept/task/${encodeURIComponent(taskId)}?${interceptPageQuery(page, size, filter)}`,
+      signal,
     ).then((r) => ({
       items: arr(r.items),
       total: r.total ?? r.items?.length ?? 0,
@@ -1695,6 +1713,6 @@ export const api = {
   llmRecordsDeleteTask: (task: string) => del<{ deleted: number }>(`/llm/records?task=${encodeURIComponent(task)}`),
   // Token usage of this task aggregated per model (from the always-on llm_usage metering
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
-  tokensByModel: (task: string) =>
-    get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+  tokensByModel: (task: string, signal?: AbortSignal) =>
+    get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`, signal),
 };

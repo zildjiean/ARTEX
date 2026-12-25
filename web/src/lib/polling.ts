@@ -40,46 +40,107 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
   };
 }
 
-// createReloader keeps at most one load open. poll joins the open one. refresh,
-// for use after a user action, cancels it and loads at once: its answer may
-// predate the action, and the user must not wait for it. load gets a signal and
-// must drop its result once that is aborted. A load that hangs (a dropped VPN link)
-// is given up after RELOAD_TIMEOUT_MS, so that it cannot block the later ones.
-const RELOAD_TIMEOUT_MS = 60_000;
+// A request without an answer after this time is given up.
+const REQUEST_TIMEOUT_MS = 60_000;
 
-export function createReloader(load: (signal: AbortSignal) => Promise<void>) {
-  let open: { controller: AbortController; done: Promise<void> } | undefined;
-  const start = (): Promise<void> => {
+export type Poller = {
+  /** For use after a user action: drops the open requests, whose answers may
+   * predate the action, and asks at once. Resolves when an answer came or all failed. */
+  refresh: () => Promise<void>;
+  /** Drops the open requests; polling goes on. */
+  cancel: () => void;
+  stop: () => void;
+};
+
+// startPolling asks at once and then every delay ms while the tab is visible.
+// One lost answer must not hold back the later ones, and a connection slower
+// than one round must still get its data. So a round does not wait for the open
+// request, and at most two are open: the oldest, which keeps its full time, and
+// the newest, which the next round replaces. An answer drops all older requests,
+// so an older answer never replaces a newer one. ask should pass its signal on.
+export function startPolling<T>({
+  ask,
+  apply,
+  failed,
+  delay,
+}: {
+  ask: (signal: AbortSignal) => Promise<T>;
+  apply: (answer: T) => void;
+  failed?: (error: unknown) => void;
+  delay: number;
+}): Poller {
+  type Request = { controller: AbortController; timeout: ReturnType<typeof setTimeout> };
+  let open: Request[] = []; // oldest first
+  let waiting: (() => void)[] = [];
+  let lastStart = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+  const drop = (requests: Request[]) => {
+    open = open.filter((request) => !requests.includes(request));
+    for (const { controller, timeout } of requests) {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  };
+  const release = () => {
+    const done = waiting;
+    waiting = [];
+    for (const resolve of done) resolve();
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!stopped && visible()) timer = setTimeout(start, Math.max(0, lastStart + delay - performance.now()));
+  };
+  const start = () => {
+    drop(open.slice(1));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), RELOAD_TIMEOUT_MS);
-    const done = load(controller.signal).finally(() => {
-      clearTimeout(timer);
-      if (open?.controller === controller) open = undefined;
-    });
-    open = { controller, done };
-    return done;
+    const fail = (error: unknown) => {
+      if (!open.includes(request)) return;
+      drop([request]);
+      failed?.(error);
+      if (open.length === 0) release();
+    };
+    const request: Request = {
+      controller,
+      timeout: setTimeout(() => fail(new Error("Request timed out")), REQUEST_TIMEOUT_MS),
+    };
+    open.push(request);
+    lastStart = performance.now();
+    schedule();
+    ask(controller.signal).then((answer) => {
+      if (!open.includes(request)) return;
+      drop(open.slice(0, open.indexOf(request) + 1));
+      apply(answer);
+      release();
+    }, fail);
   };
-  const cancel = () => {
-    open?.controller.abort();
-    open = undefined;
+  const onVisibility = () => {
+    clearTimeout(timer);
+    if (!visible()) return;
+    if (open.length === 0) start();
+    else schedule();
   };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+  start();
   return {
-    poll: (): Promise<void> => open?.done ?? start(),
-    refresh: (): Promise<void> => {
-      cancel();
-      return start();
+    refresh: () => {
+      if (stopped) return Promise.resolve();
+      const answered = new Promise<void>((resolve) => waiting.push(resolve));
+      drop(open);
+      start();
+      return answered;
     },
-    cancel,
+    cancel: () => {
+      drop(open);
+      release();
+    },
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+      drop(open);
+      release();
+    },
   };
-}
-
-// pollNow runs an async callback at once and then like setVisibleInterval. The
-// first interval run also waits for the immediate one, so they never overlap.
-export function pollNow(callback: () => Promise<unknown>, delay: number): () => void {
-  let first: Promise<unknown> | undefined = callback()
-    .catch(() => undefined)
-    .finally(() => {
-      first = undefined;
-    });
-  return setVisibleInterval(() => first ?? callback(), delay);
 }

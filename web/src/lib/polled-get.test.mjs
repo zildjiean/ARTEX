@@ -57,3 +57,16 @@ test("an error is reported, not hidden behind the kept answer", async () => {
   await assert.rejects(get("pending", "/p"), /database down/);
   assert.deepEqual(await get("pending", "/p"), [1]);
 });
+
+test("the caller's signal ends the request; without one it has its own limit", async () => {
+  const signals = [];
+  const get = createPolledGet(async (_, init) => {
+    signals.push(init.signal);
+    return answer(200, 'W/"1"', 1);
+  });
+  const { signal } = new AbortController();
+  await get("s", "/p", signal);
+  await get("s", "/p");
+  assert.equal(signals[0], signal);
+  assert.ok(signals[1] instanceof AbortSignal);
+});
