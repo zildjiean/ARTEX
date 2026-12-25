@@ -72,3 +72,14 @@ export function createReloader(load: (signal: AbortSignal) => Promise<void>) {
     cancel,
   };
 }
+
+// pollNow runs an async callback at once and then like setVisibleInterval. The
+// first interval run also waits for the immediate one, so they never overlap.
+export function pollNow(callback: () => Promise<unknown>, delay: number): () => void {
+  let first: Promise<unknown> | undefined = callback()
+    .catch(() => undefined)
+    .finally(() => {
+      first = undefined;
+    });
+  return setVisibleInterval(() => first ?? callback(), delay);
+}

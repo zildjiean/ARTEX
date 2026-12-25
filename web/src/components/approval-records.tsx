@@ -39,7 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { pollNow } from "@/lib/polling";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -951,8 +951,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   latestLoad.current = load;
 
   React.useEffect(() => {
-    void load();
-    const stopPolling = setVisibleInterval(() => void load(), 5000);
+    const stopPolling = pollNow(load, 5000);
     return () => {
       request.current++;
       stopPolling();

@@ -25,7 +25,7 @@ function setup(hidden = false) {
     addEventListener: (_, callback) => listeners.add(callback),
     removeEventListener: (_, callback) => listeners.delete(callback),
   };
-  const { setVisibleInterval } = moduleFor("polling", {
+  const { setVisibleInterval, pollNow } = moduleFor("polling", {
     document,
     setTimeout: (callback) => {
       const id = ++sequence;
@@ -36,6 +36,7 @@ function setup(hidden = false) {
   });
   return {
     setVisibleInterval,
+    pollNow,
     timers,
     listeners,
     visibility(hidden) {
@@ -179,4 +180,28 @@ test("a load that hangs is given up", async () => {
   assert.equal(s.loads[0].signal.aborted, true);
   void s.reloader.poll();
   assert.equal(s.loads.length, 2);
+});
+test("pollNow loads at once, never twice at a time and not in a hidden tab", async () => {
+  const s = setup();
+  const release = [];
+  const stop = s.pollNow(() => new Promise((resolve) => release.push(resolve)), 5000);
+  assert.equal(release.length, 1);
+  s.tick();
+  s.visibility(true);
+  s.visibility(false);
+  await settle();
+  assert.equal(release.length, 1);
+  release[0]();
+  await settle();
+  s.tick();
+  assert.equal(release.length, 2);
+  release[1]();
+  await settle();
+  s.visibility(true);
+  s.tick();
+  await settle();
+  assert.equal(release.length, 2);
+  s.visibility(false);
+  assert.equal(release.length, 3);
+  stop();
 });

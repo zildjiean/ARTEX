@@ -10,6 +10,7 @@ import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
+import { createPolledGet } from "@/lib/polled-get";
 import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
@@ -239,6 +240,8 @@ export function openSSE(path: string): SSEStream {
 }
 
 const get = <T>(p: string) => http<T>(p);
+const conditionalGet = createPolledGet();
+const polledGet = <T>(slot: string, p: string) => (MOCK ? get<T>(p) : conditionalGet<T>(slot, p));
 const post = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
 const put = <T>(p: string, body?: unknown) =>
@@ -1592,7 +1595,11 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
-  interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
+  interceptPending: () =>
+    polledGet<{ pending: InterceptPending[] }>("intercept-pending", "/intercept/pending").then((r) => arr(r.pending)),
+  // How many approvals wait, without their (large) contents.
+  interceptPendingCount: () =>
+    http<{ count: number }>("/intercept/pending/count", { signal: AbortSignal.timeout(60_000) }).then((r) => r.count),
   interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
   interceptDecide: (id: number, decision: "allowed" | "denied") =>
     post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
@@ -1609,7 +1616,8 @@ export const api = {
   interceptDetail: (id: number) => get<InterceptDetail>(`/intercept/history/${id}`),
   interceptHistory: () => get<{ items: InterceptApprovalRow[] }>("/intercept/history").then((r) => arr(r.items)),
   interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
-    get<{ items: InterceptApprovalRow[]; total?: number }>(
+    polledGet<{ items: InterceptApprovalRow[]; total?: number }>(
+      "intercept-history",
       `/intercept/history?${interceptPageQuery(page, size, filter)}`,
     ).then((r) => ({
       items: arr(r.items),
@@ -1625,7 +1633,8 @@ export const api = {
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
   interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
-    get<{ items: InterceptApprovalRow[]; total?: number }>(
+    polledGet<{ items: InterceptApprovalRow[]; total?: number }>(
+      "intercept-history",
       `/intercept/task/${encodeURIComponent(taskId)}?${interceptPageQuery(page, size, filter)}`,
     ).then((r) => ({
       items: arr(r.items),
