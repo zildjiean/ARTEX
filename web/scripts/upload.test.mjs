@@ -28,6 +28,7 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
       if (name === "@/lib/mock/enabled") return { MOCK: mock };
       if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
       if (name === "@/lib/sse") return { SSEStream: class {} };
+      if (name === "@/lib/polled-get") return { createPolledGet: () => () => assert.fail("unexpected polled request") };
       // English passthrough: assertions below match the source (English) messages.
       if (name === "@/i18n")
         return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m)) };

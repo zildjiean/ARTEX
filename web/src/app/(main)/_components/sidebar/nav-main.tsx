@@ -31,7 +31,7 @@ import {
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
-import { setVisibleInterval } from "@/lib/polling";
+import { startPolling } from "@/lib/polling";
 import { cn } from "@/lib/utils";
 import type {
   NavBadge,
@@ -214,26 +214,13 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
+// InterceptPendingBadge polls /api/intercept/pending/count every 5 s and shows a red
 // count badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
-    let live = true;
-    async function poll() {
-      try {
-        const list = await api.interceptPending();
-        if (live) setCount(list.length);
-      } catch {
-        /* ignore */
-      }
-    }
-    void poll();
-    const stopPolling = setVisibleInterval(poll, 5000);
-    return () => {
-      live = false;
-      stopPolling();
-    };
+    const poller = startPolling({ ask: api.interceptPendingCount, apply: setCount, delay: 5000 });
+    return poller.stop;
   }, []);
   if (count === 0) return null;
   return (

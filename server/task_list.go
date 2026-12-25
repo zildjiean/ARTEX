@@ -1,0 +1,70 @@
+package server
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+// goalExcerptRunes is how much of a goal GET /api/tasks carries per task: more
+// than the list shows, and small next to goals of 10,000 characters and more.
+const goalExcerptRunes = 300
+
+// excerptGoal cuts the DTO's goal to goalExcerptRunes. A cut goal ends in "…"
+// and sets goal_truncated, so no reader can take it for the whole text;
+// GET /api/tasks/{id} has the full goal.
+func excerptGoal(dto *TaskDTO) {
+	n := 0
+	for i := range dto.Goal {
+		if n == goalExcerptRunes {
+			dto.Goal = dto.Goal[:i] + "…"
+			dto.GoalTruncated = true
+			return
+		}
+		n++
+	}
+}
+
+// searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose
+// full goal contains q, ignoring case. The task list has only an excerpt of the
+// goal; the page matches the other fields itself.
+func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
+	ids := []string{}
+	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
+		for _, t := range s.m.List() {
+			if strings.Contains(strings.ToLower(t.Goal), q) {
+				ids = append(ids, t.ID)
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"ids": ids})
+}
+
+// writeJSONIfChanged answers 200 with v and an ETag, or an empty 304 when the
+// client already holds that answer. The ETag is weak because the same JSON may
+// go out compressed. no-store keeps the browser from writing the answer to
+// disk: the page keeps the ETag in memory and sends If-None-Match itself.
+func writeJSONIfChanged(w http.ResponseWriter, r *http.Request, v any) {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(v); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	sum := sha256.Sum256(body.Bytes())
+	tag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("ETag", "W/"+tag)
+	for held := range strings.SplitSeq(r.Header.Get("If-None-Match"), ",") {
+		if strings.TrimPrefix(strings.TrimSpace(held), "W/") == tag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	h.Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, _ = w.Write(body.Bytes())
+}

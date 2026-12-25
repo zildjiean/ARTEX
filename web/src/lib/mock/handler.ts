@@ -286,6 +286,13 @@ function publicMockTask(task: Task): Task {
   return item;
 }
 
+// Like the server's task list: a long goal is an excerpt.
+function listedMockTask(task: Task): Task {
+  const item = publicMockTask(task);
+  const goal = [...item.goal];
+  return goal.length > 300 ? { ...item, goal: `${goal.slice(0, 300).join("")}…`, goal_truncated: true } : item;
+}
+
 function mockArchiveTask(taskID: string): MockTaskArchive {
   const task = mockTasks.find((item) => item.id === taskID);
   if (!task) throw new Error("task not found");
@@ -1204,7 +1211,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    return { tasks: mockTasks.map(listedMockTask), active: mockActiveTask };
+  }
+  if (path === "/tasks/search" && m === "GET") {
+    const text = (q.get("q") ?? "").trim().toLowerCase();
+    return {
+      ids: text ? mockTasks.filter((task) => task.goal.toLowerCase().includes(text)).map((task) => task.id) : [],
+    };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -2548,6 +2561,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intercept/rules" && m === "GET") return { rules: D.interceptRules };
   if (seg[0] === "intercept" && seg[1] === "rules" && seg[3] === "toggle")
     return { ok: true, enabled: b.enabled ?? true };
+  if (path === "/intercept/pending/count" && m === "GET")
+    return { count: mockInterceptHistory.filter((r) => r.status === "pending").length };
   if (path === "/intercept/pending" && m === "GET")
     return { pending: mockInterceptHistory.filter((r) => r.status === "pending") };
   if (seg[0] === "intercept" && seg[1] === "pending" && seg[3] === "decide") {

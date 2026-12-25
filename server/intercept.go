@@ -257,7 +257,22 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	for _, p := range pending {
 		out = append(out, pendingDTO(p))
 	}
-	writeJSON(w, 200, map[string]any{"pending": out})
+	writeJSONIfChanged(w, r, map[string]any{"pending": out})
+}
+
+// interceptPendingCount answers how many approvals interceptListPending would
+// list, for the badge of the side menu.
+func (s *Server) interceptPendingCount(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	count, err := pg.CountPendingIntercepts(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"count": count})
 }
 
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
@@ -319,7 +334,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSONIfChanged(w, r, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
 
 func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +369,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []db.InterceptApprovalRow{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSONIfChanged(w, r, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
 }
 
 func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {

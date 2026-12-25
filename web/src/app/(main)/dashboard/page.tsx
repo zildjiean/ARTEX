@@ -24,7 +24,7 @@ import { Progress } from "@/components/ui/progress";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
-import { setVisibleInterval } from "@/lib/polling";
+import { setVisibleInterval, startPolling } from "@/lib/polling";
 import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
@@ -126,52 +126,37 @@ export default function DashboardPage() {
   // The task list is the most expensive dashboard source. Poll it independently
   // so a large history cannot hold back every other dashboard panel.
   React.useEffect(() => {
-    let alive = true;
-    let loading = false;
     let signature = "";
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const tr = await api.tasks();
-        if (!alive) return;
+    let etag = "";
+    const poller = startPolling({
+      ask: (signal) => api.tasks(null, etag, signal),
+      apply: (tr) => {
+        if (!tr) return;
+        etag = tr.etag;
         const nextSignature = JSON.stringify(tr.tasks);
-        if (nextSignature !== signature) {
-          signature = nextSignature;
-          dispatch({ type: "tasksLoaded", tasks: tr.tasks });
-        }
-      } catch {
-        /* transient errors — next poll retries */
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
+        if (nextSignature === signature) return;
+        signature = nextSignature;
+        dispatch({ type: "tasksLoaded", tasks: tr.tasks });
+      },
+      delay: 5000,
+    });
+    return poller.stop;
   }, []);
 
   // The remaining fast sources stay batched so one poll causes a single render.
   React.useEffect(() => {
-    let alive = true;
-    let loading = false;
-    const load = async () => {
-      if (loading) return;
-      loading = true;
-      try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
-          api.findings(undefined, company),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-        ]);
-        if (!alive) return;
+    const poller = startPolling({
+      ask: (signal) =>
+        Promise.all([
+          api.findings(undefined, company, signal),
+          api.stats(undefined, signal),
+          api.settings(signal),
+          api.interceptPending(signal),
+          api.activity(undefined, { limit: 30 }, signal),
+          api.tokenStats(undefined, signal),
+          api.conversationTokens(signal),
+        ]),
+      apply: ([findings, stats, settings, pending, activity, tokens, conversationTokens]) =>
         dispatch({
           type: "liveLoaded",
           live: {
@@ -183,19 +168,10 @@ export default function DashboardPage() {
             tokens: tokens.total ?? null,
             convTokens: conversationTokens,
           },
-        });
-      } catch {
-        // Preserve stale data and retry on the next interval.
-      } finally {
-        loading = false;
-      }
-    };
-    void load();
-    const stopPolling = setVisibleInterval(load, 5000);
-    return () => {
-      alive = false;
-      stopPolling();
-    };
+        }),
+      delay: 5000,
+    });
+    return poller.stop;
   }, [company]);
 
   // slow poll: traffic, assets, system-static (every 15s)

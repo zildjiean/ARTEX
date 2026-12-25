@@ -13,7 +13,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { startPolling } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
@@ -149,23 +149,12 @@ export function FindingsTab({ taskId }: { taskId: string }) {
   );
 
   React.useEffect(() => {
-    let active = true;
-    const load = () => {
-      api
-        .findings(taskId)
-        .then((fs) => {
-          if (active) setFindings(fs);
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(load, 3000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
+    const poller = startPolling({
+      ask: (signal) => api.findings(taskId, undefined, signal),
+      apply: setFindings,
+      delay: 3000,
+    });
+    return poller.stop;
   }, [taskId]);
 
   const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {

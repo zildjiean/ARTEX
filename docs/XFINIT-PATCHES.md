@@ -37,6 +37,8 @@ patches below.
 | T | fix(sandbox,server,web): the runner removes orphaned task networks (at start, every 15 min, and once before a second try when Docker's address pools are full); a pause for full pools says why and what to do | fork `zildjiean:fix/orphan-task-networks` | fork only. The network adoption in `Recover` is upstream's own (21f40896, BaaRai/ARTEX#1981): take upstream's version at the next upstream merge and keep the sweep call before it, `sandbox/docker_network_sweep.go`, the retry in `ensureNetwork` and the pause reason |
 | U | fix(agent): background compaction uses the profile's larger output cap, prepares replacements before it retires a digest, works in bounded blocks and stops when its time budget ends | BaaRai/ARTEX#1415, BaaRai/ARTEX#1454, BaaRai/ARTEX#1465, BaaRai/ARTEX#1656, and the `prepareBlocks` part of BaaRai/ARTEX#1619 | all from upstream main (48b02e87, 920492c3, 4556798f, ae2cf9bb, part of a3fe2e3b): drop them here at the next upstream merge and take upstream's `agent/compaction.go`, `agent/coldgraph.go` and `db/digest.go`. Fork only, keep them on top: `minor()` logs one line when the budget ends; a host lookup cut off by an ended context unwraps to that context error (`modelURLRefusalError`); finished summaries are kept in memory between major runs (`agent/compaction_kept.go`); `ARTEX_COMPACTION_CONCURRENCY` calls at once per task (1 to 8, default 2; upstream 8) and a 429 ends the run; one compactor per task across settings changes (`taskCompactors`); fixed cause codes in the log (`compactionFailureCode`); 4096 output tokens and one retry with 8192 when the profile has no cap. Tests: `agent/compaction_budget_test.go`, `agent/compaction_kept_test.go`, `server/task_compactor_test.go`, `server/llm_url_guard_deadline_test.go` |
 | V | fix(server): the server contacts and resolves nothing at task start, in any mode; the agents make the first contact under the gate of the task. `ARTEX_START_FINGERPRINT=on` brings back the start fingerprint for a text without any sign of a restriction. A text without such a sign gives its root asset as before; a text with one only from an exact allow rule or an explicit label ("Target:", "Scope:", "เป้าหมาย:"), and never a host the text excludes in words the server knows | fork `zildjiean:fix/excluded-host-contact` | fork only. `server/start_target.go` holds the rule, `server/target_fingerprint.go` stays upstream's own; at an upstream merge keep the few lines in `launchTask`, the "\n" between description and goal, the slice bound in `parseTarget` (E, BaaRai/ARTEX#1273) the sentence about the first request in the planner prompt, and `server/prompt_refresh.go` with its call. Whenever the default planner prompt changes, add the sum of the old text there |
+| W | perf(server,web): the task list carries a 300 character excerpt of a goal (`goal_truncated`), the server searches the full goals (`GET /api/tasks/search`), an unchanged list is a 304, JSON answers of the API are gzipped, and the Tasks page never has more than two list requests open | fork `zildjiean:perf/fast-tasks-page` | fork only. The new code is in `server/task_list.go`, `server/compress.go` and `web/src/lib/task-list.ts`; at an upstream merge keep the few lines in `listTasks`, `handlerFor` and the route table, `GoalTruncated` in `server/dto.go`, `tasks` in `web/src/lib/api.ts`, and the poll effect, `search` and `GoalCell` in the Tasks page |
+| X | perf(server,web): the side menu asks for the number of waiting approvals only (`GET /api/intercept/pending/count`), and the polled approval lists are a 304 while nothing changed | fork `zildjiean:perf/approval-count` | fork only, needs W. At an upstream merge keep `CountPendingIntercepts`, `interceptPendingCount` and its route, `writeJSONIfChanged` in the three list handlers of `server/intercept.go`, `web/src/lib/polled-get.ts` and `startPolling` in `web/src/lib/polling.ts` with its uses (menu, approvals, Tasks page, dashboard, task detail) |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -194,6 +196,28 @@ Deploy notes:
   the `pause_reason` of `GET /api/tasks/{id}`, shown above the tabs of the task page. There is no
   warning for few ranges left: Docker does not report the free ranges, its built-in pools depend on
   the engine version, and it also skips ranges the host routes elsewhere, which the runner cannot see.
+- Patch X: no schema change, no migration, no new setting. The number is the length of the list the menu
+  loaded before: all pending approvals, the same for every user. The approval pages and the dashboard ask as
+  often as before and show the same rows; the server still reads them each time, only an unchanged answer is
+  not sent again. How approvals are decided is unchanged. A round of `startPolling` does not wait for an open
+  request, because intercept rules decide by themselves after 60 s by default: one lost answer costs one round
+  (5 s), not the 60 s limit of a request. At most two requests are open, the oldest and the newest; the oldest
+  keeps its time, so a connection slower than a round still gets its data, and an answer drops all older ones.
+  The polls use `cache: "no-store"`: with the HTTP cache the browser lets a request wait for an open one to the
+  same URL. Known limit: over HTTP/1.1 (no `tailscale serve` or other HTTP/2 proxy in front) a browser opens 6
+  connections to the panel for all tabs together. If they die silently, the oldest requests of several visible
+  tabs or of a page with many polls can hold all 6 until their 60 s end, and new approvals show only then.
+- Patch W: no schema change, no migration, no new setting. `GET /api/tasks` cuts a goal after 300
+  characters, ends it in "…" and sets `goal_truncated: true`; scripts that need whole goals ask for
+  `GET /api/tasks?goal=full` or the task detail. The MCP tool `artex_list_tasks` says so in its
+  description. The chat tool `list_tasks` and the chat bridge do not use this answer and are unchanged.
+  The goal cell loads the full text when the pointer rests on it, for the tooltip and for copying.
+  The search looks in the same fields as before; the goal part comes from the server 250 ms after
+  the last key. Go and the browser lower a few letters differently (the capital dotted I, the Greek
+  final sigma), so such a query can find a little more than before. Only `application/json` of 1 KiB
+  and more is compressed, never streams, downloads, ranges or `/api/auth/`. BREACH needs a foreign page
+  that sends authenticated requests; the session comes only from the `Authorization` header, never
+  from a cookie. If that ever changes, look at `server/compress.go` again.
 - Patch V: no schema change and no migration. Lost: the automatic `target_fingerprint` fact with its extra
   probes (`/login`, `/signup`, `/app`, `/docs`). The planner prompt now has the first worker record status,
   redirect, Server header, JSON or HTML, title and other host names from its own first request. An existing

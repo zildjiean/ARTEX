@@ -184,13 +184,13 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_list_tasks",
-				Description: "List ARTEX penetration testing tasks and the active task ID.",
+				Description: "List ARTEX penetration testing tasks and the active task ID. A long goal is an excerpt (goal_truncated is true); artex_get_task returns the full goal.",
 				InputSchema: obj(map[string]any{}),
 				Annotations: ro,
 			},
 			{
 				Name:        "artex_get_task",
-				Description: "Get detailed metadata and status for a single ARTEX task.",
+				Description: "Get detailed metadata, the full goal and status for a single ARTEX task.",
 				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
 				Annotations: ro,
 			},
