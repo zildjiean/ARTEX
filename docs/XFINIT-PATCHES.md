@@ -203,6 +203,10 @@ Deploy notes:
   request, because intercept rules decide by themselves after 60 s by default: one lost answer costs one round
   (5 s), not the 60 s limit of a request. At most two requests are open, the oldest and the newest; the oldest
   keeps its time, so a connection slower than a round still gets its data, and an answer drops all older ones.
+  The polls use `cache: "no-store"`: with the HTTP cache the browser lets a request wait for an open one to the
+  same URL. Known limit: over HTTP/1.1 (no `tailscale serve` or other HTTP/2 proxy in front) a browser opens 6
+  connections to the panel for all tabs together. If they die silently, the oldest requests of several visible
+  tabs or of a page with many polls can hold all 6 until their 60 s end, and new approvals show only then.
 - Patch W: no schema change, no migration, no new setting. `GET /api/tasks` cuts a goal after 300
   characters, ends it in "…" and sets `goal_truncated: true`; scripts that need whole goals ask for
   `GET /api/tasks?goal=full` or the task detail. The MCP tool `artex_list_tasks` says so in its

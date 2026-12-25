@@ -8,6 +8,7 @@ function setup() {
   const asked = [];
   const queue = [];
   const get = createPolledGet(async (path, init) => {
+    assert.equal(init.cache, "no-store");
     asked.push([path, init.headers["If-None-Match"]]);
     return queue.shift();
   });

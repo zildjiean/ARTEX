@@ -239,7 +239,9 @@ export function openSSE(path: string): SSEStream {
   return new SSEStream(sseUrl(path), getToken, clearSession);
 }
 
-const get = <T>(p: string, signal?: AbortSignal) => http<T>(p, { signal });
+// Polls pass a signal. Their requests bypass the browser's HTTP cache, which would
+// let each wait for an open one to the same URL, also when its answer is lost.
+const get = <T>(p: string, signal?: AbortSignal) => http<T>(p, signal ? { signal, cache: "no-store" } : undefined);
 const conditionalGet = createPolledGet();
 const polledGet = <T>(slot: string, p: string, signal?: AbortSignal) =>
   MOCK ? get<T>(p) : conditionalGet<T>(slot, p, signal);
@@ -375,7 +377,7 @@ export const api = {
     if (MOCK) {
       list = await get<TaskList>(path);
     } else {
-      const r = await apiFetch(path, { signal, headers: etag ? { "If-None-Match": etag } : {} });
+      const r = await apiFetch(path, { signal, cache: "no-store", headers: etag ? { "If-None-Match": etag } : {} });
       if (r.status === 304) return null;
       if (!r.ok) throw new ApiError(await errorMessage(r, `GET ${path}: ${r.status}`), r.status);
       list = await r.json();
@@ -1637,9 +1639,9 @@ export const api = {
   interceptTaskPendingSummary: (taskId: string, signal?: AbortSignal) =>
     MOCK
       ? Promise.resolve<import("@/lib/types").InterceptPendingSummary>({ total: 0, agents: [] })
-      : http<import("@/lib/types").InterceptPendingSummary>(
+      : get<import("@/lib/types").InterceptPendingSummary>(
           `/intercept/task/${encodeURIComponent(taskId)}/pending-summary`,
-          { signal },
+          signal,
         ),
   interceptTask: (taskId: string) =>
     get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),

@@ -15,6 +15,7 @@ export function createPolledGet(request: typeof apiFetch = apiFetch) {
     const last = slots.get(slot);
     const held = last?.path === path ? last : undefined;
     const r = await request(path, {
+      cache: "no-store", // see get in api.ts; the ETag is sent here, not by the browser
       headers: held ? { "If-None-Match": held.etag } : {},
       signal: signal ?? AbortSignal.timeout(POLLED_GET_TIMEOUT_MS),
     });
