@@ -40,8 +40,14 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
   };
 }
 
-// A request without an answer after this time is given up.
+// A request is given up after REQUEST_TIMEOUT_MS, and when no answer has begun
+// after NO_ANSWER_MS: its connection may be dead, and it holds one of the few the
+// browser opens. After PATIENT_AFTER such requests in a row the line may just be
+// slow, so the later ones get PATIENT_NO_ANSWER_MS.
 const REQUEST_TIMEOUT_MS = 60_000;
+const NO_ANSWER_MS = 10_000;
+const PATIENT_AFTER = 3;
+const PATIENT_NO_ANSWER_MS = 30_000;
 
 export type Poller = {
   /** For use after a user action: drops the open requests, whose answers may
@@ -55,7 +61,7 @@ export type Poller = {
 // startPolling asks at once and then every delay ms while the tab is visible.
 // One lost answer must not hold back the later ones, and a connection slower
 // than one round must still get its data. So a round does not wait for the open
-// request, and at most two are open: the oldest, which keeps its full time, and
+// request, and at most two are open: the oldest, which keeps its time, and
 // the newest, which the next round replaces. An answer drops all older requests,
 // so an older answer never replaces a newer one. ask should pass its signal on.
 export function startPolling<T>({
@@ -69,17 +75,20 @@ export function startPolling<T>({
   failed?: (error: unknown) => void;
   delay: number;
 }): Poller {
-  type Request = { controller: AbortController; timeout: ReturnType<typeof setTimeout> };
+  type Timer = ReturnType<typeof setTimeout>;
+  type Request = { controller: AbortController; timeout: Timer; noAnswer: Timer };
   let open: Request[] = []; // oldest first
   let waiting: (() => void)[] = [];
   let lastStart = 0;
+  let unanswered = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
   const drop = (requests: Request[]) => {
     open = open.filter((request) => !requests.includes(request));
-    for (const { controller, timeout } of requests) {
+    for (const { controller, timeout, noAnswer } of requests) {
       clearTimeout(timeout);
+      clearTimeout(noAnswer);
       controller.abort();
     }
   };
@@ -101,16 +110,31 @@ export function startPolling<T>({
       failed?.(error);
       if (open.length === 0) release();
     };
+    const giveUp = () => fail(new Error("Request timed out"));
     const request: Request = {
       controller,
-      timeout: setTimeout(() => fail(new Error("Request timed out")), REQUEST_TIMEOUT_MS),
+      timeout: setTimeout(giveUp, REQUEST_TIMEOUT_MS),
+      noAnswer: setTimeout(
+        () => {
+          unanswered++;
+          giveUp();
+        },
+        unanswered < PATIENT_AFTER ? NO_ANSWER_MS : PATIENT_NO_ANSWER_MS,
+      ),
     };
+    // Sent by apiFetch. Once every answer of this round has begun, a large one may take its time.
+    let waitingFor = 0;
+    controller.signal.addEventListener("request", () => waitingFor++);
+    controller.signal.addEventListener("answer", () => {
+      if (--waitingFor === 0) clearTimeout(request.noAnswer);
+    });
     open.push(request);
     lastStart = performance.now();
     schedule();
     ask(controller.signal).then((answer) => {
       if (!open.includes(request)) return;
       drop(open.slice(0, open.indexOf(request) + 1));
+      unanswered = 0;
       apply(answer);
       release();
     }, fail);

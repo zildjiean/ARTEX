@@ -1,5 +1,6 @@
 import { t } from "@/i18n";
 import { clearSession } from "@/lib/auth";
+import { createRouteFetch } from "@/lib/fetch-route";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -46,12 +47,15 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 //     and the call throws. /auth/login is the exception: its 401 means bad
 //     credentials, so the caller gets the server message and the session stays.
 //   - 403: throws ForbiddenError with the server's message.
-// Any other response is returned for the caller to read.
+// Any other response is returned for the caller to read. "no-store" keeps the
+// browser's HTTP cache out: it lets a request wait for an open one to the same URL.
+const routeFetch = createRouteFetch((path, init) => fetch(path, init));
+
 export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
-  const r = await fetch(`/api${path}`, {
+  const r = await routeFetch(`/api${path}`, {
+    cache: "no-store",
     ...init,
-    credentials: "same-origin",
     redirect: "error",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

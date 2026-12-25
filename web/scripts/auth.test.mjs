@@ -53,6 +53,7 @@ const transpile = (file) =>
 const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/fetch-route": transpile("../src/lib/fetch-route.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -77,6 +78,9 @@ function browser(respond, protocol = "https:") {
         document,
         FormData,
         URLSearchParams,
+        Event,
+        setTimeout,
+        clearTimeout,
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
           setItem: (k, v) => storage.set(k, v),
@@ -158,6 +162,8 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
   await b.apiFetch("/tasks", { credentials: "include", redirect: "follow" });
   assert.equal(b.requests[0].init.credentials, "same-origin");
   assert.equal(b.requests[0].init.redirect, "error");
+  // The HTTP cache would let this request wait for an open one to the same URL.
+  assert.equal(b.requests[0].init.cache, "no-store");
 });
 
 test("clearToken expires the cookie with the attributes setToken writes", () => {

@@ -13,8 +13,12 @@ const transpile = (file) =>
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
 const output = transpile("src/lib/api.ts");
-// api.ts sends its requests through these two modules; they run for real.
-const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
+// api.ts sends its requests through these modules; they run for real.
+const helpers = {
+  "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
+  "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/fetch-route": transpile("src/lib/fetch-route.ts"),
+};
 const MiB = 1024 * 1024;
 
 function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ attachments: [] }) })) {
@@ -41,6 +45,9 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
       }
       throw new Error("Unexpected import: " + name);
     },
+    Event,
+    setTimeout,
+    clearTimeout,
     FormData: class {
       fields = [];
       constructor() {

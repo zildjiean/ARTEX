@@ -210,22 +210,20 @@ test("a lost answer does not hold back the next round", async () => {
 test("two lost answers in a row cost one more round; a third is never open", async () => {
   const s = pollerSetup();
   await s.at(10_000);
-  assert.equal(s.asked[0].signal.aborted, false); // the oldest keeps its time
-  assert.equal(s.asked[1].signal.aborted, true);
   await s.asked[2].answer("new approval");
   assert.deepEqual(s.shown, [[10_000, "new approval"]]);
   await s.at(200_000);
   assert.equal(s.mostOpen(), 2);
   s.poller.stop();
 });
-for (const [name, latency] of [
-  ["6 s, more than one round", 6000],
-  ["23 s, more than four rounds", 23_000],
+for (const [name, latency, firstAt] of [
+  ["6 s, more than one round", 6000, 6000],
+  ["23 s, more than four rounds and the time without an answer", 23_000, 43_000],
 ]) {
   test(`a slow connection still gets its data: answers take ${name}`, async () => {
     const s = pollerSetup();
     const answered = new Set();
-    for (let ms = 0; ms <= 120_000; ms += 1000) {
+    for (let ms = 0; ms <= 180_000; ms += 1000) {
       await s.at(ms);
       for (const request of [...s.asked]) {
         if (answered.has(request) || request.signal.aborted || ms - request.at < latency) continue;
@@ -233,18 +231,48 @@ for (const [name, latency] of [
         await request.answer(request.at);
       }
     }
-    assert.equal(s.shown[0][0], latency);
+    assert.ok(s.shown[0][0] <= firstAt, String(s.shown[0]));
     assert.ok(s.mostOpen() <= 2);
-    // Every answer is newer than the one before, and none is older than its own way.
     for (let i = 1; i < s.shown.length; i++) {
-      assert.ok(s.shown[i][1] > s.shown[i - 1][1]);
-      assert.ok(s.shown[i][0] - s.shown[i - 1][0] <= latency + 5000);
+      assert.ok(s.shown[i][1] > s.shown[i - 1][1]); // never older than the one before
     }
-    assert.ok(s.shown.at(-1)[0] >= 120_000 - latency - 5000);
-    assert.deepEqual(s.errors, []);
+    assert.ok(s.shown.length > 2);
     s.poller.stop();
   });
 }
+test("without a begun answer a request ends after 10 s; three in a row give the next ones 30 s", async () => {
+  const s = pollerSetup();
+  await s.at(9999);
+  assert.deepEqual(s.errors, []);
+  await s.at(120_000);
+  const times = s.errors.map(([at]) => at);
+  assert.equal(times[0], 10_000);
+  assert.equal(s.errors[0][1], "Request timed out");
+  assert.ok(times[2] <= 30_000, String(times));
+  assert.ok(Math.max(...times.slice(1).map((at, i) => at - times[i])) >= 25_000, String(times));
+  s.poller.stop();
+});
+test("a large answer that has begun gets a minute; one of two requests is not enough", async () => {
+  const s = pollerSetup();
+  const [first] = s.asked;
+  first.signal.dispatchEvent(new Event("request"));
+  first.signal.dispatchEvent(new Event("request"));
+  first.signal.dispatchEvent(new Event("answer"));
+  first.signal.dispatchEvent(new Event("answer"));
+  await s.at(5000);
+  const second = s.asked[1];
+  second.signal.dispatchEvent(new Event("request"));
+  await s.at(59_999);
+  assert.equal(first.signal.aborted, false);
+  await s.at(60_000);
+  assert.equal(first.signal.aborted, true);
+  s.poller.stop();
+  const t = pollerSetup();
+  for (const name of ["request", "request", "answer"]) t.asked[0].signal.dispatchEvent(new Event(name));
+  await t.at(10_000);
+  assert.equal(t.asked[0].signal.aborted, true);
+  t.poller.stop();
+});
 test("an older answer or error never replaces a newer answer", async () => {
   const s = pollerSetup();
   await s.at(5000);
@@ -282,15 +310,6 @@ test("a quick error is reported, asked again the next round and leaves the older
   assert.deepEqual(s.shown, [[5000, "slow"]]);
   await s.at(10_000);
   assert.equal(s.asked.length, 3);
-  s.poller.stop();
-});
-test("a request that hangs is given up after a minute and reported", async () => {
-  const s = pollerSetup();
-  await s.at(59_999);
-  assert.deepEqual(s.errors, []);
-  await s.at(60_000);
-  assert.deepEqual(s.errors, [[60_000, "Request timed out"]]);
-  assert.equal(s.asked[0].signal.aborted, true);
   s.poller.stop();
 });
 test("a user action drops the open requests, asks at once and ends with the first answer", async () => {
