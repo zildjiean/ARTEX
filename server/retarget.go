@@ -67,7 +67,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 		})
 	}
 	t.Notify()
-	log.Printf("[retarget] task %s retargeted %s -> %s (stale_intents=%d)", taskID, res.OldHost, res.NewHost, staleCount)
+	log.Printf("[retarget] task %s: retargeted (stale_intents=%d)", taskID, staleCount)
 	return res, staleCount, nil
 }
 

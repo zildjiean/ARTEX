@@ -373,7 +373,8 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	}
 	go func() {
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			// err names the URL and its host.
+			log.Printf("[fingerprint] task %s: the start fingerprint failed", t.ID)
 		}
 	}()
 }
