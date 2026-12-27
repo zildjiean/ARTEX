@@ -16,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
@@ -54,18 +55,11 @@ type taskLLMRuntime struct {
 	s        *Server
 	taskID   string
 	agentKey string
-	// skipBinding ignores the role's agent binding, so the role resolves to the
-	// task chain or the global profile. The goal decomposer's refusal fallback
-	// uses it after the bound profile refused the request.
-	skipBinding bool
-}
-
-// binding returns the role's agent-bound provider unless skipBinding is set.
-func (r *taskLLMRuntime) binding() (llm.Provider, agent.Config, int64, bool) {
-	if r.skipBinding {
-		return nil, agent.Config{}, 0, false
-	}
-	return r.s.agentBindingProvider(r.agentKey)
+	// fixed, set on the goal decomposer's try after a refusal, is the one profile
+	// its calls go to, with fixedCfg. They stop with the error instead of failing
+	// over: the next profile in line may be the one that refused.
+	fixed    *taskLLMSelection
+	fixedCfg agent.Config
 }
 
 type taskLLMError struct {
@@ -86,6 +80,42 @@ func (e *taskLLMError) Unwrap() error { return e.cause }
 func isTaskLLMRuntimeError(err error) bool {
 	var target *taskLLMError
 	return errors.As(err, &target)
+}
+
+// runLogReason names the error of an agent run for the server log. Errors of our
+// own are named by their constant text, a failed step outside a model call by its
+// name and kind, all others by llmpool.LogReason. The full error of a model call is
+// in the activity of the task; a step that fails before it is only in the log.
+func runLogReason(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var all []string
+		for _, e := range joined.Unwrap() {
+			all = append(all, runLogReason(e))
+		}
+		return strings.Join(all, "; ")
+	}
+	var step *agent.StepError
+	if errors.As(err, &step) {
+		return step.Step + ": " + llmpool.ErrKind(step.Err)
+	}
+	var noProgress *agent.PlanningNoProgressError
+	if errors.As(err, &noProgress) { // its detail quotes tool errors
+		return "planning made no dispatchable progress"
+	}
+	for _, own := range []error{
+		agent.ErrGoalDecompositionRefusedAfterTools, agent.ErrGoalDecompositionRefused,
+		agent.ErrGoalDecompositionContract, agent.ErrGoalDecompositionNoProvider,
+		agent.ErrTaskBudgetExhausted, agent.ErrNoaBudget, agent.ErrPlannerEmptyContext,
+		agent.ErrPollLoopDetected, agent.ErrSweepLoopDetected, agent.ErrFailLoopDetected,
+	} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	if isTaskLLMChainExhausted(err) {
+		return "LLM profile chain exhausted, last: " + llmpool.LogReason(err)
+	}
+	return llmpool.LogReason(err)
 }
 
 func isTaskLLMChainExhausted(err error) bool {
@@ -165,6 +195,14 @@ type taskLLMSelection struct {
 	retry agent.RetryConfig
 }
 
+// noteAttempt reports that a request goes to this selection's profile. A Pool
+// reports its members itself.
+func (sel taskLLMSelection) noteAttempt(ctx context.Context) {
+	if _, pooled := sel.provider.(*llmpool.Pool); !pooled {
+		llmpool.NoteAttempt(ctx, sel.healthProfileID)
+	}
+}
+
 // llmProfilePin carries a per-run chain-head override through the call stack
 // (#85 per-intent rotation). The engine sets it when launching a worker run;
 // resolution stays within the task's chain and never bypasses failover state.
@@ -219,6 +257,9 @@ func healthIDFor(prov llm.Provider, profileID int64) int64 {
 // advance the task's failover state (binding/global paths leave the chain state
 // untouched, preserving existing semantics).
 func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, error) {
+	if r.fixed != nil {
+		return *r.fixed, nil
+	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return taskLLMSelection{}, err
@@ -233,7 +274,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, id, ok := r.binding(); ok {
+	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		sel.provider, sel.retry = prov, cfg.Retry
 		sel.healthProfileID = healthIDFor(prov, id)
 		return sel, nil
@@ -277,6 +318,9 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 // activeCfgFor is activeCfg for a run whose ctx may pin a chain profile; it
 // honors the pin under the same condition as currentFor.
 func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) {
+	if r.fixed != nil {
+		return r.fixedCfg, true
+	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
@@ -285,7 +329,7 @@ func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) 
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
-	if _, cfg, _, ok := r.binding(); ok {
+	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg, true
 	}
 	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
@@ -336,8 +380,8 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
 				return
 			}
-			if tripped, msg := r.s.llmHealth.RecordCall(ctx, profileID, stream, committed, err); tripped {
-				log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, msg)
+			if r.s.llmHealth.RecordCall(ctx, profileID, stream, committed, err) {
+				log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, llmpool.LogReason(err))
 			}
 		},
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
@@ -348,6 +392,13 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			}
 			if pt, getErr := r.s.m.pg.GetTask(taskNum); getErr == nil && pt != nil {
 				r.s.syncTaskLLMState(pt)
+			}
+			if r.fixed != nil {
+				// Without a next profile the caller stops with the cause.
+				if transition.Advanced && !transition.Stale {
+					r.s.emitTaskLLMTransition(selection.task, transition, cause)
+				}
+				return db.TaskLLMTransition{PreviousProfileID: transition.PreviousProfileID, ChainExhausted: transition.ChainExhausted}, nil
 			}
 			return transition, nil
 		},
@@ -392,16 +443,17 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		// fails as a whole — no partially delivered output — so any transient failure can be retried verbatim.
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
+			selection.noteAttempt(ctx)
 			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
 			total.Add(usage)
 			if hooks.recordHealth != nil {
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
-			if callErr != nil && ctx.Err() == nil &&
+			if callErr != nil && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, callErr) &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
-				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %v",
-					taskID, backoff, attempt+1, retries, callErr)
+				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %s",
+					taskID, backoff, attempt+1, retries, llmpool.LogReason(callErr))
 				if sleepCtx(ctx, backoff) {
 					return llm.Message{}, "", total, ctx.Err() // cancelled during backoff → stop
 				}
@@ -412,6 +464,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		if llmpolicy.StopsOnRefusal(ctx, callErr) {
+			return llm.Message{}, "", total, callErr // no failover: the caller decides about another profile
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -499,6 +554,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				pending = nil
 				streamErr = nil
 				attemptUsage = llm.Usage{}
+				selection.noteAttempt(ctx)
 				for event, err := range selection.provider.Stream(ctx, req) {
 					if err != nil {
 						streamErr = err
@@ -533,11 +589,11 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					}
 					pending = nil
 				}
-				if streamErr != nil && !committed && ctx.Err() == nil &&
+				if streamErr != nil && !committed && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, streamErr) &&
 					attempt < retries && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
-					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %v",
-						taskID, backoff, attempt+1, retries, streamErr)
+					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %s",
+						taskID, backoff, attempt+1, retries, llmpool.LogReason(streamErr))
 					if sleepCtx(ctx, backoff) {
 						yield(llm.StreamEvent{}, ctx.Err()) // cancelled during backoff → stop
 						return
@@ -553,6 +609,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			if llmpolicy.StopsOnRefusal(ctx, streamErr) {
+				yield(llm.StreamEvent{}, streamErr) // no failover: the caller decides about another profile
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
@@ -697,7 +757,10 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, _, ok := r.binding(); ok {
+	if r.fixed != nil {
+		return r.fixedCfg.CompactionWindow()
+	}
+	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
 	taskNum, err := parseTaskID(r.taskID)

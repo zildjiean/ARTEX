@@ -1,4 +1,11 @@
-import { loadFullGoal, matchesTaskSearch, NO_TASK_SEARCH, startTaskSearch } from "./task-list.ts";
+import {
+  excerptKey,
+  loadFullGoal,
+  matchesTaskSearch,
+  NO_TASK_SEARCH,
+  shownGoal,
+  startTaskSearch,
+} from "./task-list.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -16,7 +23,9 @@ const full = Object.entries(goals).map(([id, goal]) => ({
   goal,
 }));
 const listed = full.map((task) =>
-  task.goal.length > EXCERPT ? { ...task, goal: `${task.goal.slice(0, EXCERPT)}…`, goal_truncated: true } : task,
+  task.goal.length > EXCERPT
+    ? { ...task, goal: `${task.goal.slice(0, EXCERPT)}…`, goal_truncated: true, goal_hash: `hash ${task.id}` }
+    : task,
 );
 // What GET /api/tasks/search does.
 const server = async (q) =>
@@ -34,7 +43,7 @@ const before = (text) => {
 };
 const run = (text, tasks, search) =>
   new Promise((resolve, reject) => {
-    startTaskSearch(text, tasks, search, resolve, reject);
+    startTaskSearch(text, excerptKey(tasks), search, resolve, reject);
   });
 
 test("the search finds the same tasks as with full goals in the list", async () => {
@@ -76,7 +85,7 @@ test("typing sends one request, and a cancelled search reports nothing", async (
   let cancel = () => undefined;
   const type = (text) => {
     cancel();
-    cancel = startTaskSearch(text, listed, search, (r) => results.push(r.query), assert.fail);
+    cancel = startTaskSearch(text, excerptKey(listed), search, (r) => results.push(r.query), assert.fail);
   };
   for (const text of ["z", "ze", "zeb", "zebr", "Zebra"]) {
     type(text);
@@ -107,7 +116,7 @@ test("a failed goal search is reported and still matches the other fields", asyn
   const [error, partial] = await new Promise((resolve) => {
     startTaskSearch(
       "zebra",
-      listed,
+      excerptKey(listed),
       async () => Promise.reject(Error("offline")),
       assert.fail,
       (...args) => resolve(args),
@@ -133,4 +142,24 @@ test("the full goal is loaded only for an excerpt", async () => {
     loadFullGoal(listed[0], async () => Promise.reject(Error("offline"))),
     /offline/,
   );
+});
+
+test("only a changed goal repeats the search, not new activity or another order", () => {
+  const key = excerptKey(listed);
+  assert.equal(excerptKey(listed.map((task) => ({ ...task, last_activity_unix: 1 })).reverse()), key);
+  // Also when only text after the excerpt changed.
+  assert.notEqual(
+    excerptKey(listed.map((task) => (task.goal_truncated ? { ...task, goal_hash: "other" } : task))),
+    key,
+  );
+  assert.notEqual(excerptKey(listed.slice(1)), key);
+  assert.equal(excerptKey([listed[1]]), "");
+});
+
+test("a loaded goal is shown until the goal changes, also behind the excerpt", () => {
+  const loaded = { hash: listed[0].goal_hash, goal: goals[1] };
+  assert.equal(shownGoal(listed[0], undefined), listed[0].goal);
+  assert.equal(shownGoal(listed[0], loaded), goals[1]);
+  assert.equal(shownGoal({ ...listed[0], goal_hash: "other" }, loaded), listed[0].goal);
+  assert.equal(shownGoal(listed[1], loaded), goals[2]);
 });

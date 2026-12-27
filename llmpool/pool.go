@@ -1,17 +1,24 @@
 package llmpool
 
 import (
+	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
+	"net"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -71,6 +78,33 @@ func (p *Pool) Members() []*Member { return p.members }
 // Head returns the first member of the chain.
 func (p *Pool) Head() *Member { return p.members[0] }
 
+// Next returns the first member in chain order that is not cooling off and whose
+// id is not in asked, or nil when there is none.
+func (p *Pool) Next(asked map[int64]bool) *Member {
+	for _, m := range p.members {
+		if !asked[m.ID] && !p.health.IsOpen(m.ID) {
+			return m
+		}
+	}
+	return nil
+}
+
+type attemptSinkKey struct{}
+
+// WithAttemptSink returns a context whose LLM calls report the id of each
+// profile a request is sent to, before it is sent (0 = environment configuration).
+func WithAttemptSink(ctx context.Context, sink func(profileID int64)) context.Context {
+	return context.WithValue(ctx, attemptSinkKey{}, sink)
+}
+
+// NoteAttempt reports one attempt to the sink of ctx, if any. The Pool calls it
+// for its members; a caller that sends to a profile without a Pool does so itself.
+func NoteAttempt(ctx context.Context, profileID int64) {
+	if sink, _ := ctx.Value(attemptSinkKey{}).(func(int64)); sink != nil {
+		sink(profileID)
+	}
+}
+
 // Stream implements llm.Provider with failover.
 //
 // The one hard rule: a member may only be abandoned BEFORE it has yielded any
@@ -87,8 +121,9 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 		for i, m := range order {
 			emitted := false
 			var failed error
+			NoteAttempt(ctx, m.ID)
 			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && shouldFailover(ctx, err) {
+				if err != nil && !emitted && shouldFailover(ctx, err) && !llmpolicy.StopsOnRefusal(ctx, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
 				}
@@ -105,19 +140,19 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				return
 			}
 			lastErr = failed
-			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
-				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
+			if p.health.RecordCall(ctx, m.ID, true, false, failed) {
+				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", LogReason(failed))
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
 				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-					"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(failed))
+					"to_profile", n.Name, "to_model", n.Model, "reason", LogReason(failed))
 			}
 		}
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
+		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", LogReason(lastErr))
 		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
 	}
 }
@@ -131,32 +166,34 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 	order := p.order(req)
 	var lastErr error
 	for i, m := range order {
+		NoteAttempt(ctx, m.ID)
 		msg, sr, usage, err := m.Prov.Complete(ctx, req)
 		if err == nil {
 			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
 			return msg, sr, usage, nil
 		}
-		if !shouldFailover(ctx, err) {
-			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
+		if !shouldFailover(ctx, err) || llmpolicy.StopsOnRefusal(ctx, err) {
+			// Non-failover error (e.g. ctx cancel, deterministic 4xx, or a refusal
+			// that must not reach another member): surface as-is
 			// without tripping health. RecordCall clears the state on an atomic
 			// call, matching the historical Pass here.
 			p.health.RecordCall(ctx, m.ID, false, false, err)
 			return llm.Message{}, "", llm.Usage{}, err
 		}
 		lastErr = err
-		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
-			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
+		if p.health.RecordCall(ctx, m.ID, false, false, err) {
+			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", LogReason(err))
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
 			slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-				"to_profile", n.Name, "to_model", n.Model, "reason", trimErr(err))
+				"to_profile", n.Name, "to_model", n.Model, "reason", LogReason(err))
 		}
 	}
 	if lastErr == nil {
 		lastErr = ErrExhausted
 	}
-	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
+	slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", LogReason(lastErr))
 	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr)
 }
 
@@ -227,7 +264,7 @@ func statusOf(err error) int {
 // Never fails over on context cancellation — that's the user stopping a task or a
 // task-level timeout, and burning a backup key on it would both waste credit and
 // pollute the run's termination diagnosis. A 400 fails over only when it is a
-// provider content/safety refusal (isContentPolicyRefusal): a different model may
+// provider content/safety refusal (llmpolicy.IsContentPolicyRefusal): a different model may
 // accept the same request. A malformed or over-long 400 fails identically
 // everywhere and is not retried.
 func shouldFailover(ctx context.Context, err error) bool {
@@ -245,38 +282,11 @@ func shouldFailover(ctx context.Context, err error) bool {
 		// "identical everywhere": a non-refusing fallback model may well accept
 		// the same request, so fail over to it. A malformed/over-long 400 still
 		// fails identically everywhere and does not.
-		return isContentPolicyRefusal(err)
+		return llmpolicy.IsContentPolicyRefusal(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
-	}
-	return false
-}
-
-// isContentPolicyRefusal reports whether a 400 is a provider content/safety
-// refusal (which a different model may not share) rather than a malformed
-// request. Such a refusal is worth failing over to a non-refusing fallback.
-//
-// It matches the specific error codes providers return when they decline a
-// prompt on content/safety grounds, not loose words. In particular it does NOT
-// match request-shape 400s that merely contain the word "safety" — OpenAI's
-// safety_identifier parameter or Gemini's safety_settings — which fail
-// identically everywhere and must not trigger failover.
-func isContentPolicyRefusal(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	for _, code := range []string{
-		"cyber_policy",             // OpenAI offensive-security refusal
-		"content_policy_violation", // OpenAI moderation refusal
-		"invalid_prompt",           // OpenAI flagged-prompt refusal
-		"content_filter",           // Azure OpenAI content filter (ResponsibleAIPolicyViolation)
-	} {
-		if strings.Contains(s, code) {
-			return true
-		}
 	}
 	return false
 }
@@ -292,7 +302,79 @@ func isHardFailure(err error) bool {
 	return false
 }
 
-// trimErr shortens an error for logs/UI — provider bodies can be long.
+// logCodes are error codes of providers that say more than the HTTP status. The
+// first one found goes into the log.
+var logCodes = []string{
+	"insufficient_quota", "quota_exceeded", "billing_not_active", "rate_limit", "overloaded",
+	"context_length", "model_not_found", "invalid_api_key",
+}
+
+// LogReason names err for a log line by its HTTP status and kind. It never holds
+// the text of the provider, which can quote the request and so the task: that is
+// for the operator, in the task and on the LLM page.
+func LogReason(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case llmpolicy.IsContentPolicyRefusal(err):
+		return "content refused by the provider"
+	}
+	reason := ErrKind(err)
+	if code := statusOf(err); code != 0 {
+		reason = strings.TrimSpace(fmt.Sprintf("status %d %s", code, http.StatusText(code)))
+	}
+	text := strings.ToLower(err.Error())
+	for _, code := range logCodes {
+		if strings.Contains(text, code) {
+			return reason + " (" + code + ")"
+		}
+	}
+	return reason
+}
+
+// plainErrs are errors of the standard library whose fixed text says more than
+// their type.
+var plainErrs = []error{
+	io.ErrUnexpectedEOF, io.EOF, io.ErrClosedPipe, bufio.ErrTooLong, net.ErrClosed,
+	sql.ErrConnDone, sql.ErrTxDone, sql.ErrNoRows,
+}
+
+// ErrKind names an error for a log line without its text: a database or network
+// error by its code, one of the standard library by its fixed text, any other by
+// its Go type.
+func ErrKind(err error) string {
+	var (
+		state interface{ SQLState() string }
+		netw  net.Error
+		errno syscall.Errno
+	)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &state):
+		return "database error " + state.SQLState()
+	case errors.As(err, &errno):
+		return "system error: " + errno.Error()
+	case errors.As(err, &netw):
+		if netw.Timeout() {
+			return "network timeout"
+		}
+		return "network error"
+	}
+	for _, plain := range plainErrs {
+		if errors.Is(err, plain) {
+			return plain.Error()
+		}
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("error type %T", err)
+}
+
+// trimErr shortens an error for the UI: provider bodies can be long.
 func trimErr(err error) string {
 	s := strings.TrimSpace(strings.ReplaceAll(err.Error(), "\n", " "))
 	if len(s) > 300 {

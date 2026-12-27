@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 const (
@@ -19,7 +21,7 @@ func fill(pattern string, pairs ...string) string {
 }
 
 func rootOf(text string) string {
-	scheme, host, port, ok := parseTarget(rootText(text, text))
+	scheme, host, port, ok := parseTarget(rootText(text))
 	if !ok {
 		return ""
 	}
@@ -100,7 +102,7 @@ func TestAllowRuleAndText(t *testing.T) {
 		{docsURL, "Do not test {D}.", ""},
 		{"https://no.example.com", "Test {S}", "https://no.example.com"},
 	} {
-		if got := strings.Replace(rootText(c.rule, fill(c.text)), "https://shop.example.com:443", shopURL+":443", 1); got != c.want {
+		if got := strings.Replace(rootText(fill(c.text), exactAllowTargets([]db.AssetInterceptRule{allowRule("exact_url", fill(c.rule))})...), "https://shop.example.com:443", shopURL+":443", 1); got != c.want {
 			t.Errorf("rule %s, text %q: %q, want %q", c.rule, c.text, got, c.want)
 		}
 	}

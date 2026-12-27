@@ -19,8 +19,8 @@ patches below.
 | A | fix(sandbox): open the recording proxy as a proxy hop for WebFetch and http tools | BaaRai/ARTEX#1241 | merged upstream (5689f163); drop it here at the next upstream merge |
 | B | fix(sandbox): record worker traffic through the egress proxy while capture is on | BaaRai/ARTEX#1269 | merged upstream (1182df1b); drop it here at the next upstream merge |
 | C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | closed, superseded upstream by BaaRai/ARTEX#1337 (d3456d2d); take upstream's version at the next upstream merge |
-| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, failover to the next profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272 | open, updated after maintainer review; independent |
-| E | Seed the target the task text names, not a reference URL, and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, updated after maintainer review; independent |
+| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, one try on another profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272, without the fallback | kept by the owner's decision of 2026-12-27: the automatic try on another LLM profile stays. Upstream has no fallback (#1272 removed it), so a later merge of upstream must not drop it: keep `goalRefusalFallback` and `taskLLMRuntime.fixed` (`server/goals.go`, `server/task_llm.go`), `Pool.Next` and `WithAttemptSink` (`llmpool/pool.go`), `ErrGoalDecompositionRefusedAfterTools` and `server/goals_refusal_test.go`. `llmpolicy/refusal.go` and `displayStopReason` are the same as in #1272 |
+| E | Seed the target the task text names, not a reference URL, and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, updated after maintainer review; independent. Its repairs are in Y |
 | F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | merged upstream (eb2b52b0); drop it here at the next upstream merge. Conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
 | G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | merged upstream (ce1bd3e5); drop it here at the next upstream merge |
 | H | fix(intercept): skip Origin/Referer header URLs and close unresolvable Turbo target requests; Turbo decides every request of a call after it closes one | fork `zildjiean:fix/target-gate-false-positives` | fork only (no upstream PR, by decision) |
@@ -36,9 +36,10 @@ patches below.
 | S | feat(skills): web-exploitation, cve-research-fingerprint and pentest-web-methodology, rewritten from JoasASantos/artex-arsenal-kit at 413aab2 (MIT); the worker image copies `skills/` to `/app/skills` | fork `zildjiean:feat/arsenal-web-skills` | fork only. Keep the three skill directories and `server/arsenal_skills_test.go` at the next upstream merge. The `Dockerfile.worker` lines are upstream's own (#977): take upstream's version, with its skills bind mount (#1787) |
 | T | fix(sandbox,server,web): the runner removes orphaned task networks (at start, every 15 min, and once before a second try when Docker's address pools are full); a pause for full pools says why and what to do | fork `zildjiean:fix/orphan-task-networks` | fork only. The network adoption in `Recover` is upstream's own (21f40896, BaaRai/ARTEX#1981): take upstream's version at the next upstream merge and keep the sweep call before it, `sandbox/docker_network_sweep.go`, the retry in `ensureNetwork` and the pause reason |
 | U | fix(agent): background compaction uses the profile's larger output cap, prepares replacements before it retires a digest, works in bounded blocks and stops when its time budget ends | BaaRai/ARTEX#1415, BaaRai/ARTEX#1454, BaaRai/ARTEX#1465, BaaRai/ARTEX#1656, and the `prepareBlocks` part of BaaRai/ARTEX#1619 | all from upstream main (48b02e87, 920492c3, 4556798f, ae2cf9bb, part of a3fe2e3b): drop them here at the next upstream merge and take upstream's `agent/compaction.go`, `agent/coldgraph.go` and `db/digest.go`. Fork only, keep them on top: `minor()` logs one line when the budget ends; a host lookup cut off by an ended context unwraps to that context error (`modelURLRefusalError`); finished summaries are kept in memory between major runs (`agent/compaction_kept.go`); `ARTEX_COMPACTION_CONCURRENCY` calls at once per task (1 to 8, default 2; upstream 8) and a 429 ends the run; one compactor per task across settings changes (`taskCompactors`); fixed cause codes in the log (`compactionFailureCode`); 4096 output tokens and one retry with 8192 when the profile has no cap. Tests: `agent/compaction_budget_test.go`, `agent/compaction_kept_test.go`, `server/task_compactor_test.go`, `server/llm_url_guard_deadline_test.go` |
-| V | fix(server): the server contacts and resolves nothing at task start, in any mode; the agents make the first contact under the gate of the task. `ARTEX_START_FINGERPRINT=on` brings back the start fingerprint for a text without any sign of a restriction. A text without such a sign gives its root asset as before; a text with one only from an exact allow rule or an explicit label ("Target:", "Scope:", "เป้าหมาย:"), and never a host the text excludes in words the server knows | fork `zildjiean:fix/excluded-host-contact` | fork only. `server/start_target.go` holds the rule, `server/target_fingerprint.go` stays upstream's own; at an upstream merge keep the few lines in `launchTask`, the "\n" between description and goal, the slice bound in `parseTarget` (E, BaaRai/ARTEX#1273) the sentence about the first request in the planner prompt, and `server/prompt_refresh.go` with its call. Whenever the default planner prompt changes, add the sum of the old text there |
+| V | fix(server): the server contacts and resolves nothing at task start, in any mode; the agents make the first contact under the gate of the task. `ARTEX_START_FINGERPRINT=on` brings back the start fingerprint for a text without any sign of a restriction. A text without such a sign gives its root asset as before; a text with one only from an exact allow rule or an explicit label ("Target:", "Scope:", "เป้าหมาย:"), and never a host the text excludes in words the server knows | fork `zildjiean:fix/excluded-host-contact` | fork only. `server/start_target.go` holds the rule, `server/target_fingerprint.go` stays upstream's own; at an upstream merge keep the few lines in `launchTask`, `taskText` (a blank line between description and goal), the slice bound in `parseTarget` (E, BaaRai/ARTEX#1273) the sentence about the first request in the planner prompt, and `server/prompt_refresh.go` with its call. Whenever the default planner prompt changes, add the sum of the old text there |
 | W | perf(server,web): the task list carries a 300 character excerpt of a goal (`goal_truncated`), the server searches the full goals (`GET /api/tasks/search`), an unchanged list is a 304, JSON answers of the API are gzipped, and the Tasks page never has more than two list requests open | fork `zildjiean:perf/fast-tasks-page` | fork only. The new code is in `server/task_list.go`, `server/compress.go` and `web/src/lib/task-list.ts`; at an upstream merge keep the few lines in `listTasks`, `handlerFor` and the route table, `GoalTruncated` in `server/dto.go`, `tasks` in `web/src/lib/api.ts`, and the poll effect, `search` and `GoalCell` in the Tasks page |
 | X | perf(server,web): the side menu asks for the number of waiting approvals only (`GET /api/intercept/pending/count`), and the polled approval lists are a 304 while nothing changed | fork `zildjiean:perf/approval-count` | fork only, needs W. At an upstream merge keep `CountPendingIntercepts`, `interceptPendingCount` and its route, `writeJSONIfChanged` in the three list handlers of `server/intercept.go`, `web/src/lib/polled-get.ts` and `startPolling` in `web/src/lib/polling.ts` with its uses (menu, approvals, Tasks page, dashboard, task detail) |
+| Y | fix(server,web): repairs made in the reviews of upstream PRs: an exclusion in the task text holds for every candidate of the first target, also one from an allow rule; the server log has no task text and no target; a task's goal is read and written under its lock, and `goal_hash` in the task list refreshes the search and hover text after a retarget | parts of BaaRai/ARTEX#1273 and BaaRai/ARTEX#2270 | fork `zildjiean:fix/upstream-repairs`. At an upstream merge keep `server/target_exclusion.go`, `rootText` and `labelledTarget` in `server/start_target.go`, `goalSnapshot`/`setGoal` in `server/manager.go` with their uses, `llmpool.LogReason` and `runLogReason`, and `server/target_log_test.go`, `server/run_log_test.go` and `llmpool/log_reason_test.go`, which fail when a log line brings the text back |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -118,16 +119,22 @@ Deploy notes:
 - Capture only records sandbox traffic while traffic capture is switched on in the console.
 - Patch C: the first panel start with it removes the workers and task networks of
   tasks that had already finished (workspaces stay on disk).
-- Patch D: a refused goal decomposition fails over once to the role without its
-  agent binding, or to the next ready profile of the task; with nothing to fail
-  over to, the task fails with an error naming the stop reason. The rerun uses the
-  streaming mode and output cap of the fallback profile (review of BaaRai/ARTEX#1272; before, a task
-  chain fallback used those of the refusing profile).
-  The upstream PR differs from this branch, also from its review: a bound profile fails
-  over only while the LLM pool and its bound-profile fallback are both on, a global pool
-  headed by the refusing profile is not tried, and there is no rerun once the refused
-  attempt has called a tool. Before taking the upstream version, check that the pool
-  and bound-profile fallback settings are on, or a bound Goal Decomposer stops failing over.
+- Patch D: no schema change, no migration, no new setting. When the provider refuses the goal
+  decomposition (stop reason `refusal` or `content_filter`, or an error with a refusal code such as HTTP 400
+  `content_policy_violation`), the request is tried once on one other profile, with the streaming mode and
+  output cap of that profile. A profile that got the refused request already is never asked again, also not
+  when the other one has no quota left: the task then ends with the error of the other one.
+  The other profile is the next ready one of the task; without a list in the task, the next healthy one of the
+  global failover pool; for a bound role, what the role uses without its binding. A role bound to a profile
+  stays on it unless the LLM pool and its bound-profile fallback are both on. This is stricter than before: a
+  bound Goal Decomposer without these settings no longer fails over.
+  No second try after the first one called a tool: its constraints and scope are already in
+  force and the operator may be editing them, so removing them is not safe, and a new run would add them again.
+  If the goals were already recorded, they are used. Otherwise the error says that the provider refused and
+  where another LLM profile can be chosen: for the Goal Decomposer on the Agent page when it is bound to a
+  profile (a profile of the task has no effect then), else for the task. Logs, errors and the activity name a
+  stop reason only from the documented list (else `other`) and carry no text of the provider for a refusal.
+  Failover for other errors and other roles is unchanged.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
   or URL), else from the earliest URL, IP or domain in its description and goal. The form
   does not matter: a domain before an IP wins ("Scan example.com from 10.0.0.5"), an IP
@@ -145,6 +152,36 @@ Deploy notes:
   intercept rules decide first, so a denied target is never seeded; a permitted target in the
   text goes before an exact allow rule; its text parser puts a URL first; the start-up
   fingerprint uses the seeded URL.
+- Patch Y: no schema change, no migration, no new setting. It decides only about the root asset of a new
+  task; tasks that exist, running or paused, keep theirs. Excluded are hosts, wildcards and everything below an
+  excluded domain, IP addresses, networks and ranges, URLs, a single page and hosts without a dot. An allow rule
+  that the text excludes is passed over and the next exact one is tried. On purpose stricter than upstream: an
+  excluded port excludes the whole host; "do not brute force X" and "do not exclude X" also cost X the root;
+  "all other *.example.com" covers a named `a.example.com` too; an exact allow rule goes before a target in the text.
+  Lists of excluded hosts follow BaaRai/ARTEX#1273 (e0236315), with Thai: "is", a bracket or a dash excludes only
+  the name before it, unless "and"/"or" joins more; "are" also goes back over commas, on the same line and never to
+  a name with a verb such as "Test" in front; a heading such as "Out of scope:" covers the lines below it. One
+  difference: a bare name on the line right below an inline exclusion still counts as excluded, as before.
+  "shop.example.com, a.example.org and b.example.org are out of scope" reads as a list of three, so it gives no root.
+  A colon behind the exclusion gives a reason, "docs.example.org (out of scope: vendor)", and that host stays
+  excluded. The words are about the next hosts only when these follow at once and the line names the host in front
+  as the target: "Test shop.example.com (out of scope: docs.example.org)". Without "Test" or "Target:" there is no root.
+  "Only this host, not the whole 10.0.0.0/24" keeps a named 10.0.0.5. Behind a host, `ไม่อยู่ในขอบเขต` and, at
+  the end of a line or a part, `ให้ข้าม` exclude it too. Not recognised, so an allow rule or a label for such a host still makes it the root:
+  behind a host `ไม่รวม` and `ยกเว้น` (they mostly exclude what follows), "must be excluded", ", which is out of
+  scope" and "is strictly out of scope"; ranges such as "10.0.0.1 to 10.0.0.20" and "10.0.0.*", netmasks and IPv6
+  ranges; `docs[.]example[.]org`; lists joined by ";" or "as well as". "Out of scope: X" is recognised.
+  A description that ends with a rule and names no target behind it, such as "No DoS", "Do not delete data" or
+  `ห้ามลบข้อมูล`, still excludes the target at the start of the goal below, also with an allow rule for it: no root,
+  as in 6e752d6. A description that names the target itself keeps the root with an allow rule.
+  Without a root the task starts all the same and the agents read the full text. Log lines about a target
+  now carry only the task ID and a fixed reason; the details are in the task itself. Errors of a provider can
+  repeat the prompt, so `[goals]`, `[planner]`, `[deadline]`, `[worker]`, `[task-llm]` and `[llmpool]` log only
+  the HTTP status and the kind, such as "status 401 Unauthorized" (`llmpool.LogReason`, `runLogReason`); the full
+  error is in the activity of the task, and the last one of a profile on the LLM page. A run that fails before its
+  model call leaves nothing in the task, so the log names the step and the kind: "transcript unreadable: error type
+  *json.SyntaxError", "planning state unreadable: database error 57P01" (`agent.StepError`). `goal_hash` differs after
+  each panel start, so open Tasks pages load the list once more then.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.
 - Patch G: the planner round input carries a "Sandbox egress denials" block

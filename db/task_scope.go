@@ -367,7 +367,7 @@ RETURNING id`
 	}
 	if len(ids) > 0 {
 		slog.Info("[scope] operator approval also approved rows for the same net",
-			"task_id", taskID, "net", cidr, "row_ids", ids)
+			"task_id", taskID, "row_ids", ids)
 	}
 	return nil
 }

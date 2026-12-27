@@ -98,7 +98,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 	rawURL := strings.TrimSpace(goalURL)
 	if rawURL == "" {
-		rawURL = firstGoalURL(t.Goal + " " + t.Description)
+		rawURL = firstGoalURL(t.goalSnapshot() + " " + t.Description)
 	}
 	if rawURL == "" {
 		return nil, 0, nil
@@ -230,7 +230,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	probePaths := map[string]int{}
 	probeExists := map[string]bool{}
-	if allowFingerprintExtraProbes(t.Goal, t.Description) {
+	if allowFingerprintExtraProbes(t.goalSnapshot(), t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
 		for _, p := range []string{"/login", "/signup", "/app", "/docs"} {
 			st := probeHeadThenGet(reqCtx, client, originBase+p)
@@ -241,7 +241,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	trimmedBody := strings.TrimSpace(bodyStr)
 	isJSON := strings.Contains(strings.ToLower(ct), "json") || strings.HasPrefix(trimmedBody, "{") || strings.HasPrefix(trimmedBody, "[")
-	goalLower := strings.ToLower(t.Goal + " " + t.Description)
+	goalLower := strings.ToLower(t.goalSnapshot() + " " + t.Description)
 	anyConsolePath := false
 	for _, exists := range probeExists {
 		if exists {
@@ -366,14 +366,15 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	}
 	urlStr := firstGoalURL(seedText)
 	if urlStr == "" {
-		urlStr = firstGoalURL(t.Goal + " " + t.Description)
+		urlStr = firstGoalURL(t.goalSnapshot() + " " + t.Description)
 	}
 	if urlStr == "" {
 		return
 	}
 	go func() {
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			// err names the URL and its host.
+			log.Printf("[fingerprint] task %s: the start fingerprint failed", t.ID)
 		}
 	}()
 }

@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/norma/llm"
 )
 
 type goalSpec struct {
@@ -32,7 +34,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, rootText(s.seedTargetText(t, seedText), seedText))
+	s.seed(t, rootText(seedText, s.allowRuleTargets(t)...))
 	if startFingerprint(seedText) {
 		s.fingerprintTaskAsync(t, seedText)
 	}
@@ -59,7 +61,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		return
 	}
 	if err != nil {
-		log.Printf("[goals] task %s goal decomposition failed: %v", t.ID, err)
+		log.Printf("[goals] task %s goal decomposition failed: %s", t.ID, runLogReason(err))
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "planner",
 			Kind:    "result",
@@ -427,7 +429,8 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	if t == nil {
 		return nil, fmt.Errorf("task is nil")
 	}
-	if strings.TrimSpace(t.Goal) == "" {
+	goal := t.goalSnapshot()
+	if strings.TrimSpace(goal) == "" {
 		return nil, fmt.Errorf("task %s has empty goal", t.ID)
 	}
 	// Use the SAME LLM the task runs on (its pinned profile, else the active profile),
@@ -439,28 +442,46 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
-	if errors.Is(err, agent.ErrGoalDecompositionRefused) && ctx.Err() == nil {
-		// The provider declined the request and produced nothing, so no tool
-		// ran. Rerun the decomposition once on the next provider, if any.
-		if fbCtx, fbRuntime, from, to, ok := s.goalRefusalFallback(ctx, t, goalRuntime); ok {
-			log.Printf("[goals] task %s: %s refused goal decomposition; retrying once on %s", t.ID, from, to)
+	decompose := func(ctx context.Context, rt *taskLLMRuntime) ([]agent.GoalSpec, error) {
+		cfg, ok := rt.activeCfgFor(ctx) // the profile that currentFor(ctx) sends the request to
+		return agent.DecomposeGoalsWithProvider(ctx, rt, s.m.dir, goal, t.Description, as, t.Store, taskID, ok && !cfg.Stream, cfg.MaxTokens, emit)
+	}
+	// asked holds every profile the first run sent a request to; the last one refused.
+	var mu sync.Mutex
+	asked, refusing := map[int64]bool{}, int64(0)
+	decomposed, err := decompose(llmpool.WithAttemptSink(ctx, func(id int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked[id], refusing = true, id
+	}), goalRuntime)
+	// Try a refused decomposition once on one other profile, unless the refused run
+	// already called tools: a fresh run would record their results a second time.
+	if errors.Is(err, agent.ErrGoalDecompositionRefused) && !errors.Is(err, agent.ErrGoalDecompositionRefusedAfterTools) && ctx.Err() == nil {
+		mu.Lock()
+		other := s.goalRefusalFallback(t, goalRuntime, asked)
+		from := profileLabel(refusing)
+		mu.Unlock()
+		if other != nil {
+			to := profileLabel(other.fixed.healthProfileID)
+			log.Printf("[goals] task %s: %s refused goal decomposition; trying once on %s", t.ID, from, to)
 			if emit != nil {
 				emit(db.Activity{Worker: "planner", Kind: "text",
-					Summary: fmt.Sprintf("Goal decomposition was refused by %s (%v); retrying once on %s", from, err, to)})
+					Summary: fmt.Sprintf("Goal decomposition was refused by %s; trying once on %s", from, to)})
 			}
-			cfg, ok := fbRuntime.activeCfgFor(fbCtx) // the fallback profile, not the refusing one
-			decomposed, err = agent.DecomposeGoalsWithProvider(fbCtx, fbRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, ok && !cfg.Stream, cfg.MaxTokens, emit)
+			decomposed, err = decompose(ctx, other)
 		}
 	}
 	s.engine.EndLLMCall(t.ID)
+	if errors.Is(err, agent.ErrGoalDecompositionRefused) {
+		err = fmt.Errorf("%w; to try again, %s", err, s.otherProfileAdvice(goalRuntime))
+	}
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
 			// No LLM provider is configured yet: preserve the pre-existing fallback
 			// so the task gets a single raw goal node linked to its origin fact and
 			// stays alive until an LLM is configured. Structured contract failures
 			// from an actual model remain strict and fail the task.
-			g := strings.TrimSpace(t.Goal)
+			g := strings.TrimSpace(goal)
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
 			origin, _ := t.Store.OriginFactID()
 			id, addErr := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
@@ -486,49 +507,75 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	return specs, nil
 }
 
-// goalRefusalFallback picks the provider the goal decomposer retries on after
-// the current one refused the request. A role bound to a profile falls back to
-// what the role would use without the binding (the task chain head, else the
-// global profile). A task chain falls back to its next ready profile. ok is
-// false when there is no different provider to try. from and to name the
-// profiles for the log and the task activity.
-func (s *Server) goalRefusalFallback(ctx context.Context, t *Task, current *taskLLMRuntime) (context.Context, *taskLLMRuntime, string, string, bool) {
-	if current == nil || t == nil {
-		return ctx, nil, "", "", false
+// otherProfileAdvice says where to choose another LLM profile for a role. A profile
+// of the task has no effect on a role that is bound to its own.
+func (s *Server) otherProfileAdvice(rt *taskLLMRuntime) string {
+	if _, _, _, bound := s.agentBindingProvider(rt.agentKey); bound {
+		return "choose another LLM profile for the Goal Decomposer on the Agent page"
 	}
-	if _, _, boundID, bound := current.binding(); bound {
-		fb := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: current.agentKey, skipBinding: true}
-		sel, err := fb.currentFor(ctx)
-		if err != nil || sel.provider == nil {
-			return ctx, nil, "", "", false
-		}
-		toID := sel.profileID
-		if toID == 0 {
-			toID = sel.healthProfileID
-		}
-		if toID != 0 && toID == boundID {
-			return ctx, nil, "", "", false
-		}
-		return ctx, fb, profileLabel(boundID), profileLabel(toID), true
+	return "choose another LLM profile for the task"
+}
+
+// goalRefusalFallback picks the one other profile that the goal decomposer tries
+// after a refusal, or nil when there is none. A role bound to a profile stays on it
+// unless bound-profile fallback is on (as in poolForBinding). The candidates are what
+// the role uses without a binding: the task chain from its active profile on, else the
+// global failover pool, else the global profile. A profile in asked, which got the
+// refused request already, is never picked. The returned runtime stays on the picked
+// profile.
+func (s *Server) goalRefusalFallback(t *Task, current *taskLLMRuntime, asked map[int64]bool) *taskLLMRuntime {
+	if current == nil || t == nil {
+		return nil
+	}
+	if _, _, _, bound := s.agentBindingProvider(current.agentKey); bound && (!s.m.LLMPoolEnabled() || !s.m.LLMPoolBindFallback()) {
+		return nil
 	}
 	taskNum, err := parseTaskID(t.ID)
 	if err != nil {
-		return ctx, nil, "", "", false
+		return nil
 	}
 	pt, err := s.m.pg.GetTask(taskNum)
-	if err != nil || pt == nil || pt.ActiveLLMProfileID == nil {
-		return ctx, nil, "", "", false
+	if err != nil || pt == nil {
+		return nil
 	}
-	active := *pt.ActiveLLMProfileID
-	if pin, ok := llmProfilePinFrom(ctx); ok && slices.Contains(pt.ReadyLLMProfileIDs, pin) {
-		active = pin
+	fixed := func(prov llm.Provider, cfg agent.Config, id, chainID int64) *taskLLMRuntime {
+		return &taskLLMRuntime{s: s, taskID: t.ID, agentKey: current.agentKey, fixedCfg: cfg, fixed: &taskLLMSelection{
+			task: t, revision: pt.LLMChainRevision, provider: prov, retry: cfg.Retry, profileID: chainID, healthProfileID: id,
+		}}
 	}
-	for _, id := range pt.ReadyLLMProfileIDs {
-		if id != active {
-			return withLLMProfilePin(ctx, id), current, profileLabel(active), profileLabel(id), true
+	if len(pt.LLMProfileIDs) > 0 {
+		if pt.ActiveLLMProfileID == nil {
+			return nil
 		}
+		for _, id := range append([]int64{*pt.ActiveLLMProfileID}, pt.ReadyLLMProfileIDs...) {
+			if asked[id] {
+				continue
+			}
+			if prov, cfg, ok := s.providerForProfile(id); ok {
+				return fixed(prov, cfg, id, id)
+			}
+		}
+		return nil
 	}
-	return ctx, nil, "", "", false
+	prov, cfg, id, ok := s.globalProviderWithProfile()
+	if !ok {
+		return nil
+	}
+	if pool, ok := prov.(*llmpool.Pool); ok {
+		m := pool.Next(asked)
+		if m == nil {
+			return nil
+		}
+		_, cfg, ok := s.providerForProfile(m.ID)
+		if !ok {
+			return nil
+		}
+		return fixed(m.Prov, cfg, m.ID, 0)
+	}
+	if asked[id] {
+		return nil
+	}
+	return fixed(prov, cfg, id, 0)
 }
 
 func profileLabel(id int64) string {
@@ -538,55 +585,25 @@ func profileLabel(id int64) string {
 	return fmt.Sprintf("LLM profile #%d", id)
 }
 
-// seedTargetText returns the text the root target is seeded from. An operator's
-// enabled task allow rule that names one target exactly (exact_url,
-// exact_domain, exact_ip, first by id) is the explicit scope and wins over the
-// free text, where the goal may mention other hosts (resolvers, OSINT
-// services) before or after the target. Otherwise the free text is used.
-func (s *Server) seedTargetText(t *Task, text string) string {
+// allowRuleTargets returns the targets that the operator's enabled task allow
+// rules name exactly. They are the explicit scope and win over the free text, where
+// the goal may mention other hosts (resolvers, OSINT services) before or after the
+// target.
+func (s *Server) allowRuleTargets(t *Task) []ruleTarget {
 	if t == nil || s.m == nil {
-		return text
+		return nil
 	}
 	as := s.m.Assets()
 	if as == nil {
-		return text
+		return nil
 	}
 	taskID, err := parseTaskID(t.ID)
 	if err != nil {
-		return text
+		return nil
 	}
 	rules, err := as.ListTaskInterceptRules(taskID)
 	if err != nil {
-		return text
+		return nil
 	}
-	if target := seedTargetFromRules(rules); target != "" {
-		return target
-	}
-	return text
-}
-
-// seedTargetFromRules picks the first enabled allow rule that names one target
-// exactly and renders it as seedable text, or "" when there is none.
-func seedTargetFromRules(rules []db.AssetInterceptRule) string {
-	sort.SliceStable(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
-	for _, r := range rules {
-		if !r.Enabled || r.Action != "allow" {
-			continue
-		}
-		p := strings.TrimSpace(r.Pattern)
-		if p == "" {
-			continue
-		}
-		switch r.Kind {
-		case "exact_url":
-			if _, _, _, ok := parseTarget(p); ok {
-				return p
-			}
-		case "exact_domain":
-			return "https://" + p
-		case "exact_ip":
-			return p
-		}
-	}
-	return ""
+	return exactAllowTargets(rules)
 }
