@@ -2071,6 +2071,8 @@
   "Search description / goal / ID": "Tìm kiếm mô tả / mục tiêu / ID",
   "Search everything (URL / method / type / status…)": "Tìm kiếm mọi thứ (URL / phương thức / loại / trạng thái…)",
   "Search failed: {error}. Please retype and try again.": "Tìm kiếm thất bại: {error}. Vui lòng gõ lại và thử lại.",
+  "Search failed: {error}. Trying again…": "Tìm kiếm thất bại: {error}. Đang thử lại…",
+  "The list behind this window has changed. Close it and check your selection.": "Danh sách phía sau cửa sổ này đã thay đổi. Hãy đóng cửa sổ và kiểm tra lại lựa chọn.",
   "Search findings": "Tìm kiếm phát hiện",
   "Search for a command to run...": "Tìm kiếm lệnh để chạy...",
   "Search models": "Tìm kiếm mô hình",

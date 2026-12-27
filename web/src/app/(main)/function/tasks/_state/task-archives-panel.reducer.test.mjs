@@ -1,4 +1,8 @@
-import { initialTaskArchivesPanelState as initial, taskArchivesPanelReducer } from "./task-archives-panel.reducer.ts";
+import {
+  archivesRequest,
+  initialTaskArchivesPanelState as initial,
+  taskArchivesPanelReducer,
+} from "./task-archives-panel.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -33,4 +37,28 @@ test("an unchanged poll keeps the same state; a changed archive is updated", () 
     s,
   );
   assert.equal(changed.list.items[1].state, "restoring");
+});
+
+test("the rows count as current only after the answer to the present search, filter and page", () => {
+  const load = (state, items, request = archivesRequest(state)) =>
+    reduce([{ type: "archivesLoaded", request, items, total: items.length }], state);
+  const current = (state) => state.answered === archivesRequest(state);
+  assert.equal(current(initial), false);
+  const first = load(initial, [archive(1), archive(2)]);
+  assert.equal(current(first), true);
+  assert.equal(load(first, [archive(1), archive(2)]), first);
+  for (const action of [
+    { type: "queryChanged", query: "shop" },
+    { type: "stateFilterChanged", state: "ready" },
+    { type: "pagination/pageChanged", page: 2 },
+    { type: "pagination/sizeChanged", size: 50 },
+  ]) {
+    const changed = reduce([action], first);
+    assert.equal(current(changed), false, action.type);
+    // An older answer that arrives late neither replaces the rows nor unlocks them.
+    assert.equal(load(changed, [archive(9)], archivesRequest(first)), changed, action.type);
+    // The new answer does, also when it has the same rows.
+    assert.equal(current(load(changed, [archive(1), archive(2)])), true, action.type);
+  }
+  assert.equal(current(reduce([{ type: "queryChanged", query: " " }], first)), true);
 });

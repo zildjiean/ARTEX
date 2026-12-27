@@ -28,12 +28,15 @@ export type TaskArchivesPanelState = {
   list: ListState<TaskArchive>;
   /** Selected archive IDs, always a subset of the current page. */
   selected: Set<number>;
+  /** The request (archivesRequest) that the rows in the list answer; "" before the first answer. */
+  answered: string;
 };
 
 export type TaskArchivesPanelAction =
   | PaginationAction
   | ListAction<TaskArchive>
   | SelectionAction<number>
+  | { type: "archivesLoaded"; request: string; items: TaskArchive[]; total: number }
   | { type: "queryChanged"; query: string }
   | { type: "stateFilterChanged"; state: string }
   | { type: "archiveSelectionToggled"; id: number; checked: boolean };
@@ -43,7 +46,13 @@ export const initialTaskArchivesPanelState: TaskArchivesPanelState = {
   pagination: createPagination(20, 1),
   list: createList(),
   selected: new Set(),
+  answered: "",
 };
+
+/** Identifies what the panel asks for now: search, state filter and page. */
+export function archivesRequest({ filters, pagination }: TaskArchivesPanelState): string {
+  return JSON.stringify([filters.query.trim(), filters.state, pagination.page, pagination.size]);
+}
 
 function withSelection(state: TaskArchivesPanelState, action: SelectionAction<number>): TaskArchivesPanelState {
   return setSlice(state, "selected", selectionReducer(state.selected, action));
@@ -68,6 +77,14 @@ export function taskArchivesPanelReducer(
     return withSelection(next, { type: "selection/pruned", keep: action.items.map((archive) => archive.id) });
   }
   switch (action.type) {
+    case "archivesLoaded":
+      // The answer to an earlier search, filter or page.
+      if (action.request !== archivesRequest(state)) return state;
+      return setSlice(
+        taskArchivesPanelReducer(state, { type: "list/loaded", items: action.items, total: action.total }),
+        "answered",
+        action.request,
+      );
     case "queryChanged":
       // Every filter change sends the user back to the first page.
       if (action.query === state.filters.query) return state;

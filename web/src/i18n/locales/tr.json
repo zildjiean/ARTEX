@@ -2071,6 +2071,8 @@
   "Search description / goal / ID": "Açıklama / hedef / ID ara",
   "Search everything (URL / method / type / status…)": "Her şeyde ara (URL / metot / tür / durum…)",
   "Search failed: {error}. Please retype and try again.": "Arama başarısız: {error}. Lütfen yeniden yazıp tekrar deneyin.",
+  "Search failed: {error}. Trying again…": "Arama başarısız: {error}. Yeniden deneniyor…",
+  "The list behind this window has changed. Close it and check your selection.": "Bu pencerenin arkasındaki liste değişti. Pencereyi kapatıp seçiminizi kontrol edin.",
   "Search findings": "Bulgularda ara",
   "Search for a command to run...": "Çalıştırılacak bir komut arayın...",
   "Search models": "Model ara",
