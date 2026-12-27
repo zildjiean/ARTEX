@@ -171,11 +171,16 @@ Deploy notes:
   behind a host `ไม่รวม` and `ยกเว้น` (they mostly exclude what follows), "must be excluded", ", which is out of
   scope" and "is strictly out of scope"; ranges such as "10.0.0.1 to 10.0.0.20" and "10.0.0.*", netmasks and IPv6
   ranges; `docs[.]example[.]org`; lists joined by ";" or "as well as". "Out of scope: X" is recognised.
+  A description that ends with a rule and names no target behind it, such as "No DoS", "Do not delete data" or
+  `ห้ามลบข้อมูล`, still excludes the target at the start of the goal below, also with an allow rule for it: no root,
+  as in 6e752d6. A description that names the target itself keeps the root with an allow rule.
   Without a root the task starts all the same and the agents read the full text. Log lines about a target
   now carry only the task ID and a fixed reason; the details are in the task itself. Errors of a provider can
   repeat the prompt, so `[goals]`, `[planner]`, `[deadline]`, `[worker]`, `[task-llm]` and `[llmpool]` log only
   the HTTP status and the kind, such as "status 401 Unauthorized" (`llmpool.LogReason`, `runLogReason`); the full
-  error is in the activity of the task, and the last one of a profile on the LLM page. `goal_hash` differs after
+  error is in the activity of the task, and the last one of a profile on the LLM page. A run that fails before its
+  model call leaves nothing in the task, so the log names the step and the kind: "transcript unreadable: error type
+  *json.SyntaxError", "planning state unreadable: database error 57P01" (`agent.StepError`). `goal_hash` differs after
   each panel start, so open Tasks pages load the list once more then.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.

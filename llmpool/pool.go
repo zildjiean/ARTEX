@@ -1,9 +1,12 @@
 package llmpool
 
 import (
+	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
 	"net"
@@ -315,16 +318,10 @@ func LogReason(err error) string {
 		return "no error"
 	case llmpolicy.IsContentPolicyRefusal(err):
 		return "content refused by the provider"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
 	}
-	reason := ""
+	reason := ErrKind(err)
 	if code := statusOf(err); code != 0 {
 		reason = strings.TrimSpace(fmt.Sprintf("status %d %s", code, http.StatusText(code)))
-	} else {
-		reason = errKind(err)
 	}
 	text := strings.ToLower(err.Error())
 	for _, code := range logCodes {
@@ -335,17 +332,29 @@ func LogReason(err error) string {
 	return reason
 }
 
-// errKind names an error without an HTTP status: a database or network error by
-// its code, any other by its Go type.
-func errKind(err error) string {
+// plainErrs are errors of the standard library whose fixed text says more than
+// their type.
+var plainErrs = []error{
+	io.ErrUnexpectedEOF, io.EOF, io.ErrClosedPipe, bufio.ErrTooLong, net.ErrClosed,
+	sql.ErrConnDone, sql.ErrTxDone, sql.ErrNoRows,
+}
+
+// ErrKind names an error for a log line without its text: a database or network
+// error by its code, one of the standard library by its fixed text, any other by
+// its Go type.
+func ErrKind(err error) string {
 	var (
-		sql   interface{ SQLState() string }
+		state interface{ SQLState() string }
 		netw  net.Error
 		errno syscall.Errno
 	)
 	switch {
-	case errors.As(err, &sql):
-		return "database error " + sql.SQLState()
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &state):
+		return "database error " + state.SQLState()
 	case errors.As(err, &errno):
 		return "system error: " + errno.Error()
 	case errors.As(err, &netw):
@@ -354,10 +363,15 @@ func errKind(err error) string {
 		}
 		return "network error"
 	}
+	for _, plain := range plainErrs {
+		if errors.Is(err, plain) {
+			return plain.Error()
+		}
+	}
 	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
 		err = next
 	}
-	return fmt.Sprintf("no HTTP status, error type %T", err)
+	return fmt.Sprintf("error type %T", err)
 }
 
 // trimErr shortens an error for the UI: provider bodies can be long.

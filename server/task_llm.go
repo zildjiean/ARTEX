@@ -83,9 +83,21 @@ func isTaskLLMRuntimeError(err error) bool {
 }
 
 // runLogReason names the error of an agent run for the server log. Errors of our
-// own are named by their constant text, all others by llmpool.LogReason. The full
-// error is in the activity of the task.
+// own are named by their constant text, a failed step outside a model call by its
+// name and kind, all others by llmpool.LogReason. The full error of a model call is
+// in the activity of the task; a step that fails before it is only in the log.
 func runLogReason(err error) string {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var all []string
+		for _, e := range joined.Unwrap() {
+			all = append(all, runLogReason(e))
+		}
+		return strings.Join(all, "; ")
+	}
+	var step *agent.StepError
+	if errors.As(err, &step) {
+		return step.Step + ": " + llmpool.ErrKind(step.Err)
+	}
 	var noProgress *agent.PlanningNoProgressError
 	if errors.As(err, &noProgress) { // its detail quotes tool errors
 		return "planning made no dispatchable progress"
@@ -93,7 +105,8 @@ func runLogReason(err error) string {
 	for _, own := range []error{
 		agent.ErrGoalDecompositionRefusedAfterTools, agent.ErrGoalDecompositionRefused,
 		agent.ErrGoalDecompositionContract, agent.ErrGoalDecompositionNoProvider,
-		agent.ErrTaskBudgetExhausted, agent.ErrNoaBudget,
+		agent.ErrTaskBudgetExhausted, agent.ErrNoaBudget, agent.ErrPlannerEmptyContext,
+		agent.ErrPollLoopDetected, agent.ErrSweepLoopDetected, agent.ErrFailLoopDetected,
 	} {
 		if errors.Is(err, own) {
 			return own.Error()

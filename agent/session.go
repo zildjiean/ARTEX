@@ -40,6 +40,24 @@ func hasShellTool(tools []actool.CoreTool) bool {
 	return false
 }
 
+// StepError is an error outside a model call. Step says in fixed words what failed,
+// so a log can name it without the text of Err.
+type StepError struct {
+	Step string
+	Err  error
+}
+
+func (e *StepError) Error() string { return e.Step + ": " + e.Err.Error() }
+func (e *StepError) Unwrap() error { return e.Err }
+
+// stepErr is a StepError, or nil without an error.
+func stepErr(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &StepError{step, err}
+}
+
 // resumeSession reloads the persisted conversation of session id into s. Norma's
 // transcript.Store.Load treats a missing file as a fresh session (no records, no
 // error); any other failure, such as a corrupt line or an unreadable path, is
@@ -47,7 +65,7 @@ func hasShellTool(tools []actool.CoreTool) bool {
 // appending a new conversation to the damaged file.
 func resumeSession(s *agentcore.Session, id string) error {
 	if err := s.Resume(id); err != nil {
-		return fmt.Errorf("restore Norma session %q: %w", id, err)
+		return fmt.Errorf("restore Norma session %q: %w", id, &StepError{"transcript unreadable", err})
 	}
 	return nil
 }
