@@ -96,7 +96,7 @@ var (
 	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining)\b|อื่น|เหลือ`)
 	// rePluralAfter and reConjunction show that what stands behind the last name of
 	// a list is about the names before it too.
-	rePluralAfter = regexp.MustCompile(`(?i)^[^\p{L}\n]*(?:are|were|both|all)\b`)
+	rePluralAfter = regexp.MustCompile(`(?i)^(?:[^\p{L}\n]*(?:are|were|both|all)\b|[ \t:*"'` + "`" + `]*(?:excluded|out[ -]of[ -]scope|off[ -]limits)\b)`)
 	reConjunction = regexp.MustCompile(`(?i)\b(?:and|or)\b|[&+]|และ|หรือ|กับ`)
 )
 
@@ -220,6 +220,7 @@ func (m *hostMention) extendNetwork(text string) {
 type exclusions struct {
 	names, parents map[string]bool // parents stand for all hosts below them
 	spoken         map[string]bool // hosts that the text names without excluding them
+	named          map[string]bool // those that a label or a verb names as the target
 	pages          map[string][]excludedPage
 	nets           []excludedNet
 }
@@ -235,7 +236,7 @@ type excludedNet struct {
 }
 
 func newExclusions() *exclusions {
-	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, pages: map[string][]excludedPage{}}
+	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, named: map[string]bool{}, pages: map[string][]excludedPage{}}
 }
 
 // host reports whether the text excludes a host that it names itself.
@@ -268,8 +269,13 @@ func anyParent(host string, set map[string]bool) bool {
 // text does not name that host otherwise, nothing in it speaks for the host and
 // doubt counts against it: "example.com" then excludes its subdomains too, and
 // "*.example.com" example.com itself.
+//
+// A host that both the rule and the text name as the target stays the target when
+// only its network or a wildcard is excluded. So does one without a dot, which can be
+// any word: "Test http://shop:3000. Do not brute force the shop login."
 func (x *exclusions) rule(r ruleTarget) bool {
-	if x.host(r.host) {
+	kept := x.named[r.host] && (!x.names[r.host] || !strings.ContainsAny(r.host, ".:"))
+	if !kept && x.host(r.host) {
 		return true
 	}
 	spoken := x.spoken[r.host]
