@@ -1,37 +1,50 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"iter"
+	"log"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/norma/llm"
 )
 
 // goalTurnProvider replays one scripted reply per call (the last one repeats)
-// and records how it was called.
+// and records how it was called. With err set, every call after the turns fails.
 type goalTurnProvider struct {
 	turns     [][]llm.StreamEvent
+	err       error
 	maxTokens []int
 	streamed  int
 	completed int
 }
 
-func (p *goalTurnProvider) next(req llm.CompletionRequest) []llm.StreamEvent {
-	turn := p.turns[min(len(p.maxTokens), len(p.turns)-1)]
+func (p *goalTurnProvider) next(req llm.CompletionRequest) ([]llm.StreamEvent, error) {
+	n := len(p.maxTokens)
 	p.maxTokens = append(p.maxTokens, req.MaxTokens)
-	return turn
+	if p.err != nil && n >= len(p.turns) {
+		return nil, p.err
+	}
+	return p.turns[min(n, len(p.turns)-1)], nil
 }
 
 func (p *goalTurnProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		p.streamed++
-		for _, ev := range p.next(req) {
+		turn, err := p.next(req)
+		if err != nil {
+			yield(llm.StreamEvent{}, err)
+			return
+		}
+		for _, ev := range turn {
 			if !yield(ev, nil) {
 				return
 			}
@@ -41,8 +54,12 @@ func (p *goalTurnProvider) Stream(_ context.Context, req llm.CompletionRequest) 
 
 func (p *goalTurnProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	p.completed++
+	turn, err := p.next(req)
+	if err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
+	}
 	acc := llm.NewAccumulator()
-	for _, ev := range p.next(req) {
+	for _, ev := range turn {
 		acc.Add(ev)
 	}
 	return acc.Message(), acc.StopReason, acc.Usage, nil
@@ -56,18 +73,75 @@ func goalToolTurn(name, input string) []llm.StreamEvent {
 	}
 }
 
-// createGoals reruns a refused decomposition on the other profile with that
-// profile's own streaming mode and output cap, not those of the refusing one.
+// setPoolSettings sets the failover settings for one test.
+func setPoolSettings(t *testing.T, m *Manager, enabled, bindFallback bool) {
+	t.Helper()
+	prevEnabled, prevBind := m.LLMPoolEnabled(), m.LLMPoolBindFallback()
+	t.Cleanup(func() {
+		_ = m.SetLLMPoolEnabled(prevEnabled)
+		_ = m.SetLLMPoolBindFallback(prevBind)
+	})
+	if err := errors.Join(m.SetLLMPoolEnabled(enabled), m.SetLLMPoolBindFallback(bindFallback)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// After a refusal createGoals tries at most one other profile, with that
+// profile's own streaming mode and output cap, and never one that was already
+// asked. A role bound to a profile stays on it unless the bind-fallback setting
+// is on, and nothing is tried again once tools were called.
 func TestCreateGoalsRefusalFallback(t *testing.T) {
-	refusal := []llm.StreamEvent{{Type: llm.SEMessageDelta, StopReason: "refusal"}}
-	done := []llm.StreamEvent{{Type: llm.SETextDelta, Text: "Done."}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}
+	const secret = "PROVIDER-FREE-TEXT"
+	stop := goalTurnProvider{turns: [][]llm.StreamEvent{{{Type: llm.SEMessageDelta, StopReason: "refusal"}}}}
+	refusalErr := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation","message":"` + secret + `"}}`)
+	asError := goalTurnProvider{err: refusalErr}
+	inStream := goalTurnProvider{err: errors.New("stream error: content_filter " + secret)} // no status: looks transient
+	quota := goalTurnProvider{err: errors.New("openai: status 429: insufficient_quota")}
+	constraints := goalToolTurn("set_constraints", `{"constraints":[{"type":"deny","text":"No port scans"}]}`)
+	setGoals := goalToolTurn("set_goals", `{"goals":[{"text":"Find SQLi on app.example.com"}]}`)
+	works := goalTurnProvider{turns: [][]llm.StreamEvent{setGoals, {{Type: llm.SETextDelta, Text: "Done."}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}}}
+
+	const refused, quotaErr = "refused by the provider", "insufficient_quota"
 	for _, tc := range []struct {
-		name  string
-		bound bool // the refusing profile is bound to the role; else it heads the task chain
-		first [][]llm.StreamEvent
+		name         string
+		provs        []goalTurnProvider // profiles 0, 1, ...
+		bound        bool               // profile 0 is bound to the role
+		bindFallback bool
+		chain        []int // the task chain
+		pool         []int // the global failover pool
+		global       int   // the global profile when there is no pool
+		calls        []int // expected calls per profile
+		wantErr      string
 	}{
-		{"task chain", false, [][]llm.StreamEvent{refusal}},
-		{"bound profile to global", true, [][]llm.StreamEvent{refusal}},
+		{name: "chain", provs: []goalTurnProvider{stop, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "chain, refusal as an error", provs: []goalTurnProvider{asError, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "chain, refusal in the stream", provs: []goalTurnProvider{inStream, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "chain, the other has no quota", provs: []goalTurnProvider{stop, quota, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
+		{name: "chain of two, the other has no quota", provs: []goalTurnProvider{asError, quota}, chain: []int{0, 1}, calls: []int{1, 1}, wantErr: quotaErr},
+		{name: "chain, the other refuses too", provs: []goalTurnProvider{asError, inStream, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: refused},
+		{name: "chain, refusal after a quota switch", provs: []goalTurnProvider{quota, stop, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 2}},
+		{name: "chain of one", provs: []goalTurnProvider{asError, works}, chain: []int{0}, global: 1, calls: []int{1, 0}, wantErr: refused},
+
+		{name: "global profile only", provs: []goalTurnProvider{stop, works}, global: 0, calls: []int{1, 0}, wantErr: refused},
+
+		{name: "bound", provs: []goalTurnProvider{stop, works}, bound: true, global: 1, calls: []int{1, 0}, wantErr: refused},
+		{name: "bound, refusal as an error", provs: []goalTurnProvider{asError, works}, bound: true, chain: []int{1}, calls: []int{1, 0}, wantErr: refused},
+		{name: "bound with fallback", provs: []goalTurnProvider{stop, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 2}},
+		{name: "bound with fallback, refusal as an error", provs: []goalTurnProvider{asError, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 2}},
+		{name: "bound with fallback to itself", provs: []goalTurnProvider{stop, works}, bound: true, bindFallback: true, global: 0, calls: []int{1, 0}, wantErr: refused},
+		{name: "bound with fallback to a chain it heads", provs: []goalTurnProvider{stop, works, works}, bound: true, bindFallback: true, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "bound with fallback to a chain, no quota", provs: []goalTurnProvider{stop, quota, works}, bound: true, bindFallback: true, chain: []int{1, 0, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
+		{name: "bound with fallback to a pool, no quota", provs: []goalTurnProvider{stop, quota, works}, bound: true, bindFallback: true, pool: []int{1, 0, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
+
+		{name: "pool", provs: []goalTurnProvider{stop, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "pool, refusal as an error", provs: []goalTurnProvider{asError, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 2, 0}},
+		{name: "pool, the other has no quota", provs: []goalTurnProvider{asError, quota, works}, pool: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
+		{name: "pool, refusal after a quota switch", provs: []goalTurnProvider{quota, asError, works}, pool: []int{0, 1, 2}, calls: []int{1, 1, 2}},
+		{name: "pool, all asked", provs: []goalTurnProvider{quota, stop}, pool: []int{0, 1}, calls: []int{1, 1}, wantErr: refused},
+
+		{name: "after a tool call", provs: []goalTurnProvider{{turns: [][]llm.StreamEvent{constraints, stop.turns[0]}}, works}, chain: []int{0, 1}, calls: []int{2, 0}, wantErr: refused},
+		{name: "after a tool call, as an error", provs: []goalTurnProvider{{turns: [][]llm.StreamEvent{constraints}, err: refusalErr}, works}, pool: []int{0, 1}, calls: []int{2, 0}, wantErr: refused},
+		{name: "after the goals", provs: []goalTurnProvider{{turns: [][]llm.StreamEvent{setGoals}, err: refusalErr}, works}, pool: []int{0, 1}, calls: []int{2, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := NewManager(t.TempDir(), "")
@@ -78,22 +152,22 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 			if m.pg == nil {
 				db.SkipNoPG(t)
 			}
+			setPoolSettings(t, m, len(tc.pool) > 0 || tc.bindFallback, tc.bindFallback)
 			ctx, cancel := context.WithCancel(context.Background())
 			s := New(ctx, m, "", m.dir, m.dir)
 			t.Cleanup(func() { stopTestServer(t, s, cancel) })
 
-			refusing := &goalTurnProvider{turns: tc.first}
-			other := &goalTurnProvider{turns: [][]llm.StreamEvent{goalToolTurn("set_goals", `{"goals":[{"text":"Find SQLi on app.example.com"}]}`), done}}
-			refusingCfg := agent.Config{Stream: true, MaxTokens: 1111}
-			otherCfg := agent.Config{Stream: false, MaxTokens: 2222}
 			var ids []int64
-			for i, e := range []*provEntry{{prov: refusing, cfg: refusingCfg}, {prov: other, cfg: otherCfg}} {
+			var entries []*provEntry
+			for i := range tc.provs {
+				// Profile 0 streams, the others do not; each has its own output cap.
+				e := &provEntry{prov: &tc.provs[i], cfg: agent.Config{Stream: i == 0, MaxTokens: 1111 * (i + 1), Retry: agent.RetryConfig{StreamInterval: time.Millisecond}}}
 				id, err := m.pg.SaveProfile(&db.LLMProfile{Name: fmt.Sprintf("refusal-e2e-%d-%d", time.Now().UnixNano(), i), Format: "openai", Model: "test"})
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = m.pg.DeleteProfile(id) })
-				ids = append(ids, id)
+				ids, entries = append(ids, id), append(entries, e)
 				s.provCacheMu.Lock()
 				s.provByProfile[id] = e
 				s.provCacheMu.Unlock()
@@ -103,15 +177,26 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 				t.Fatalf("goals agent: %v", err)
 			}
 			t.Cleanup(func() { _ = m.pg.SetAgentLLMProfile("goals", prev.LLMProfileID) })
-			opts, binding := db.TaskCreateOptions{LLMProfileIDs: ids}, (*int64)(nil)
+			var binding *int64
 			if tc.bound {
-				opts, binding = db.TaskCreateOptions{}, &ids[0]
-				s.cfgMu.Lock()
-				s.llmOn, s.llmProv, s.llmCfg, s.llmHealthProfileID = true, other, otherCfg, ids[1]
-				s.cfgMu.Unlock()
+				binding = &ids[0]
 			}
 			if err := m.pg.SetAgentLLMProfile("goals", binding); err != nil {
 				t.Fatal(err)
+			}
+			s.cfgMu.Lock()
+			s.llmOn, s.llmProv, s.llmCfg, s.llmHealthProfileID = true, entries[tc.global].prov, entries[tc.global].cfg, ids[tc.global]
+			if len(tc.pool) > 0 {
+				var members []*llmpool.Member
+				for i, n := range tc.pool {
+					members = append(members, &llmpool.Member{ID: ids[n], Rank: -i, Prov: entries[n].prov})
+				}
+				s.llmProv, s.llmCfg, s.llmHealthProfileID = llmpool.New(members, nil), entries[tc.pool[0]].cfg, ids[tc.pool[0]]
+			}
+			s.cfgMu.Unlock()
+			var opts db.TaskCreateOptions
+			for _, n := range tc.chain {
+				opts.LLMProfileIDs = append(opts.LLMProfileIDs, ids[n])
 			}
 			task, err := m.CreateTaskWithOptions("", "Find SQLi on app.example.com", opts)
 			if err != nil {
@@ -119,105 +204,46 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 			}
 			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
-			goals, err := s.createGoals(ctx, task, nil)
-			if refusing.streamed != len(tc.first) || refusing.completed != 0 || refusing.maxTokens[0] != refusingCfg.MaxTokens {
-				t.Fatalf("refusing profile: streamed=%d completed=%d caps=%v", refusing.streamed, refusing.completed, refusing.maxTokens)
+			var logged bytes.Buffer
+			prevLog := log.Writer()
+			log.SetOutput(&logged)
+			defer log.SetOutput(prevLog)
+			var shown strings.Builder
+			goals, err := s.createGoals(ctx, task, func(a db.Activity) { fmt.Fprintln(&shown, a.Summary, a.Detail) })
+			log.SetOutput(prevLog)
+
+			for i := range tc.provs {
+				p := &tc.provs[i]
+				if len(p.maxTokens) != tc.calls[i] {
+					t.Errorf("profile %d got %d calls, want %d", i, len(p.maxTokens), tc.calls[i])
+				}
+				if tc.wantErr == "" && tc.calls[i] == 2 && (p.streamed == 0) != (i > 0) {
+					t.Errorf("profile %d ran without its own streaming mode: streamed=%d completed=%d", i, p.streamed, p.completed)
+				}
+				for _, got := range p.maxTokens {
+					// A pool sends one request to several members, so only a new run has the cap of its profile.
+					if len(tc.pool) == 0 && tc.name != "chain, refusal after a quota switch" && got != 1111*(i+1) {
+						t.Errorf("profile %d got output caps %v", i, p.maxTokens)
+						break
+					}
+				}
 			}
-			if err != nil || len(goals) != 1 {
-				t.Fatalf("goals=%+v err=%v", goals, err)
+			if tc.wantErr == "" && (err != nil || len(goals) != 1) {
+				t.Errorf("goals=%+v err=%v", goals, err)
 			}
-			if other.streamed != 0 || other.completed == 0 {
-				t.Fatalf("fallback ignored its own non-streaming mode: streamed=%d completed=%d", other.streamed, other.completed)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(goals) != 0 {
+					t.Errorf("goals=%+v err=%v, want an error with %q", goals, err, tc.wantErr)
+				}
+				if tc.wantErr == refused && (!errors.Is(err, agent.ErrGoalDecompositionRefused) || !strings.Contains(err.Error(), "choose another LLM profile")) {
+					t.Errorf("the refusal does not say what to do: %v", err)
+				}
 			}
-			for _, got := range other.maxTokens {
-				if got != otherCfg.MaxTokens {
-					t.Fatalf("fallback output caps = %v, want %d", other.maxTokens, otherCfg.MaxTokens)
+			for where, text := range map[string]string{"error": fmt.Sprint(err), "log": logged.String(), "activity": shown.String()} {
+				if strings.Contains(text, secret) {
+					t.Errorf("the provider's text is in the %s: %s", where, text)
 				}
 			}
 		})
-	}
-}
-
-// After the profile bound to the goal decomposer refuses, the decomposition
-// retries on what the role would use without the binding (here the global
-// profile), and only when that is a different profile.
-func TestGoalRefusalFallbackFromBoundProfileToGlobal(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	t.Cleanup(func() { _ = m.Close() }) // registered first, so it runs after the fixture cleanups
-	if m.pg == nil {
-		db.SkipNoPG(t)
-	}
-	suffix := fmt.Sprint(time.Now().UnixNano())
-	boundID, err := m.pg.SaveProfile(&db.LLMProfile{Name: "refusal-bound-" + suffix, Format: "anthropic", Model: "bound-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	globalID, err := m.pg.SaveProfile(&db.LLMProfile{Name: "refusal-global-" + suffix, Format: "openai", Model: "global-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prev, err := m.pg.GetAgentByKey("goals")
-	if err != nil || prev == nil {
-		t.Fatalf("goals agent: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = m.pg.SetAgentLLMProfile("goals", prev.LLMProfileID)
-		_ = m.pg.DeleteProfile(boundID)
-		_ = m.pg.DeleteProfile(globalID)
-	})
-	if err := m.pg.SetAgentLLMProfile("goals", &boundID); err != nil {
-		t.Fatal(err)
-	}
-	created, err := m.CreateTask("goal refusal fallback", "goal", nil, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	taskNum, _ := parseTaskID(created.ID)
-	t.Cleanup(func() { _ = m.pg.DeleteTask(taskNum) })
-	task, ok := m.Task(created.ID)
-	if !ok {
-		t.Fatal("task not loaded")
-	}
-
-	boundProv, globalProv := &scriptedLLMProvider{}, &scriptedLLMProvider{}
-	s := &Server{m: m, provByProfile: map[int64]*provEntry{
-		boundID:  {prov: boundProv},
-		globalID: {prov: globalProv},
-	}}
-	s.llmOn, s.llmProv, s.llmHealthProfileID = true, globalProv, globalID
-	current := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "goals"}
-
-	sel, err := current.currentFor(t.Context())
-	if err != nil || sel.provider != boundProv {
-		t.Fatalf("bound role must resolve to the bound profile first: sel=%+v err=%v", sel, err)
-	}
-	_, fb, from, to, ok := s.goalRefusalFallback(t.Context(), task, current)
-	if !ok || fb == nil || !fb.skipBinding {
-		t.Fatalf("expected a fallback runtime that skips the binding, got ok=%v fb=%+v", ok, fb)
-	}
-	if !strings.Contains(from, fmt.Sprintf("#%d", boundID)) || !strings.Contains(to, fmt.Sprintf("#%d", globalID)) {
-		t.Fatalf("labels from=%q to=%q", from, to)
-	}
-	fsel, err := fb.currentFor(t.Context())
-	if err != nil || fsel.provider != globalProv {
-		t.Fatalf("fallback must resolve to the global profile: sel=%+v err=%v", fsel, err)
-	}
-
-	// The global profile is the refusing profile itself: nothing else to try.
-	s.llmHealthProfileID = boundID
-	if _, _, _, _, ok := s.goalRefusalFallback(t.Context(), task, current); ok {
-		t.Fatal("no fallback when the role would land on the same profile")
-	}
-
-	// An unbound role on the global profile, with no task chain: no fallback.
-	s.llmHealthProfileID = globalID
-	if err := m.pg.SetAgentLLMProfile("goals", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, _, ok := s.goalRefusalFallback(t.Context(), task, current); ok {
-		t.Fatal("no fallback for an unbound role without a task chain")
 	}
 }

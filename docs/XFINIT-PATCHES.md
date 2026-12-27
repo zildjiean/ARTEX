@@ -19,7 +19,7 @@ patches below.
 | A | fix(sandbox): open the recording proxy as a proxy hop for WebFetch and http tools | BaaRai/ARTEX#1241 | merged upstream (5689f163); drop it here at the next upstream merge |
 | B | fix(sandbox): record worker traffic through the egress proxy while capture is on | BaaRai/ARTEX#1269 | merged upstream (1182df1b); drop it here at the next upstream merge |
 | C | fix(sandbox): remove a finished task's worker, proxy and network | BaaRai/ARTEX#1270 | closed, superseded upstream by BaaRai/ARTEX#1337 (d3456d2d); take upstream's version at the next upstream merge |
-| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, failover to the next profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272 | open, updated after maintainer review; independent |
+| D | fix(agent,server): handle a provider refusal in goal decomposition (clear error, one try on another profile, `llm_usage.status = refusal`) | BaaRai/ARTEX#1272, without the fallback | kept by the owner's decision of 2026-12-27: the automatic try on another LLM profile stays. Upstream has no fallback (#1272 removed it), so a later merge of upstream must not drop it: keep `goalRefusalFallback` and `taskLLMRuntime.fixed` (`server/goals.go`, `server/task_llm.go`), `Pool.Next` and `WithAttemptSink` (`llmpool/pool.go`), `ErrGoalDecompositionRefusedAfterTools` and `server/goals_refusal_test.go`. `llmpolicy/refusal.go` and `displayStopReason` are the same as in #1272 |
 | E | Seed the target the task text names, not a reference URL, and prefer an exact task allow rule | BaaRai/ARTEX#1273 | open, updated after maintainer review; independent |
 | F | fix(sandbox): report an unresolvable in-scope host apart from a scope refusal (`resolve_failed`, 502, SOCKS 0x04) | BaaRai/ARTEX#1274 | merged upstream (eb2b52b0); drop it here at the next upstream merge. Conflicts with B resolved here (Check logs the decision, every proxy error path uses `egressErrorStatus`) |
 | G | feat(agent,server): show the planner the hosts the sandbox egress proxy refused | BaaRai/ARTEX#1275 | merged upstream (ce1bd3e5); drop it here at the next upstream merge |
@@ -118,16 +118,21 @@ Deploy notes:
 - Capture only records sandbox traffic while traffic capture is switched on in the console.
 - Patch C: the first panel start with it removes the workers and task networks of
   tasks that had already finished (workspaces stay on disk).
-- Patch D: a refused goal decomposition fails over once to the role without its
-  agent binding, or to the next ready profile of the task; with nothing to fail
-  over to, the task fails with an error naming the stop reason. The rerun uses the
-  streaming mode and output cap of the fallback profile (review of BaaRai/ARTEX#1272; before, a task
-  chain fallback used those of the refusing profile).
-  The upstream PR differs from this branch, also from its review: a bound profile fails
-  over only while the LLM pool and its bound-profile fallback are both on, a global pool
-  headed by the refusing profile is not tried, and there is no rerun once the refused
-  attempt has called a tool. Before taking the upstream version, check that the pool
-  and bound-profile fallback settings are on, or a bound Goal Decomposer stops failing over.
+- Patch D: no schema change, no migration, no new setting. When the provider refuses the goal
+  decomposition (stop reason `refusal` or `content_filter`, or an error with a refusal code such as HTTP 400
+  `content_policy_violation`), the request is tried once on one other profile, with the streaming mode and
+  output cap of that profile. A profile that got the refused request already is never asked again, also not
+  when the other one has no quota left: the task then ends with the error of the other one.
+  The other profile is the next ready one of the task; without a list in the task, the next healthy one of the
+  global failover pool; for a bound role, what the role uses without its binding. A role bound to a profile
+  stays on it unless the LLM pool and its bound-profile fallback are both on. This is stricter than before: a
+  bound Goal Decomposer without these settings no longer fails over.
+  No second try after the first one called a tool: its constraints and scope are already in
+  force and the operator may be editing them, so removing them is not safe, and a new run would add them again.
+  If the goals were already recorded, they are used. Otherwise the error says that the provider refused and
+  that another LLM profile can be chosen. Logs, errors and the activity name a stop reason only from the
+  documented list (else `other`) and carry no text of the provider for a refusal.
+  Failover for other errors and other roles is unchanged.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
   or URL), else from the earliest URL, IP or domain in its description and goal. The form
   does not matter: a domain before an IP wins ("Scan example.com from 10.0.0.5"), an IP

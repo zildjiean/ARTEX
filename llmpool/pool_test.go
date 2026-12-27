@@ -1,15 +1,18 @@
 package llmpool
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -437,4 +440,62 @@ func TestShouldFailoverContentPolicy(t *testing.T) {
 			t.Errorf("%s: shouldFailover=%v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+// Under llmpolicy.WithStopOnRefusal a refusal ends the call on the member that
+// gave it. Other errors fail over, and calls without the mark are unchanged. The
+// attempt sink sees each member that was asked, and the log has no provider text.
+func TestStopOnRefusal(t *testing.T) {
+	var logged bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for _, tc := range []struct {
+		err          string
+		marked, bare int // members asked
+	}{
+		{`openai: status 400: {"error":{"code":"cyber_policy","message":"PROVIDER-FREE-TEXT"}}`, 1, 2},
+		{`stream error: content_policy_violation PROVIDER-FREE-TEXT`, 1, 2},
+		{`openai: status 429: slow down`, 2, 2},
+		{`openai: status 400: bad request`, 1, 1},
+	} {
+		for _, stream := range []bool{true, false} {
+			for _, marked := range []bool{true, false} {
+				var asked []int64
+				ctx := WithAttemptSink(context.Background(), func(id int64) { asked = append(asked, id) })
+				want := tc.bare
+				if marked {
+					ctx, want = llmpolicy.WithStopOnRefusal(ctx), tc.marked
+				}
+				p := New([]*Member{{ID: 1, Rank: 2, Prov: failingProvider{errors.New(tc.err)}}, {ID: 2, Rank: 1, Prov: failingProvider{errors.New("openai: status 429: busy")}}}, nil)
+				var err error
+				if stream {
+					for _, e := range p.Stream(ctx, llm.CompletionRequest{}) {
+						err = e
+					}
+				} else {
+					_, _, _, err = p.Complete(ctx, llm.CompletionRequest{})
+				}
+				if len(asked) != want || err == nil {
+					t.Errorf("%s (stream=%v marked=%v): asked %v, want %d; err=%v", tc.err, stream, marked, asked, want, err)
+				}
+				if want == 1 && err != nil && err.Error() != tc.err {
+					t.Errorf("%s: the caller got %v", tc.err, err)
+				}
+			}
+		}
+	}
+	if strings.Contains(logged.String(), "PROVIDER-FREE-TEXT") {
+		t.Errorf("the provider's text is in the log: %s", logged.String())
+	}
+}
+
+type failingProvider struct{ err error }
+
+func (p failingProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) { yield(llm.StreamEvent{}, p.err) }
+}
+
+func (p failingProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{}, "", llm.Usage{}, p.err
 }
