@@ -359,7 +359,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	// The final round judges, it does not explore: a gated call never waits here.
 	fctx = e.plannerGateContext(fctx, t, 0)
 	e.BeginLLMCall(t.ID)
-	met, _, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), t.TargetGuard.Hooks(), emit)
+	met, _, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.goalSnapshot(), t.drainTriggers(), t.TargetGuard.Hooks(), emit)
 	e.EndLLMCall(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s final planning error: %v", t.ID, err)
