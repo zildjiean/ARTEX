@@ -423,7 +423,7 @@ func TestRewriteNoMatchThroughProxy(t *testing.T) {
 
 // A trace that cannot be written rolls the whole exchange back: no rewritten
 // exchange is ever left without its trace. The client is not affected, and the
-// log names the host, the step and the rules, never the URL.
+// log names the step and the rules, never the host or the URL.
 func TestRewriteTraceFailureRollsBack(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "target body") }))
 	t.Cleanup(target.Close)
@@ -444,7 +444,7 @@ func TestRewriteTraceFailureRollsBack(t *testing.T) {
 		}
 	}
 	out := logs.String()
-	if !strings.Contains(out, "failed to record rewritten exchange") || !strings.Contains(out, "host=127.0.0.1") || !strings.Contains(out, "rules=[7]") {
+	if !strings.Contains(out, "failed to record rewritten exchange") || strings.Contains(out, "127.0.0.1") || !strings.Contains(out, "rules=[7]") {
 		t.Fatalf("log: %q", out)
 	}
 	for _, leak := range []string{"secret-path", "XYZ123", "client-path", "forced"} {
@@ -473,7 +473,7 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}
 	waitFor(t, "empty snapshot table", func() bool { e, tb := tr.snaps.counts(); return e == 0 && tb == 0 })
 	out := logs.String()
-	if !strings.Contains(out, "rewritten request failed") || !strings.Contains(out, "host=127.0.0.1") || !strings.Contains(out, "rules=[3]") || !strings.Contains(out, "class=transport_error") {
+	if !strings.Contains(out, "rewritten request failed") || strings.Contains(out, "127.0.0.1") || !strings.Contains(out, "rules=[3]") || !strings.Contains(out, "class=transport_error") {
 		t.Fatalf("log: %q", out)
 	}
 	for _, leak := range []string{"XYZ123", "client-path", dead, "refused"} {

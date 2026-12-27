@@ -451,14 +451,25 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	return nil
 }
 
+var reLogURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"',)]+`)
+
+// browserLogLine is a line of Chromium for the server log: without the addresses in
+// it, and empty for the console output of a page, which is text of the target.
+func browserLogLine(line string) string {
+	if strings.Contains(line, ":CONSOLE") {
+		return ""
+	}
+	return reLogURL.ReplaceAllString(line, "<url>")
+}
+
 func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n := 0
 	for sc.Scan() {
 		// Chromium is chatty on stderr; keep the first lines for diagnosis only.
-		if n < 20 {
-			log.Printf("[browser] %s", sc.Text())
+		if line := browserLogLine(sc.Text()); line != "" && n < 20 {
+			log.Printf("[browser] %s", line)
 			n++
 		}
 	}

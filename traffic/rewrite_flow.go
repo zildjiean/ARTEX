@@ -219,7 +219,7 @@ func (t *snapTable) convertLocked(cost int64) bool {
 	t.tombs++
 	*victim = reqSnap{done: victim.done, rules: victim.rules, host: victim.host, tomb: true, reason: reasonOriginalUnavailable, ruleIDs: ids}
 	t.conversions.Add(1)
-	slog.Warn("[traffic] rewrite snapshot released under pressure, exchange recorded as original request unavailable", "host", victim.host, "rules", ids)
+	slog.Warn("[traffic] rewrite snapshot released under pressure, exchange recorded as original request unavailable", "rules", ids)
 	return true
 }
 
@@ -466,10 +466,9 @@ func (s *sink) Request(f *mproxy.Flow) {
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {
 		return
 	}
-	host := f.Request.URL.Hostname()
 	defer func() {
 		if recover() != nil {
-			slog.Error("[traffic] rewrite rules panicked on request, sent as-is", "host", host, "class", rewrite.ErrClassPanic)
+			slog.Error("[traffic] rewrite rules panicked on request, sent as-is", "class", rewrite.ErrClassPanic)
 		}
 	}()
 	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary}
@@ -541,7 +540,7 @@ func (s *sink) applyResponse(f *mproxy.Flow, set *rewrite.Set, hooks *HookSet, i
 	defer func() {
 		if recover() != nil {
 			res = rewrite.Result{}
-			slog.Error("[traffic] rewrite rules panicked on response, sent as-is", "host", f.Request.URL.Hostname(), "class", rewrite.ErrClassPanic)
+			slog.Error("[traffic] rewrite rules panicked on response, sent as-is", "class", rewrite.ErrClassPanic)
 		}
 	}()
 	r := set.Apply(rewrite.PhaseResponse, in)
@@ -614,7 +613,7 @@ func (s *sink) applyRequestTrace(f *mproxy.Flow, set *rewrite.Set, hooks *HookSe
 	defer func() {
 		if recover() != nil {
 			lines = nil
-			slog.Error("[traffic] rewrite rules panicked on request", "host", f.Request.URL.Hostname(), "class", rewrite.ErrClassPanic)
+			slog.Error("[traffic] rewrite rules panicked on request", "class", rewrite.ErrClassPanic)
 		}
 	}()
 	in := rewrite.Input{Request: req, IsBinary: rulesIsBinary}
@@ -639,8 +638,8 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // passthroughTTL: this request has already failed, later requests in the window
 // connect straight through, and the first one after the window tries
 // interception again. A request a rule rewrote never flags its host: the rule,
-// not the interception, may be at fault. Its log names the host, the error class
-// and the rules, never the URL or the error text.
+// not the interception, may be at fault. Its log names the error class and
+// the rules, never the host, the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
@@ -649,7 +648,7 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			for _, id := range ids {
 				snap.rules.NoteError(id, rewrite.ErrClassTransport)
 			}
-			slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
+			slog.Warn("[traffic] rewritten request failed, host stays intercepted", "rules", ids, "class", rewrite.ErrClassTransport)
 			return
 		}
 	}
@@ -675,7 +674,7 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 		return in
 	}
 	s.t.snaps.largeResponses.Add(1)
-	slog.Warn("[traffic] large response passed through, not recorded", "host", snap.host, "rules", snap.appliedRuleIDs(), "size_mib", libraryStreamBody>>20)
+	slog.Warn("[traffic] large response passed through, not recorded", "rules", snap.appliedRuleIDs(), "size_mib", libraryStreamBody>>20)
 	return in
 }
 

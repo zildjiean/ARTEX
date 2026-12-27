@@ -3,6 +3,7 @@ package traffic
 import (
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,29 @@ func TestPassthroughMarkExpires(t *testing.T) {
 	tr.pass.Store(host, time.Now().Add(time.Minute))
 	if !tr.tunneling(host) {
 		t.Fatal("fresh passthrough mark should tunnel")
+	}
+}
+
+// The log says why a host is tunneled or an exchange is missing, never which host it was.
+func TestTrafficLogNamesNoHost(t *testing.T) {
+	logs := captureLog(t)
+	f := &mproxy.Flow{Request: &mproxy.Request{URL: &url.URL{Scheme: "https", Host: "shop.example.com"}}}
+	(&Traffic{}).maybePassthrough(f, &url.Error{Op: "Get", URL: "https://shop.example.com/s3cret", Err: errors.New("malformed HTTP response")})
+	if out := logs.String(); !strings.Contains(out, "MITM failed") || !strings.Contains(out, "class=malformed") {
+		t.Errorf("log: %q", out)
+	}
+
+	tr, _ := openTraffic(t)
+	if _, err := tr.DB().Exec(`CREATE TRIGGER fail_exchange BEFORE INSERT ON exchanges BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
+		t.Fatal(err)
+	}
+	tr.record(newFlow("shop.example.com", "GET", "/s3cret", nil, []byte("body")))
+	if out := logs.String(); !strings.Contains(out, "failed to record exchange") || !strings.Contains(out, "forced") {
+		t.Errorf("log: %q", out)
+	}
+	for _, private := range []string{"example", "s3cret"} {
+		if out := logs.String(); strings.Contains(out, private) {
+			t.Errorf("the log holds %q: %q", private, out)
+		}
 	}
 }

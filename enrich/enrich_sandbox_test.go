@@ -208,3 +208,24 @@ func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
 		}
 	}
 }
+
+// The reason in the log tells the refusals apart and never names the host.
+func TestRefusalNamesNoHost(t *testing.T) {
+	policy, err := sandbox.NewEgressPolicy("7", []string{"lab.example"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{}
+	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
+	gateOff := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
+	for want, err := range map[string]error{
+		"not in the task scope":          e.lookupAllowed(gateOff, "shop.example.com"),
+		"TARGET_GATE_UNAVAILABLE":        e.lookupAllowed(context.Background(), "shop.example.com"),
+		"not in task scope":              policy.CheckURL(context.Background(), "https://shop.example.com/s3cret"),
+		"error type *errors.errorString": errors.New("shop.example.com"),
+	} {
+		if err == nil || refusal(err) != want {
+			t.Errorf("%v: want %q", err, want)
+		}
+	}
+}

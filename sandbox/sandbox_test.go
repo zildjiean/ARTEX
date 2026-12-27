@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -687,5 +688,26 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	}
 	if _, ok := tmpfs[WorkerPycachePrefix]; ok {
 		t.Fatalf("pycache prefix root is writable, stdlib cache could be replaced: %v", tmpfs)
+	}
+}
+
+func TestDroppedScopeEntriesAreCountedInTheLog(t *testing.T) {
+	rs, err := NewRunnerServer("token", "test", newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(rs.Handler())
+	defer srv.Close()
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	if _, err := NewClient(srv.URL, "token").Exec(context.Background(), "42", ExecRequest{Argv: []string{"id"},
+		ScopeDomains: []string{"lab.example", "https://shop.example.com/s3cret"}, ScopeCIDRs: []string{"203.0.113.0/99"}}); err != nil {
+		t.Fatal(err)
+	}
+	log.SetOutput(prev)
+	if out := buf.String(); !strings.Contains(out, "task 42: dropped 2 of 3 scope entries") || strings.Contains(out, "example") || strings.Contains(out, "203.0.113") {
+		t.Errorf("log: %q", out)
 	}
 }

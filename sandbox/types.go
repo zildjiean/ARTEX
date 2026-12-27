@@ -107,7 +107,7 @@ type ExecRequest struct {
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.
-	droppedScope []string
+	droppedScope int
 }
 
 // ExecCapture is the traffic capture state of an exec request.

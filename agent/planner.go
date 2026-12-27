@@ -581,8 +581,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		effectiveGoal = strings.TrimSpace(rootGoal)
 	}
 	if effectiveGoal == "" && !hasNonEmptyGoalNodes(ts) {
-		msg := fmt.Sprintf("task %d: refusing to plan on empty context (empty task goal and no goals; description=%q)", taskID, strings.TrimSpace(rootDesc))
+		msg := fmt.Sprintf("task %d: refusing to plan on empty context (empty task goal and no goals)", taskID)
 		log.Printf("[planner] %s", msg)
+		msg += fmt.Sprintf("; description=%q", strings.TrimSpace(rootDesc)) // for the task only
 		if emit != nil {
 			emit(db.Activity{Worker: "planner", Kind: "result", IsError: true, Summary: msg, Detail: msg})
 		}
