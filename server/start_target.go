@@ -163,8 +163,8 @@ var (
 	// reExcludedAfter matches what excludes the host in front of it, and not a
 	// restriction on an action: "example.com, no denial of service".
 	reExcludedAfter = regexp.MustCompile(`(?i)^[ \t"'\])*_|:` + "`" + `–—-]*(?:(?:is|are|was|must|should|may|can|has|which)\s+(?:not|never|no)\b|\(\s*(?:not?|never|do\s+not|don['’]?t|ไม่|ห้าม|อย่า)[^.:()\n]*\)|` +
-		`(?:(?:is|are|which|that)\s+(?:(?:both|all)\s+)?|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
-		`(?:do\s+not|don['’]?t|never|no|ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*(?:test(?:ing)?|scan(?:ning|s)?|touch|access|visit|attack|ทดสอบ|สแกน|แตะต้อง|แตะ|ยุ่ง|เข้า|โจมตี|เจาะ|ยิง)\s*(?:$|[\n.,;)]))`)
+		`(?:(?:is|are|which|that)\s+(?:(?:both|all)\s+)?|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ไม่อยู่ใน(?:ขอบเขต|เป้าหมาย)|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
+		`(?:ให้ข้าม|(?:do\s+not|don['’]?t|never|no|ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*(?:test(?:ing)?|scan(?:ning|s)?|touch|access|visit|attack|ทดสอบ|สแกน|แตะต้อง|แตะ|ยุ่ง|เข้า|โจมตี|เจาะ|ยิง))\s*(?:$|[\n.,;)]))`)
 	reListed = regexp.MustCompile(`(?i)^(?:[\s,&/+|"'“”‘’<>()\[\]*` + "`" + `•–-]|\d{1,3}[.)]|\band\b|\bor\b|และ|หรือ|กับ)*$`)
 	// reListedBefore matches what joins two names of one list on one line. It is
 	// narrower than reListed: "shop.example.com (docs.example.org and

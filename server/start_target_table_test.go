@@ -110,6 +110,7 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		"Scope: {S}\n- {D}\n- {M}\nare out of scope", "- {D}\n- {M}\nare out of scope. Test {S}", "Test {S}\r\n{D} and {M} are out of scope\r\n{W} is out of scope",
 		// marks and words behind the names
 		"Test {S}\n• {D}, {M}: out of scope\n• {W}, {F}: out of scope", "| Host | Status |\n| {S} | in scope |\n| {D} | out of scope |", "{D}, {M} out of scope\nTest {S}",
+		"ทดสอบ {S}\n{D} ไม่อยู่ในขอบเขต", "{D} และ {M} ไม่อยู่ในขอบเขต\nทดสอบ {S}", "ทดสอบ {S}\n- {D} ให้ข้าม\n- {M} ให้ข้าม", "ทดสอบ {S} ให้ข้าม {D}",
 		"Only {S} is in scope\n{D} and {M} are not in scope\n{W} and {F} are not in scope", "Do not test {D}/guide\n{S}",
 	} {
 		for _, shop := range []string{shopURL, "shop.example.com"} {
@@ -138,6 +139,25 @@ func TestRuleAndTextNameTheTarget(t *testing.T) {
 	} {
 		if got := rootWith(c.text, c.rule); got != c.want {
 			t.Errorf("%q: root %q, want %q", c.text, got, c.want)
+		}
+	}
+	// "Only this host" speaks for the host that the text names, with a rule or not.
+	for _, text := range []string{
+		"Target: 10.0.0.5\nOnly this host, not the whole 10.0.0.0/24", "Target: 10.0.0.5. Only this host, not the entire 10.0.0.0/24",
+		"Target: 10.0.0.5, not all of 10.0.0.0/24", "เป้าหมาย: 10.0.0.5\nเฉพาะเครื่องนี้ ไม่ใช่ทั้งวง 10.0.0.0/24", "เป้าหมาย: 10.0.0.5 ไม่ใช่ทั้งหมดของ 10.0.0.0/24",
+	} {
+		for _, rules := range [][]db.AssetInterceptRule{nil, {allowRule("exact_ip", "10.0.0.5")}} {
+			if got := rootWith(text, rules...); got != "http://10.0.0.5:80" {
+				t.Errorf("%q with %d rules: root %q", text, len(rules), got)
+			}
+		}
+		if got := rootWith(text, allowRule("exact_ip", "10.0.0.9")); got != "http://10.0.0.5:80" {
+			t.Errorf("%q with a rule for another host of the network: root %q", text, got)
+		}
+	}
+	for _, text := range []string{"Target: 10.0.0.5. Do not test 10.0.0.0/24.", "Target: 10.0.0.5. Do not test the whole 10.0.0.0/24."} {
+		if got := rootOf(text); got != "" {
+			t.Errorf("%q: root %q", text, got)
 		}
 	}
 	if got := rootOf(taskText("Out of scope:\ndocs.example.org\nmail.example.org", "Target: https://shop.example.com")); got != "https://shop.example.com:443" {

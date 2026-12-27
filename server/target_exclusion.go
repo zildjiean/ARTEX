@@ -92,8 +92,8 @@ var (
 	// to use a page means not to use its host.
 	reNotUsed = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
 	// reOthers matches words that spare the addresses the text names itself: "the
-	// rest of 10.0.0.0/24".
-	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining)\b|อื่น|เหลือ`)
+	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
+	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
 	// rePluralAfter and reConjunction show that what stands behind the last name of
 	// a list is about the names before it too.
 	rePluralAfter = regexp.MustCompile(`(?i)^(?:[^\p{L}\n]*(?:are|were|both|all)\b|[ \t:*"'` + "`" + `]*(?:excluded|out[ -]of[ -]scope|off[ -]limits)\b)`)
