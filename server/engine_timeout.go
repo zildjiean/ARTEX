@@ -362,7 +362,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	met, _, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.goalSnapshot(), t.drainTriggers(), t.TargetGuard.Hooks(), emit)
 	e.EndLLMCall(t.ID)
 	if err != nil {
-		log.Printf("[deadline] task %s final planning error: %v", t.ID, err)
+		log.Printf("[deadline] task %s final planning error: %s", t.ID, runLogReason(err))
 	} else if met {
 		log.Printf("[deadline] task %s final judgment: goal met", t.ID)
 	}

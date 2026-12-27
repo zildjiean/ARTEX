@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"net"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/llmpolicy"
@@ -134,8 +137,8 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				return
 			}
 			lastErr = failed
-			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
-				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
+			if p.health.RecordCall(ctx, m.ID, true, false, failed) {
+				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", LogReason(failed))
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
@@ -175,8 +178,8 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			return llm.Message{}, "", llm.Usage{}, err
 		}
 		lastErr = err
-		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
-			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
+		if p.health.RecordCall(ctx, m.ID, false, false, err) {
+			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", LogReason(err))
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
@@ -296,16 +299,68 @@ func isHardFailure(err error) bool {
 	return false
 }
 
-// LogReason is the text of err for a log line. A refusal is named without the
-// provider's own text, which can quote the request.
-func LogReason(err error) string {
-	if llmpolicy.IsContentPolicyRefusal(err) {
-		return "content refused by the provider"
-	}
-	return trimErr(err)
+// logCodes are error codes of providers that say more than the HTTP status. The
+// first one found goes into the log.
+var logCodes = []string{
+	"insufficient_quota", "quota_exceeded", "billing_not_active", "rate_limit", "overloaded",
+	"context_length", "model_not_found", "invalid_api_key",
 }
 
-// trimErr shortens an error for logs/UI — provider bodies can be long.
+// LogReason names err for a log line by its HTTP status and kind. It never holds
+// the text of the provider, which can quote the request and so the task: that is
+// for the operator, in the task and on the LLM page.
+func LogReason(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case llmpolicy.IsContentPolicyRefusal(err):
+		return "content refused by the provider"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	reason := ""
+	if code := statusOf(err); code != 0 {
+		reason = strings.TrimSpace(fmt.Sprintf("status %d %s", code, http.StatusText(code)))
+	} else {
+		reason = errKind(err)
+	}
+	text := strings.ToLower(err.Error())
+	for _, code := range logCodes {
+		if strings.Contains(text, code) {
+			return reason + " (" + code + ")"
+		}
+	}
+	return reason
+}
+
+// errKind names an error without an HTTP status: a database or network error by
+// its code, any other by its Go type.
+func errKind(err error) string {
+	var (
+		sql   interface{ SQLState() string }
+		netw  net.Error
+		errno syscall.Errno
+	)
+	switch {
+	case errors.As(err, &sql):
+		return "database error " + sql.SQLState()
+	case errors.As(err, &errno):
+		return "system error: " + errno.Error()
+	case errors.As(err, &netw):
+		if netw.Timeout() {
+			return "network timeout"
+		}
+		return "network error"
+	}
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return fmt.Sprintf("no HTTP status, error type %T", err)
+}
+
+// trimErr shortens an error for the UI: provider bodies can be long.
 func trimErr(err error) string {
 	s := strings.TrimSpace(strings.ReplaceAll(err.Error(), "\n", " "))
 	if len(s) > 300 {

@@ -93,8 +93,8 @@ var ErrGoalDecompositionNoProvider = errors.New("goal decomposition failed: no L
 // the goal decomposition request (Anthropic stop_reason "refusal", finish_reason
 // "content_filter", or an error with a refusal code). No goal was submitted, and
 // the request is not sent to the same profile again. Callers may rerun the
-// decomposition on another profile.
-var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider; to try again, choose another LLM profile")
+// decomposition on another profile, and say where the operator can choose one.
+var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider")
 
 // ErrGoalDecompositionRefusedAfterTools is an ErrGoalDecompositionRefused whose
 // run had already called a tool, so constraints or scope may be recorded. A
