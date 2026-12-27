@@ -24,16 +24,24 @@ func startFingerprint(text string) bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_START_FINGERPRINT")), "on") && !restricted(text)
 }
 
-// rootText returns what the root is seeded from. seed is text itself, or the
-// target of the operator's exact allow rule.
-func rootText(seed, text string) string {
+// rootText returns what the root of a task with this text is seeded from. rules
+// are the targets of the operator's exact allow rules: the first one that the text
+// does not exclude goes before the target in the text.
+func rootText(text string, rules ...ruleTarget) string {
 	if !restricted(text) {
-		return seed
+		if len(rules) > 0 {
+			return rules[0].seed
+		}
+		return text
 	}
-	target, excluded := labelledTarget(text)
-	if seed != text {
-		if _, host, _, ok := parseTarget(seed); !ok || !excluded(host) {
-			return seed
+	hosts := make([]string, len(rules))
+	for i, r := range rules {
+		hosts[i] = r.host
+	}
+	target, excluded := labelledTarget(text, hosts)
+	for _, r := range rules {
+		if !excluded.rule(r) {
+			return r.seed
 		}
 	}
 	if target == nil {
@@ -151,62 +159,91 @@ var (
 	// reExcludedAfter matches what excludes the host in front of it, and not a
 	// restriction on an action: "example.com, no denial of service".
 	reExcludedAfter = regexp.MustCompile(`(?i)^[ \t"'\])*_` + "`" + `–—-]*(?:(?:is|are|was|must|should|may|can|has|which)\s+(?:not|never|no)\b|\(\s*(?:not?|never|do\s+not|don['’]?t|ไม่|ห้าม|อย่า)[^.:()\n]*\)|` +
-		`(?:(?:is|are|which|that)\s+|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
+		`(?:(?:is|are|which|that)\s+(?:(?:both|all)\s+)?|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
 		`(?:do\s+not|don['’]?t|never|no|ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*(?:test(?:ing)?|scan(?:ning|s)?|touch|access|visit|attack|ทดสอบ|สแกน|แตะต้อง|แตะ|ยุ่ง|เข้า|โจมตี|เจาะ|ยิง)\s*(?:$|[\n.,;)]))`)
-	reListed = regexp.MustCompile(`(?i)^(?:[\s,&/+|"'()\[\]*•–-]|\d{1,3}[.)]|\band\b|\bor\b|และ|หรือ|กับ)*$`)
+	reListed = regexp.MustCompile(`(?i)^(?:[\s,&/+|"'“”‘’<>()\[\]*` + "`" + `•–-]|\d{1,3}[.)]|\band\b|\bor\b|และ|หรือ|กับ)*$`)
 )
 
 // labelledTarget returns the host that an explicit label names as the target,
-// and the hosts that the text excludes.
-func labelledTarget(text string) (target *targetCandidate, excluded func(host string) bool) {
+// and what the text excludes. It looks for hosts too, whatever they look like.
+func labelledTarget(text string, hosts []string) (target *targetCandidate, excluded *exclusions) {
 	text = reScheme.ReplaceAllStringFunc(text, strings.ToLower)
 	text = reGlued.ReplaceAllString(reQuote.ReplaceAllString(text, " $0 "), "$1 $2")
-	names, parents := map[string]bool{}, map[string]bool{}
+	type reading struct {
+		gap        string // the text since the mention before
+		out, after bool   // the text before it, or behind it, excludes it
+		fromList   bool   // after comes from a later name of its list
+		labels     bool   // a label names it as the target
+		wildcard   bool   // "*." stands before it
+	}
+	mentions := hostMentions(text, hosts)
+	read := make([]reading, len(mentions))
 	var labelled []targetCandidate
 	var heading, last bool // the heading above, and the host before, exclude
-	prevEnd := 0
-	for _, c := range findTargetCandidates(text) {
-		start := max(prevEnd, c.start)
-		gap := text[prevEnd:start]
-		prevEnd = max(prevEnd, c.end)
+	prevEnd, candidateEnd := 0, 0
+	for i, m := range mentions {
+		gap := text[prevEnd:m.start]
 		line := gap[strings.LastIndexByte(gap, '\n')+1:]
 		above := gap[:len(gap)-len(line)]
-		if start > len(gap) { // the end of the line of the host before
+		if prevEnd > 0 { // the end of the line of the host before
 			_, above, _ = strings.Cut(above, "\n")
 		}
+		prevEnd = m.end
 		if above = strings.TrimSpace(above); above != "" {
 			heading = hasSign(above[strings.LastIndexByte(above, '\n')+1:], hardSigns)
 		}
-		out := hasSign(line[lastClause(line):], hardSigns) || heading && len(line) < len(gap) || last && reListed.MatchString(gap)
-		after := reExcludedAfter.MatchString(text[c.end:min(c.end+200, len(text))])
-		before := strings.ToValidUTF8(gap[max(0, len(gap)-200):], " ")
-		if !after && reHost.MatchString(c.host) && (reLabel.MatchString(before) || !out && reWeakLabel.MatchString(before)) {
-			labelled = append(labelled, c)
-			out, heading = false, false
-		}
-		last = out || after
-		if !last {
-			continue
-		}
-		if strings.HasSuffix(gap, "*.") {
-			parents[c.host] = true
-		} else if !c.partial {
-			names[c.host] = true
-		}
-	}
-	excluded = func(host string) bool {
-		if names[host] {
-			return true
-		}
-		for more := true; more; {
-			_, host, more = strings.Cut(host, ".")
-			if parents[host] {
-				return true
+		r := &read[i]
+		r.gap, r.wildcard = strings.CutSuffix(gap, "*.")
+		r.out = hasSign(line[lastClause(line):], hardSigns) || heading && len(line) < len(gap) || last && reListed.MatchString(r.gap)
+		r.after = reExcludedAfter.MatchString(text[m.end:min(m.end+200, len(text))])
+		if c := m.candidate; c != nil {
+			before := text[min(candidateEnd, m.start):m.start]
+			before = strings.ToValidUTF8(before[max(0, len(before)-200):], " ")
+			candidateEnd = m.candidateEnd
+			if !r.after && reHost.MatchString(c.host) && (reLabel.MatchString(before) || !r.out && reWeakLabel.MatchString(before)) {
+				labelled = append(labelled, *c)
+				r.labels, r.out, heading = true, false, false
 			}
 		}
-		return false
+		last = r.out || r.after
 	}
-	if i := slices.IndexFunc(labelled, func(c targetCandidate) bool { return !excluded(c.host) }); i >= 0 {
+	// "a.example.com and b.example.com are out of scope"
+	for i := len(mentions) - 2; i >= 0; i-- {
+		r, next := &read[i], read[i+1]
+		if next.after && !r.labels && !r.out && !r.after && reListed.MatchString(next.gap) &&
+			(next.fromList || reConjunction.MatchString(next.gap) || rePluralAfter.MatchString(text[mentions[i+1].end:])) {
+			r.after, r.fromList = true, true
+		}
+	}
+
+	excluded = newExclusions()
+	for i, m := range mentions {
+		r := read[i]
+		switch {
+		case !r.out && !r.after:
+			for _, name := range m.names {
+				excluded.spoken[name] = true
+			}
+			continue
+		case m.last.IsValid():
+			excluded.nets = append(excluded.nets, excludedNet{m.first, m.last, reOthers.MatchString(r.gap)})
+		case m.page != nil:
+			for _, name := range m.names {
+				excluded.pages[name] = append(excluded.pages[name], excludedPage{m.page, reNotUsed.MatchString(r.gap)})
+			}
+		}
+		if m.partial || m.page != nil && !r.out {
+			continue
+		}
+		set := excluded.names
+		if r.wildcard || m.wildcard {
+			set = excluded.parents
+		}
+		for _, name := range m.names {
+			set[name] = true
+		}
+	}
+	if i := slices.IndexFunc(labelled, func(c targetCandidate) bool { return !excluded.host(c.host) }); i >= 0 {
 		target = &labelled[i]
 	}
 	return target, excluded

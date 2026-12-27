@@ -180,7 +180,7 @@ func TestParseTargetExclusionCues(t *testing.T) {
 	}
 }
 
-func TestSeedTargetFromRulesPrefersExactAllowRule(t *testing.T) {
+func TestExactAllowTargets(t *testing.T) {
 	rules := []db.AssetInterceptRule{
 		{ID: 5, Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "www.example.com"},
 		{ID: 2, Enabled: true, Action: "allow", Kind: "domain_suffix", Pattern: "example.co.th"},
@@ -188,16 +188,22 @@ func TestSeedTargetFromRulesPrefersExactAllowRule(t *testing.T) {
 		{ID: 3, Enabled: true, Action: "block", Kind: "exact_domain", Pattern: "blocked.example"},
 		{ID: 4, Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "example.co.th"},
 	}
-	if got := seedTargetFromRules(rules); got != "https://example.co.th" {
-		t.Fatalf("seedTargetFromRules = %q, want https://example.co.th", got)
+	first := func(rules []db.AssetInterceptRule) string {
+		if r := exactAllowTargets(rules); len(r) > 0 {
+			return r[0].seed
+		}
+		return ""
 	}
-	if got := seedTargetFromRules([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "exact_ip", Pattern: "10.0.0.7"}}); got != "10.0.0.7" {
+	if got := first(rules); got != "https://example.co.th" {
+		t.Fatalf("exactAllowTargets: first is %q, want https://example.co.th", got)
+	}
+	if got := first([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "exact_ip", Pattern: "10.0.0.7"}}); got != "10.0.0.7" {
 		t.Fatalf("exact_ip: got %q", got)
 	}
-	if got := seedTargetFromRules([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "exact_url", Pattern: "http://app.local:8080/login"}}); got != "http://app.local:8080/login" {
+	if got := first([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "exact_url", Pattern: "http://app.local:8080/login"}}); got != "http://app.local:8080/login" {
 		t.Fatalf("exact_url: got %q", got)
 	}
-	if got := seedTargetFromRules([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "cidr", Pattern: "10.0.0.0/24"}}); got != "" {
+	if got := first([]db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "allow", Kind: "cidr", Pattern: "10.0.0.0/24"}}); got != "" {
 		t.Fatalf("cidr must not seed: got %q", got)
 	}
 }
