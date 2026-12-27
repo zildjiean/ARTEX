@@ -360,7 +360,7 @@ func (e *Engine) worker() {
 			switch j.kind {
 			case jobDNS:
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
-					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
+					slog.Info("[enrich] DNS lookup refused", "asset_id", j.id, "reason", refusal(err))
 				} else {
 					e.doDNS(j.id, j.arg)
 				}
@@ -404,6 +404,19 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 		}
 	}
 	return nil
+}
+
+// refusal says why a scope refused a host, without the error text, which names it.
+func refusal(err error) string {
+	if code, _, _ := strings.Cut(err.Error(), ":"); strings.HasPrefix(code, "TARGET_") && !strings.Contains(code, " ") {
+		return code // of the target gate
+	}
+	for _, reason := range []string{"not in the task scope", "not in task scope", "dns lookup", "non-public address", "invalid URL", "has no host", "not allowed in sandbox mode"} {
+		if strings.Contains(err.Error(), reason) {
+			return reason
+		}
+	}
+	return fmt.Sprintf("error type %T", err)
 }
 
 func (e *Engine) doDNS(id int64, host string) {
@@ -464,7 +477,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	if e.sandboxPolicy != nil {
 		if policy := e.sandboxPolicy(ctx); policy != nil {
 			if err := policy.CheckURL(ctx, rawURL); err != nil {
-				slog.Warn("[enrich] HTTP probe blocked by sandbox egress policy", "url", rawURL, "err", err)
+				slog.Warn("[enrich] HTTP probe blocked by sandbox egress policy", "asset_id", id, "reason", refusal(err))
 				return
 			}
 			client = sandboxClient(policy)

@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -284,14 +285,16 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	if trafficStage != nil {
 		if err := trafficStage.Commit(); err != nil {
-			warning := "archive completed, but cleaning the exclusive traffic hot store failed (the archive package can still restore it): " + err.Error()
-			log.Printf("[task-archive] task %s: %s", taskID, warning)
+			warning := "archive completed, but cleaning the exclusive traffic hot store failed (the archive package can still restore it): "
+			log.Printf("[task-archive] task %s: %s%s", taskID, warning, llmpool.ErrKind(err))
+			warning += err.Error()
 			_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 		}
 	}
 	if err := fileStage.commit(); err != nil {
-		warning := "archive completed, but cleaning the staging directory failed: " + err.Error()
-		log.Printf("[task-archive] task %s: %s", taskID, warning)
+		warning := "archive completed, but cleaning the staging directory failed: "
+		log.Printf("[task-archive] task %s: %s%s", taskID, warning, llmpool.ErrKind(err))
+		warning += err.Error()
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
 	s.engine.StopTask(taskID)

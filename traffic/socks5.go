@@ -447,7 +447,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 func (s *socks5Server) recordCapture(rec RawTCPCapture) {
 	if s.t != nil && s.t.db != nil {
 		if _, err := s.t.RecordRawTCPStream(rec, s.cfg.PreviewBytes); err != nil {
-			slog.Error("[traffic/socks5] failed to record raw tcp stream", "host", rec.Host, "port", rec.Port, "err", err)
+			slog.Error("[traffic/socks5] failed to record raw tcp stream", "port", rec.Port, "err", err)
 		}
 	}
 	if s.cfg.OnRecord != nil {

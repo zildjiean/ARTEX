@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpool"
 )
 
 // Triage through a decision model (the llama.cpp /v1/systemone contract).
@@ -362,12 +363,12 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 		slog.Info("[triage] skip: no usable existing findings", "nodes", len(nodes))
 		return DuplicateAnswer{}, false
 	}
-	slog.Info("[triage] asking", "existing", len(existing), "candidate", in.Name)
+	slog.Info("[triage] asking", "task_id", t.taskID, "intent_id", in.IntentID, "existing", len(existing))
 	ans, err := t.triage.Duplicate(ctx, TriageCandidate{
 		Name: in.Name, VulnClass: in.VulnClass, Severity: in.Severity, Summary: in.Summary,
 	}, existing)
 	if err != nil {
-		slog.Warn("[triage] client error (fail open)", "err", err)
+		slog.Warn("[triage] client error (fail open)", "task_id", t.taskID, "err", llmpool.LogReason(err))
 		return DuplicateAnswer{}, false
 	}
 	// Carry the node id of the matched finding alongside its findings-table id:

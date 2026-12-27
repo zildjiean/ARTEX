@@ -183,10 +183,10 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if len(req.ScopeDomains) > MaxScopeEntries || len(req.ScopeCIDRs) > MaxScopeEntries {
 		return fmt.Errorf("%w: more than %d scope entries", ErrBadRequest, MaxScopeEntries)
 	}
-	var d1, d2 []string
-	req.ScopeDomains, d1 = filterScope(req.ScopeDomains, canonScopeDomain)
-	req.ScopeCIDRs, d2 = filterScope(req.ScopeCIDRs, canonScopeCIDR)
-	req.droppedScope = append(d1, d2...)
+	entries := len(req.ScopeDomains) + len(req.ScopeCIDRs)
+	req.ScopeDomains = filterScope(req.ScopeDomains, canonScopeDomain)
+	req.ScopeCIDRs = filterScope(req.ScopeCIDRs, canonScopeCIDR)
+	req.droppedScope = entries - len(req.ScopeDomains) - len(req.ScopeCIDRs)
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
@@ -203,16 +203,14 @@ func ValidateExecRequest(req *ExecRequest) error {
 // never split. The panel builds scope from free-text fields, so one odd entry
 // must not fail every command: a narrower scope fails closed at the
 // deny-by-default proxy.
-func filterScope(entries []string, canon func(string) (string, bool)) (kept, dropped []string) {
-	kept = make([]string, 0, len(entries))
+func filterScope(entries []string, canon func(string) (string, bool)) []string {
+	kept := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if c, ok := canon(e); ok {
 			kept = append(kept, c)
-		} else {
-			dropped = append(dropped, e)
 		}
 	}
-	return kept, dropped
+	return kept
 }
 
 func joinedLen(entries []string) int {

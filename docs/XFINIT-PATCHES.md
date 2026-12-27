@@ -41,27 +41,37 @@ patches below.
 | X | perf(server,web): the side menu asks for the number of waiting approvals only (`GET /api/intercept/pending/count`), and the polled approval lists are a 304 while nothing changed | fork `zildjiean:perf/approval-count` | fork only, needs W. At an upstream merge keep `CountPendingIntercepts`, `interceptPendingCount` and its route, `writeJSONIfChanged` in the three list handlers of `server/intercept.go`, `web/src/lib/polled-get.ts` and `startPolling` in `web/src/lib/polling.ts` with its uses (menu, approvals, Tasks page, dashboard, task detail) |
 | Y | fix(server,web): repairs made in the reviews of upstream PRs: an exclusion in the task text holds for every candidate of the first target, also one from an allow rule; the server log has no task text and no target; a task's goal is read and written under its lock, and `goal_hash` in the task list refreshes the search and hover text after a retarget | parts of BaaRai/ARTEX#1273 and BaaRai/ARTEX#2270 | fork `zildjiean:fix/upstream-repairs`. At an upstream merge keep `server/target_exclusion.go`, `rootText` and `labelledTarget` in `server/start_target.go`, `goalSnapshot`/`setGoal` in `server/manager.go` with their uses, `llmpool.LogReason` and `runLogReason`, and `server/target_log_test.go`, `server/run_log_test.go` and `llmpool/log_reason_test.go`, which fail when a log line brings the text back |
 | Z | fix(web,server): the Tasks page acts only on tasks that the present search, filters and company show; old rows, bulk actions and open confirmations wait for the new answer, a failed search is repeated with every reload of the list, and the search folds case the same way in the page and on the server | first part as in BaaRai/ARTEX#2270 | fork `zildjiean:fix/tasks-act-on-current-rows`, needs W and Y. At an upstream merge that has #2270, take upstream's `task-list.ts` and `foldGoal`; keep the dropping of hidden tasks from the selection, `useConfirmLock` and `listCompany` in the Tasks page, and `archivesRequest` with `answered` in `_state/task-archives-panel.reducer.ts` |
+| AA | fix(server,agent,web): what QA of Y and Z left: a host that the task text excludes is not the root in more wordings, also when an allow rule names it; no log line has task text, a target or a host name; the Tasks page answers a search it can answer alone without drawing the rows twice, shows why a list did not load, and gives up a goal search after 60 s | the log lines and the missing step name are in upstream main too | fork `zildjiean:fix/qa-leftovers`, needs W, Y and Z. At an upstream merge keep `goalMark`, `namesTarget` and `reManyNames` in `server/start_target.go`, `localTaskSearch` in `web/src/lib/task-list.ts`, and `agent/log_privacy_test.go`, which with the log tests in `traffic`, `enrich`, `sandbox` and `server` fails when a log line names a host again |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `6e752d6` (patches A-X) on 2026-12-25 19:07 (UTC+7), image
+Deployed on the deployment host: `c2318b3` (patches A-Z) on 2026-12-27 22:19 (UTC+7), image
+`artex:xfinit-c2318b3`. Only the panel was recreated, about 7 seconds: Y and Z touch no runner, worker or
+proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change. Running
+intents were cut off in their model turn and went back to the queue by themselves after about 90 seconds.
+This image is no normal full build: galaxy.ansible.com was down, so `/app/artex` (with the web pages in it)
+from the unchanged build stage and the labels were put on top of `artex:xfinit-6e752d6`. Make the next one a
+normal full build. Rollback image `artex:xfinit-6e752d6`; the DB can stay. Backup with `rollback.sh`
+(`--check` passed, `--go` never run): `~/artex-backups/pre-yz-20261227`.
+
+Previous deploy: `6e752d6` (patches A-X) on 2026-12-25 19:07 (UTC+7), image
 `artex:xfinit-6e752d6`, built from `c9677b9`, which has the same tree, so the panel shows version
 `xfinit-df8ca72-12-gc9677b90`. Only the panel was recreated, about 5 seconds: W and X touch no runner,
 worker or proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change.
 Rollback image `artex:xfinit-df8ca72`; the DB can stay. Backup with `rollback.sh`:
 `~/artex-backups/pre-wx-20261225`.
 
-Previous deploy: `df8ca72` (patches A-V) on 2026-12-24 21:33 (UTC+7), image
+Before that: `df8ca72` (patches A-V) on 2026-12-24 21:33 (UTC+7), image
 `artex:xfinit-df8ca72`. Only the panel was recreated, about 4 seconds: V touches no runner, worker
 or proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change.
 The first start replaced the unchanged planner prompt (version 1 to 2); the second start did not.
 Rollback image `artex:xfinit-20bc2b7`; the DB can stay. Backup with `rollback.sh`:
 `~/artex-backups/pre-v-20261224`.
 
-Before that: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
+Earlier deploy: `20bc2b7` (patches A-U) on 2026-12-23 17:49 (UTC+7), images
 `*:xfinit-20bc2b7` for panel, runner, worker and egress proxy. Panel and runner were recreated once
 (`docker compose up -d --no-build --force-recreate artex artex-runner`), about 10 seconds. No
 migration. `.env` gained `ARTEX_COMPACTION_CONCURRENCY=2`, which needs the `docker-compose.yml` of
@@ -153,6 +163,21 @@ Deploy notes:
   intercept rules decide first, so a denied target is never seeded; a permitted target in the
   text goes before an exact allow rule; its text parser puts a URL first; the start-up
   fingerprint uses the seeded URL.
+- Patch AA: no schema change, no migration, no new setting. Like Y it decides only about the root asset of a new
+  task. New: "Test A and B are out of scope" and "Web: A, B and C are out of scope" (also "Sites:", "URLs:", "ระบบ:",
+  "The test sites") exclude every name; "Website: A, B and C are out of scope" still keeps A. "Target: A and B - out of scope" and "Target: A and B excluded: a reason" are read as both, so A gets no root; with
+  the note in brackets, or with "is", it is about B only and A keeps it. A list of names
+  without bullets below "Out of scope:" goes on behind an empty line, until a line names a target, a new heading or the
+  goal of the task; so "Out of scope:", names, an empty line and a bare name in one field give that name no root. "not
+  in scope:", "excluding:", "do not test:", "ห้ามทดสอบ:", "ห้ามแตะ:" and the like follow the same rule as "out of scope:":
+  behind a host that "Test" or "Target:" names, and with a list of hosts behind them, they are about that list, else
+  about the host in front. The price: "Test X - do not test: the payment pages" gives X no root; with a full stop or a
+  new line before "do not test" it keeps it. Logs: a line about traffic, enrichment, findings or the
+  scope of a task has the task, intent, fact or asset id, the rule ids and the cause, but no host any more; which host
+  it was is in the task. A host that is passed through after a failed interception is in no other place: only the
+  cause is logged. The first lines of the shared browser are logged without addresses and without page output.
+  Database and file errors are logged with their own text, as before. Tasks page: the lock of Z is unchanged.
+  The dropped scope entries are logged by the runner: with only the panel recreated, the old runner still names them.
 - Patch Z: no schema change, no migration, no new setting, no new request. While a search runs (250 ms after
   the last key plus the answer time, only when a listed goal is cut) the page says "Searching…", and the
   checkboxes, the bulk actions and the pause, resume, pin, archive and delete buttons of the rows are off; view and

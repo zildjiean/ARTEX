@@ -125,16 +125,18 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A symlink appearing in the working directory should be skipped instead of failing the whole archive.
-	if err := os.Symlink(regular, filepath.Join(payload, "link.txt")); err != nil {
+	if err := os.Symlink(regular, filepath.Join(payload, "shop.example.com.txt")); err != nil {
 		t.Skipf("symlink unsupported on this platform: %v", err)
 	}
 
 	archivePath := filepath.Join(dataDir, "archive.tar.zst")
 	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	sink, _ := captureLogSink(t)
 	_, _, checksum, err := writeTaskArchivePackage(archivePath, payload, snapshot)
 	if err != nil {
 		t.Fatalf("archive should skip symlink, not fail: %v", err)
 	}
+	wantPrivateLog(t, sinkText(sink), "42", "1 symlinks and 0 files")
 	extracted := filepath.Join(dataDir, "restore")
 	if err := extractTaskArchivePackage(archivePath, checksum, extracted); err != nil {
 		t.Fatal(err)
@@ -142,8 +144,8 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(extracted, "keep.txt")); err != nil || string(got) != "keep me" {
 		t.Fatalf("regular file not archived: got=%q err=%v", got, err)
 	}
-	if _, err := os.Lstat(filepath.Join(extracted, "link.txt")); !os.IsNotExist(err) {
-		t.Fatalf("symlink should have been skipped, but link.txt exists: %v", err)
+	if _, err := os.Lstat(filepath.Join(extracted, "shop.example.com.txt")); !os.IsNotExist(err) {
+		t.Fatalf("symlink should have been skipped, but it exists: %v", err)
 	}
 }
 

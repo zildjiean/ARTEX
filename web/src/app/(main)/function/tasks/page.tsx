@@ -135,6 +135,7 @@ import {
   isCurrentSearch,
   type LoadedGoal,
   loadFullGoal,
+  localTaskSearch,
   matchesTaskSearch,
   NO_TASK_SEARCH,
   shownGoal,
@@ -363,29 +364,38 @@ export default function TasksPage() {
 
   // The list has only excerpts of long goals, so the server searches the goals.
   // Until its answer is here, the rows of the previous search stay.
-  const [search, setSearch] = React.useState(NO_TASK_SEARCH);
+  const [answered, setAnswered] = React.useState(NO_TASK_SEARCH);
   // Changes only with the full goals behind the excerpts: a retarget repeats the
   // search, a poll with new activity does not.
   const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
   // A failed search is repeated after the next refresh of the list (see load).
   const [searchRetry, setSearchRetry] = React.useState(0);
+  // A search the page can answer alone holds from the first render on, so that no row is
+  // drawn as old in between.
+  const local = React.useMemo(() => localTaskSearch(query, excerpts), [query, excerpts]);
+  const search = local ?? answered;
   const searchFailedRef = React.useRef(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetry repeats a failed search.
   React.useEffect(() => {
     searchFailedRef.current = false;
+    if (local) return;
     return startTaskSearch(query, excerpts, api.searchTaskGoals, (result) => {
       searchFailedRef.current = result.error !== undefined;
-      setSearch(result);
+      setAnswered(result);
     });
-  }, [query, excerpts, searchRetry]);
+  }, [local, query, excerpts, searchRetry]);
   // The company of the rows in the list; another one was just chosen if it differs.
   const [listCompany, setListCompany] = React.useState(companyId);
+  // Why the last request for the list of a company failed; an answer clears it.
+  const [listFailure, setListFailure] = React.useState<{ companyId: typeof companyId; error: string }>();
   // While rowsStale, the rows are not the answer to the search field or the company:
   // nothing may change a task through them. A selection needs the complete answer as well.
   const rowsStale = listCompany !== companyId || !isCurrentSearch(search, query, excerpts);
   const selectionLocked = rowsStale || search.error !== undefined;
   let searchNote = "";
-  if (rowsStale) searchNote = t("Searching…");
+  if (listFailure?.companyId === companyId)
+    searchNote = t("Failed to load the task list: {error}. Trying again…", { error: listFailure.error });
+  else if (rowsStale) searchNote = t("Searching…");
   else if (search.error !== undefined) searchNote = t("Search failed: {error}. Trying again…", { error: search.error });
 
   const filtered = React.useMemo(() => {
@@ -495,6 +505,7 @@ export default function TasksPage() {
           setSearchRetry((n) => n + 1);
         }
         setListCompany(companyId);
+        setListFailure(undefined);
         if (!r) return;
         const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
         const sig = JSON.stringify(next);
@@ -503,6 +514,7 @@ export default function TasksPage() {
         lastRef.current = sig;
         dispatch({ type: "tasksLoaded", tasks: next });
       },
+      failed: (error) => setListFailure({ companyId, error: (error as Error).message }),
       delay: POLL_MS,
     });
     pollerRef.current = poller;
@@ -916,6 +928,9 @@ export default function TasksPage() {
               {selectedIds.size > 0 && (
                 <>
                   <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
+                  <span className="text-muted-foreground text-xs">
+                    {t("A search or filter removes the tasks it hides from the selection.")}
+                  </span>
                   <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selection/cleared" })}>
                     {t("Clear selection")}
                   </Button>
@@ -989,7 +1004,7 @@ export default function TasksPage() {
 
             {tasks.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t('No tasks yet. Click "New task" at the top right to start.')}
+                {(listFailure && searchNote) || t('No tasks yet. Click "New task" at the top right to start.')}
               </div>
             ) : filtered.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
@@ -1864,6 +1879,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   // The rows still answer an earlier search, filter or page: nothing may be done with them.
   const request = archivesRequest(panelState);
   const stale = panelState.answered !== request;
+  const failure = panelState.failed.request === request ? panelState.failed.error : "";
+  let staleNote = t("Searching…");
+  if (failure) staleNote = t("Failed to load the archive list: {error}", { error: failure });
   const pendingRestoreIDs = React.useRef(new Set<number>());
 
   const load = React.useCallback(async () => {
@@ -1888,6 +1906,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         if (restored) onChanged();
       }
     } catch (error) {
+      dispatch({ type: "archivesFailed", request, error: (error as Error).message });
       toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }), {
         id: "task-archives-load",
       });
@@ -2022,7 +2041,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           </Select>
           <span className="text-muted-foreground text-xs tabular-nums">{t("{count} archives", { count: total })}</span>
           <span role="status" className="text-muted-foreground text-xs">
-            {!loading && stale && t("Searching…")}
+            {!loading && (stale || failure) && staleNote}
           </span>
           {selectedArchives.length > 0 && (
             <>
@@ -2054,7 +2073,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             <Spinner />
           </div>
         ) : archives.length === 0 && stale ? (
-          <div className="flex justify-center py-20 text-muted-foreground text-sm">{t("Searching…")}</div>
+          <div className="flex justify-center py-20 text-muted-foreground text-sm">{staleNote}</div>
         ) : archives.length === 0 ? (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>

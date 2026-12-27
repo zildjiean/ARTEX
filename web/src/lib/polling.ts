@@ -41,7 +41,7 @@ export function setVisibleInterval(callback: () => unknown | Promise<unknown>, d
 }
 
 // A request without an answer after this time is given up.
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 export type Poller = {
   /** For use after a user action: drops the open requests, whose answers may

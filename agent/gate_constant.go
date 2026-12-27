@@ -868,7 +868,7 @@ func (t *ToolSet) checkGateConstantIntent(it intentItem) (shadowWarn string, err
 		if strict {
 			return "", fmt.Errorf("%s", msg)
 		}
-		slog.Warn("[gate-constant] shadow flag on add_intent", "fact_id", n.ID, "host", gp.Host, "path", gp.Path, "summary", it.Summary)
+		slog.Warn("[gate-constant] shadow flag on add_intent", "task_id", t.taskID, "worker", t.worker, "fact_id", n.ID)
 		return msg, nil
 	}
 	return "", nil

@@ -62,3 +62,15 @@ test("the rows count as current only after the answer to the present search, fil
   }
   assert.equal(current(reduce([{ type: "queryChanged", query: " " }], first)), true);
 });
+
+test("a failed load is kept for its request until an answer comes", () => {
+  const request = archivesRequest(initial);
+  const failed = reduce([{ type: "archivesFailed", request, error: "offline" }]);
+  assert.deepEqual(failed.failed, { request, error: "offline" });
+  const other = reduce([{ type: "queryChanged", query: "shop" }], failed);
+  assert.notEqual(other.failed.request, archivesRequest(other));
+  const answered = reduce([{ type: "archivesLoaded", request, items: [archive(1)], total: 1 }], failed);
+  assert.equal(answered.failed.error, "");
+  // An unchanged poll draws nothing again.
+  assert.equal(reduce([{ type: "archivesLoaded", request, items: [archive(1)], total: 1 }], answered), answered);
+});

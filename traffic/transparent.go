@@ -389,7 +389,7 @@ func (s *transparentServer) handleConn(client net.Conn) {
 			C2SData:   c2sCap.buf,
 			S2CData:   s2cCap.buf,
 		}, s.cfg.PreviewBytes); err != nil {
-			slog.Error("[traffic/transparent] failed to record raw TCP stream", "target", targetAddr, "err", err)
+			slog.Error("[traffic/transparent] failed to record raw TCP stream", "port", origPort, "err", err)
 		}
 	}
 }

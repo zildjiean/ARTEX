@@ -218,7 +218,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationStore, tools *ToolSet, before db.PlanningSnapshot, terminal harness.TerminalReason, refused bool, toolErrors []string) error {
 	after, err := ts.PlanningSnapshot(ctx)
 	if err != nil {
-		return err
+		return stepErr(planningStateUnreadable, err)
 	}
 	// No open goals: preserve direct/goalless callers without inventing work or declaring completion.
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
@@ -226,19 +226,19 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	uncovered := 0
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
-			return err
+			return stepErr(planningStateUnreadable, err)
 		}
 		if uncovered == 0 {
 			return nil
 		}
 	}
 	if after.Ready > 0 || after.Running > 0 || after.Done > before.Done {
-		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
+		return stepErr(planningStateNotSaved, ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil))
 	}
 	if w := tools.planningOutcome.get(); w != nil {
 		next, err := ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now())
 		if err == nil {
-			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+			return stepErr(planningStateNotSaved, ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next))
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}

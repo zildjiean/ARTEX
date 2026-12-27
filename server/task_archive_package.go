@@ -715,6 +715,13 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 	}
 	defer root.Close()
 	tarWriter := tar.NewWriter(encoder)
+	// Their number only: the name of a file an agent wrote can be that of a target.
+	var symlinks, irregular int
+	defer func() {
+		if symlinks+irregular > 0 {
+			log.Printf("[task-archive] task %d: %d symlinks and %d files that are not regular left out of the package (unsupported by the archive, other files unaffected)", snapshot.TaskID, symlinks, irregular)
+		}
+	}()
 	walkErr := walkTaskArchiveRoot(root, ".", func(relative string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -722,7 +729,6 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 		if relative == "." {
 			return nil
 		}
-		current := filepath.Join(payloadDir, filepath.FromSlash(relative))
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -731,13 +737,13 @@ func writeTaskArchivePackage(path, payloadDir string, snapshot *pgdb.TaskArchive
 			// The archive format supports only regular files and directories end to end (the
 			// unpacker errors out on other types), so symlinks cannot be restored. Skip rather
 			// than fail the whole package: the link target is not read (lstat, never leaves the tree) and no symlink entry is written; when a link points inside the tree, the target file itself is still walked and archived separately.
-			log.Printf("[task-archive] skipping symlink (unsupported by the archive, other files unaffected): %s", current)
+			symlinks++
 			return nil
 		}
 		if !entry.IsDir() && !info.Mode().IsRegular() {
 			// A named pipe, socket or device left by a command: opening a pipe blocks until
 			// a writer appears, tar refuses a socket, and the unpacker refuses the rest.
-			log.Printf("[task-archive] skipping a file that is not regular (unsupported by the archive): %s", current)
+			irregular++
 			return nil
 		}
 		header, err := tar.FileInfoHeader(info, "")

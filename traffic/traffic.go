@@ -662,7 +662,11 @@ type sink struct {
 // connection, but only for errors the proxy itself caused — a target that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
-	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
+	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil {
+		return
+	}
+	fault := proxyFault(err)
+	if fault == "" {
 		return
 	}
 	host := f.Request.URL.Hostname()
@@ -674,7 +678,7 @@ func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	}
 	until := time.Now().Add(passthroughTTL)
 	if _, loaded := t.pass.LoadOrStore(host, until); !loaded {
-		slog.Warn("[traffic] MITM failed, falling back to passthrough", "host", host, "ttl", passthroughTTL, "err", err)
+		slog.Warn("[traffic] MITM failed, falling back to passthrough", "ttl", passthroughTTL, "class", fault)
 	}
 }
 
@@ -701,14 +705,18 @@ func (t *Traffic) tunneling(host string) bool {
 
 // proxyCausedErr reports whether err indicates the interception layer (not the
 // target) is at fault — HTTP/2 handling, HEAD-with-body, or a protocol violation.
-func proxyCausedErr(err error) bool {
+func proxyCausedErr(err error) bool { return proxyFault(err) != "" }
+
+// proxyFault is the part of the text of a proxy-caused error that shows it, else "".
+// Unlike the whole text it never holds the URL of the request.
+func proxyFault(err error) string {
 	s := strings.ToLower(err.Error())
 	for _, p := range []string{"head request", "http2", "http/2", "protocol error", "protocol_error", "malformed"} {
 		if strings.Contains(s, p) {
-			return true
+			return p
 		}
 	}
-	return false
+	return ""
 }
 
 // record persists one exchange entirely in SQLite: metadata, bodies and the
@@ -802,15 +810,15 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	trace := t.spillTrace(lines)
 
-	// A rewritten exchange is logged by host, step and rule ids only: its URL
-	// and the error text may carry a value a rule wrote.
+	// A rewritten exchange is logged by step and rule ids only: the error text may
+	// carry a value a rule wrote. No line names the host or the URL.
 	rewritten, ruleIDs := appliedRules(lines)
 	fail := func(step string, err error) {
 		if rewritten {
-			slog.Error("[traffic] failed to record rewritten exchange", "host", host, "step", step, "rules", ruleIDs)
+			slog.Error("[traffic] failed to record rewritten exchange", "step", step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("[traffic] failed to record exchange", "url", url, "step", step, "err", err)
+		slog.Error("[traffic] failed to record exchange", "method", method, "step", step, "err", err)
 	}
 
 	tx, err := t.db.Begin()

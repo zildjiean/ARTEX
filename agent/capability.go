@@ -199,7 +199,7 @@ func (t *ToolSet) checkIntentCapabilities(it intentItem) (warning string, err er
 		if capabilityStrictEnabled() {
 			return "", fmt.Errorf("intent rejected: must declare at least one capability in gains")
 		}
-		slog.Warn("[capability] shadow flag on add_intent", "summary", it.Summary, "reason", msg)
+		slog.Warn("[capability] shadow flag on add_intent", "task_id", t.taskID, "worker", t.worker, "reason", msg)
 		if warning == "" {
 			warning = msg
 		}

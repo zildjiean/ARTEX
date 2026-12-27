@@ -1894,7 +1894,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// advice "register it again if it is distinct" is unactionable, because the
 		// retry hits the same check and is suppressed again.
 		if a.ForceRegister {
-			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
+			slog.Info("[triage] override: force_register set, registering without duplicate check", "task_id", t.taskID, "intent_id", pid(a.IntentID))
 		} else if dup, ok := t.fingerprintDuplicate(input); ok {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,

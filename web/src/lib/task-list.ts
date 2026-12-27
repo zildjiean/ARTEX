@@ -1,5 +1,6 @@
 // Helpers of the Tasks page. The task list carries only an excerpt of a long
 // goal (goal_truncated); the full text is on the server.
+import { REQUEST_TIMEOUT_MS } from "@/lib/polling";
 import type { Task } from "@/lib/types";
 
 // How long the search field must rest before the server is asked.
@@ -53,10 +54,18 @@ export function excerptKey(tasks: Task[]): string {
   return cut.length > 0 ? JSON.stringify(cut.sort(([a], [b]) => (a < b ? -1 : 1))) : "";
 }
 
-// startTaskSearch reports the search for text once: at once when no goal is an
-// excerpt (excerpts, from excerptKey, is empty), else after a pause in typing and the
-// server's answer or failure. The returned function cancels it; call it before the
-// next search.
+// localTaskSearch is the search for text when the page can answer it alone, without
+// waiting: no text, or no goal in the list is an excerpt (excerpts, from excerptKey, is
+// empty). Else undefined, and startTaskSearch asks the server.
+export function localTaskSearch(text: string, excerpts: string): TaskSearch | undefined {
+  const query = foldText(text.trim());
+  if (!query) return NO_TASK_SEARCH;
+  return excerpts ? undefined : { query, excerpts, goalIDs: NO_TASK_SEARCH.goalIDs };
+}
+
+// startTaskSearch asks the server which full goals contain text, after a pause in
+// typing, and reports its answer or failure once. No answer in REQUEST_TIMEOUT_MS is a
+// failure. The returned function cancels it; call it before the next search.
 export function startTaskSearch(
   text: string,
   excerpts: string,
@@ -65,19 +74,19 @@ export function startTaskSearch(
 ): () => void {
   const trimmed = text.trim();
   const query = foldText(trimmed);
-  if (!query || !excerpts) {
-    onResult(query ? { query, excerpts, goalIDs: new Set() } : NO_TASK_SEARCH);
-    return () => undefined;
-  }
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    searchGoals(trimmed, controller.signal)
-      .then((ids) => {
-        if (!controller.signal.aborted) onResult({ query, excerpts, goalIDs: new Set(ids) });
-      })
-      .catch((error: Error) => {
-        if (!controller.signal.aborted) onResult({ query, excerpts, goalIDs: new Set(), error: error.message });
-      });
+  const report = (goalIDs: string[], error?: string) => {
+    if (controller.signal.aborted) return;
+    clearTimeout(timer);
+    controller.abort();
+    onResult({ query, excerpts, goalIDs: new Set(goalIDs), error });
+  };
+  let timer = setTimeout(() => {
+    timer = setTimeout(() => report([], "Request timed out"), REQUEST_TIMEOUT_MS);
+    searchGoals(trimmed, controller.signal).then(
+      (ids) => report(ids),
+      (error: Error) => report([], error.message),
+    );
   }, GOAL_SEARCH_DELAY_MS);
   return () => {
     clearTimeout(timer);

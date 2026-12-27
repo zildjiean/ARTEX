@@ -90,3 +90,20 @@ func TestTaskKeepsItsTextOutOfLog(t *testing.T) {
 	}
 	wantPrivateLog(t, lines("[retarget]"), id, "retargeted")
 }
+
+// A dropped activity and the browser name what went wrong, not what the task is about.
+func TestActivityAndBrowserKeepTheTaskOutOfLog(t *testing.T) {
+	if got := browserLogLine("[1:2:ERROR:ssl.cc(1)] handshake with https://shop.example.com/s3cret failed: -101"); got != "[1:2:ERROR:ssl.cc(1)] handshake with <url> failed: -101" {
+		t.Errorf("browser line %q", got)
+	}
+	if got := browserLogLine(`[1:2:INFO:CONSOLE(1)] "s3cret", source: https://shop.example.com/a.js (1)`); got != "" {
+		t.Errorf("console line %q", got)
+	}
+
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	task.Store = f.m.pg.Exploration(1 << 40) // a task that is gone
+	sink, _ := captureLogSink(t)
+	f.e.emitActivity(task, db.Activity{Worker: "work#1", Kind: "text", Summary: "Acme login admin:s3cret on shop.example.com"})
+	wantPrivateLog(t, strings.ReplaceAll(sinkText(sink), "task "+task.ID+" ", "task "+task.ID+": "), task.ID, "SQLSTATE 23503")
+}
