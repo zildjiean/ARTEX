@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"log"
 	"strings"
@@ -347,8 +348,26 @@ func TestDecomposeGoalsEmptyReplyNamesStopReason(t *testing.T) {
 	if !errors.Is(err, ErrGoalDecompositionContract) {
 		t.Fatalf("expected ErrGoalDecompositionContract for an empty end_turn reply, got %v", err)
 	}
-	if !strings.Contains(err.Error(), `stop_reason "end_turn"`) {
+	if !strings.Contains(err.Error(), "stop_reason end_turn") {
 		t.Fatalf("error does not name the last stop reason: %v", err)
+	}
+}
+
+// A stop reason is free text of the provider: only documented ones are shown.
+func TestDecomposeGoalsHidesUnknownStopReason(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+	for stop, want := range map[string]string{"PROVIDER-FREE-TEXT": "stop_reason other", "": "stop_reason none", "length": "stop_reason length"} {
+		prov := &scriptedDecomposerProvider{turns: [][]llm.StreamEvent{refusalTurn(stop)}}
+		_, err := DecomposeGoals(t.Context(), prov, t.TempDir(), "Audit app.example.com", "", nil, guardTaskStore(t), 0, nil)
+		if !errors.Is(err, ErrGoalDecompositionContract) || !strings.Contains(err.Error(), want) {
+			t.Errorf("stop %q: err=%v, want %q", stop, err, want)
+		}
+		if strings.Contains(fmt.Sprint(err)+logBuf.String(), "PROVIDER-FREE-TEXT") {
+			t.Errorf("the provider's stop reason is shown: %v\n%s", err, logBuf.String())
+		}
 	}
 }
 

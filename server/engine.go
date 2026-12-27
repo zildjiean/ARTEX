@@ -1214,7 +1214,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		met, _, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.goalSnapshot(), triggers, t.TargetGuard.Hooks(), emit)
 		e.EndLLMCall(t.ID)
 		lastRoundEnd = time.Now()
 		// A Resume during this round cleared the recovery state, and the
@@ -1230,7 +1230,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
 		case met:
-			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
+			log.Printf("[planner] task %s judged all goals met", t.ID)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
@@ -1933,7 +1933,7 @@ func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {
 func (e *Engine) emitPollLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Repeated identical read-only polls detected (target state appears unchanged or waiting for an external reset). Please reset/restart the instance and reply with the new base URL or instructions to continue."
 	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
-	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
+	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.goalSnapshot())))
 	act.NodeID = &intentID
 	act.Worker = workerName
 	act.IsError = false
@@ -1961,7 +1961,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 	}
 	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
 	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
-	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
+	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.goalSnapshot())))
 	act.NodeID = &intentID
 	act.Worker = workerName
 	act.IsError = false
@@ -1979,7 +1979,7 @@ func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentI
 func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
 	q := "Value sweep loop detected: repeated probes returned identical HTTP responses across different inputs and a gate_constant fact was recorded. Please verify target state or supply new credentials/instructions, or let the planner switch hypothesis class."
 	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer. Without a reply within " + plannerHeartbeatInterval(t).String() + " the intent is closed as exhausted and the planner re-plans its remaining scope.)"
-	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
+	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.goalSnapshot())))
 	act.NodeID = &intentID
 	act.Worker = workerName
 	act.IsError = false

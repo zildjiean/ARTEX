@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	acperm "github.com/Autumn-27/norma/permission"
@@ -89,11 +90,16 @@ var ErrGoalDecompositionEmptyInput = errors.New("goal decomposition requires a n
 var ErrGoalDecompositionNoProvider = errors.New("goal decomposition failed: no LLM provider configured")
 
 // ErrGoalDecompositionRefused reports that the provider's safety system declined
-// the goal decomposition request (Anthropic stop_reason "refusal", or
-// finish_reason "content_filter"). The model produced no output, so the strict
-// retry is skipped: resending the same request is refused again. Callers may
-// rerun the decomposition on another provider.
-var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider")
+// the goal decomposition request (Anthropic stop_reason "refusal", finish_reason
+// "content_filter", or an error with a refusal code). No goal was submitted, and
+// the request is not sent to the same profile again. Callers may rerun the
+// decomposition on another profile.
+var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider; to try again, choose another LLM profile")
+
+// ErrGoalDecompositionRefusedAfterTools is an ErrGoalDecompositionRefused whose
+// run had already called a tool, so constraints or scope may be recorded. A
+// fresh run on another profile would record them a second time.
+var ErrGoalDecompositionRefusedAfterTools = fmt.Errorf("%w (it had already called tools, so no other profile was tried)", ErrGoalDecompositionRefused)
 
 // goalsStrictRetryPrompt is sent once when the initial goal decomposition run
 // finishes without persisting any non-empty goal via a structured set_goals
@@ -182,9 +188,18 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	}
 	// Use captureRunSession on one session so a single strict retry keeps any
 	// prior tool results (constraints/scope) and shows the model its prior output.
+	toolsCalled := false
 	captureEmit := func(r db.Activity) {
+		if r.Kind == "tool_use" {
+			toolsCalled = true
+		}
 		if emit != nil {
 			r.Worker = "planner"
+			// A refusal that arrived as an error carries the provider's own text.
+			if r.Kind == "result" && r.IsError && llmpolicy.IsContentPolicyRefusal(errors.New(r.Detail)) {
+				r.Summary = "goal decomposition refused by the provider"
+				r.Detail = r.Summary
+			}
 			emit(r)
 		}
 	}
@@ -204,12 +219,27 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		MaxTokens:    maxTokens,    // 0 = send no cap, the server's default decides
 	})
 	defer session.Close()
+	// A refusal that comes as an error ends the call too: the caller decides about
+	// another profile, not the failover below this call.
+	ctx = llmpolicy.WithStopOnRefusal(ctx)
+	refused := func(byError bool, stop string) error {
+		how := "stop_reason " + displayStopReason(stop)
+		if byError {
+			how = "answered with an error"
+		}
+		log.Printf("[goals] task %d: provider refused goal decomposition (%s, tools called=%v)", taskID, how, toolsCalled)
+		if toolsCalled {
+			return ErrGoalDecompositionRefusedAfterTools
+		}
+		return fmt.Errorf("%w (%s)", ErrGoalDecompositionRefused, how)
+	}
 
 	finalText, _, runErr := captureRunSession(ctx, session, userMsg, captureEmit)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if runErr != nil {
+	refusedByError := llmpolicy.StopsOnRefusal(ctx, runErr)
+	if runErr != nil && !refusedByError {
 		return nil, fmt.Errorf("goal decomposition failed: %w", runErr)
 	}
 	out, err := readNewGoals(ts, beforeIDs)
@@ -219,19 +249,19 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if len(out) > 0 {
 		return out, nil
 	}
-	if stop := stops.Last(); IsRefusalStop(stop) {
-		log.Printf("[goals] task %d: provider refused goal decomposition (stop_reason=%s); not retrying on the same provider", taskID, stop)
-		return nil, fmt.Errorf("%w (stop_reason %s): the model produced no output", ErrGoalDecompositionRefused, stop)
+	if stop := stops.Last(); refusedByError || IsRefusalStop(stop) {
+		return nil, refused(refusedByError, stop)
 	}
 
 	// No valid structured set_goals call succeeded on the first pass: allow
 	// exactly one strict retry before failing explicitly.
-	log.Printf("[goals] task %d: goal decomposer produced no structured set_goals tool call (stop_reason=%q); retrying once with stricter instruction", taskID, stops.Last())
+	log.Printf("[goals] task %d: goal decomposer produced no structured set_goals tool call (stop_reason=%s); retrying once with stricter instruction", taskID, displayStopReason(stops.Last()))
 	finalText, _, runErr = captureRunSession(ctx, session, goalsStrictRetryPrompt, captureEmit)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if runErr != nil {
+	refusedByError = llmpolicy.StopsOnRefusal(ctx, runErr)
+	if runErr != nil && !refusedByError {
 		return nil, fmt.Errorf("goal decomposition retry failed: %w", runErr)
 	}
 	out, err = readNewGoals(ts, beforeIDs)
@@ -242,13 +272,13 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		return out, nil
 	}
 	stop := stops.Last()
-	if IsRefusalStop(stop) {
-		return nil, fmt.Errorf("%w (stop_reason %s) on the strict retry: the model produced no output", ErrGoalDecompositionRefused, stop)
+	if refusedByError || IsRefusalStop(stop) {
+		return nil, refused(refusedByError, stop)
 	}
 	if strings.TrimSpace(finalText) != "" {
-		return nil, fmt.Errorf("%w after retry (model returned plain text instead of a structured tool call; last stop_reason %q)", ErrGoalDecompositionContract, stop)
+		return nil, fmt.Errorf("%w after retry (model returned plain text instead of a structured tool call; last stop_reason %s)", ErrGoalDecompositionContract, displayStopReason(stop))
 	}
-	return nil, fmt.Errorf("%w after retry (empty reply; last stop_reason %q)", ErrGoalDecompositionContract, stop)
+	return nil, fmt.Errorf("%w after retry (empty reply; last stop_reason %s)", ErrGoalDecompositionContract, displayStopReason(stop))
 }
 
 func existingGoalIDs(ts *db.ExplorationStore) (map[int64]struct{}, error) {

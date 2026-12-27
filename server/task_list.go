@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"hash/maphash"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -13,13 +15,19 @@ import (
 // than the list shows, and small next to goals of 10,000 characters and more.
 const goalExcerptRunes = 300
 
+// goalHashSeed makes goal_hash comparable within one run of the server. After a
+// restart clients see a change and load again.
+var goalHashSeed = maphash.MakeSeed()
+
 // excerptGoal cuts the DTO's goal to goalExcerptRunes. A cut goal ends in "…"
 // and sets goal_truncated, so no reader can take it for the whole text;
-// GET /api/tasks/{id} has the full goal.
+// GET /api/tasks/{id} has the full goal. goal_hash also changes when only the
+// missing text does, so an unchanged excerpt is not taken for an unchanged goal.
 func excerptGoal(dto *TaskDTO) {
 	n := 0
 	for i := range dto.Goal {
 		if n == goalExcerptRunes {
+			dto.GoalHash = strconv.FormatUint(maphash.String(goalHashSeed, dto.Goal), 16)
 			dto.Goal = dto.Goal[:i] + "…"
 			dto.GoalTruncated = true
 			return
@@ -35,7 +43,7 @@ func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
 	ids := []string{}
 	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
 		for _, t := range s.m.List() {
-			if strings.Contains(strings.ToLower(t.Goal), q) {
+			if strings.Contains(strings.ToLower(t.goalSnapshot()), q) {
 				ids = append(ids, t.ID)
 			}
 		}
