@@ -2,9 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -12,6 +17,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // A provider can repeat the prompt, and with it the task, in its error. The server
@@ -32,7 +39,7 @@ func TestProviderErrorTextStaysOutOfLog(t *testing.T) {
 		{"refusal", "openai: status 400: content_policy_violation: " + echo, "refused by the provider", true, false},
 		{"malformed", "openai: status 400: invalid_request_error: " + echo, "status 400 Bad Request", false, false},
 		{"key", "openai: status 401: no access for " + echo, "status 401 Unauthorized", false, true},
-		{"no status", "openai-responses: " + echo, "no HTTP status", false, true},
+		{"no status", "openai-responses: " + echo, "error type *errors.errorString", false, true},
 	} {
 		for _, way := range []string{"one profile", "pool"} {
 			t.Run(tc.name+", "+way, func(t *testing.T) {
@@ -156,5 +163,61 @@ func TestProviderErrorTextStaysOutOfLog(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A run that ends before its model call leaves nothing in the task, so the log
+// must say what failed, without the text of the error.
+func TestRunLogReasonNamesWhatFailed(t *testing.T) {
+	var syntax error
+	if syntax = json.Unmarshal([]byte("{s3cret"), new(any)); syntax == nil {
+		t.Fatal("no syntax error")
+	}
+	step := func(name string, err error) error {
+		return fmt.Errorf("s3cret: %w", &agent.StepError{Step: name, Err: err})
+	}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{step("transcript unreadable", syntax), "transcript unreadable: error type *json.SyntaxError"},
+		{step("transcript unreadable", &fs.PathError{Op: "read", Path: "s3cret", Err: syscall.EACCES}), "transcript unreadable: system error: permission denied"},
+		{errors.Join(errors.New("openai: status 401: s3cret"), step("planning state not saved", &pgconn.PgError{Code: "53100", Message: "s3cret"})),
+			"status 401 Unauthorized; planning state not saved: database error 53100"},
+		{fmt.Errorf("%w: s3cret", agent.ErrPlannerEmptyContext), agent.ErrPlannerEmptyContext.Error()},
+		{fmt.Errorf("%w: s3cret", agent.ErrSweepLoopDetected), agent.ErrSweepLoopDetected.Error()},
+		{&agent.PlanningNoProgressError{Detail: "s3cret"}, "planning made no dispatchable progress"},
+		{&taskLLMError{taskID: "1", chainExhausted: true, cause: errors.New("openai: status 402: s3cret")}, "LLM profile chain exhausted, last: status 402 Payment Required"},
+	} {
+		if got := runLogReason(c.err); got != c.want {
+			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+func TestUnreadableTranscriptIsLogged(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	if _, err := task.Store.AddIntent(map[string]any{"summary": "s3cret"}, 1, nil, "planner"); err != nil {
+		t.Fatal(err)
+	}
+	intent, token := f.e.claimNext(task, "work#1")
+	if intent == nil {
+		t.Fatal("no intent claimed")
+	}
+	store := transcript.NewStore(t.TempDir())
+	path := store.MainPath(agent.WorkerSessionID(task.Store.ID(), intent.ID))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte("{s3cret\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	prov := &goalTurnProvider{err: errors.New("must not be called")}
+	sink, _ := captureLogSink(t)
+	f.e.runIntent(context.Background(), task, "work#1", agent.NewWorker(prov, "test", t.TempDir(), store, 0, 3), intent, token, "", "")
+	logged := sinkText(sink)
+	if want := fmt.Sprintf("[worker work#1] intent %d: transcript unreadable: error type *json.SyntaxError", intent.ID); !strings.Contains(logged, want) {
+		t.Errorf("no %q in the log:\n%s", want, logged)
+	}
+	if strings.Contains(logged, "s3cret") || len(prov.maxTokens) != 0 {
+		t.Errorf("%d model calls, log:\n%s", len(prov.maxTokens), logged)
 	}
 }

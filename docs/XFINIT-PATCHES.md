@@ -172,16 +172,24 @@ Deploy notes:
   a name with a verb such as "Test" in front; a heading such as "Out of scope:" covers the lines below it. One
   difference: a bare name on the line right below an inline exclusion still counts as excluded, as before.
   "shop.example.com, a.example.org and b.example.org are out of scope" reads as a list of three, so it gives no root.
+  A colon behind the exclusion gives a reason, "docs.example.org (out of scope: vendor)", and that host stays
+  excluded. The words are about the next hosts only when these follow at once and the line names the host in front
+  as the target: "Test shop.example.com (out of scope: docs.example.org)". Without "Test" or "Target:" there is no root.
   "Only this host, not the whole 10.0.0.0/24" keeps a named 10.0.0.5. Behind a host, `ไม่อยู่ในขอบเขต` and, at
   the end of a line or a part, `ให้ข้าม` exclude it too. Not recognised, so an allow rule or a label for such a host still makes it the root:
   behind a host `ไม่รวม` and `ยกเว้น` (they mostly exclude what follows), "must be excluded", ", which is out of
   scope" and "is strictly out of scope"; ranges such as "10.0.0.1 to 10.0.0.20" and "10.0.0.*", netmasks and IPv6
   ranges; `docs[.]example[.]org`; lists joined by ";" or "as well as". "Out of scope: X" is recognised.
+  A description that ends with a rule and names no target behind it, such as "No DoS", "Do not delete data" or
+  `ห้ามลบข้อมูล`, still excludes the target at the start of the goal below, also with an allow rule for it: no root,
+  as in 6e752d6. A description that names the target itself keeps the root with an allow rule.
   Without a root the task starts all the same and the agents read the full text. Log lines about a target
   now carry only the task ID and a fixed reason; the details are in the task itself. Errors of a provider can
   repeat the prompt, so `[goals]`, `[planner]`, `[deadline]`, `[worker]`, `[task-llm]` and `[llmpool]` log only
   the HTTP status and the kind, such as "status 401 Unauthorized" (`llmpool.LogReason`, `runLogReason`); the full
-  error is in the activity of the task, and the last one of a profile on the LLM page. `goal_hash` differs after
+  error is in the activity of the task, and the last one of a profile on the LLM page. A run that fails before its
+  model call leaves nothing in the task, so the log names the step and the kind: "transcript unreadable: error type
+  *json.SyntaxError", "planning state unreadable: database error 57P01" (`agent.StepError`). `goal_hash` differs after
   each panel start, so open Tasks pages load the list once more then.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.

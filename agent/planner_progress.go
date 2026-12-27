@@ -95,6 +95,12 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 
 // Plan validates the resulting queue, not the model's final text. One immediate
 // recovery is allowed. Engine scheduling supplies later bounded recovery cycles.
+// The steps of a planning round that work on the stored state (see StepError).
+const (
+	planningStateUnreadable = "planning state unreadable"
+	planningStateNotSaved   = "planning state not saved"
+)
+
 func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (bool, string, error) {
 	if ts == nil {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
@@ -126,7 +132,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// absorbed into the failure.
 	start, err := ts.PlanningSnapshot(ctx)
 	if err != nil {
-		return false, "", err
+		return false, "", stepErr(planningStateUnreadable, err)
 	}
 	var reason string
 	for attempt := 0; attempt < 2; attempt++ {
@@ -164,13 +170,13 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	snap, queryErr := ts.PlanningSnapshot(ctx)
 	if queryErr != nil {
-		return false, reason, errors.Join(err, queryErr)
+		return false, reason, errors.Join(err, stepErr(planningStateUnreadable, queryErr))
 	}
 	// A worker/human may have supplied runnable work just after the last check.
 	if snap.Ready > 0 || snap.Running > 0 {
 		var empty *PlanningNoProgressError
 		if errors.As(err, &empty) && empty.Retryable {
-			return false, "work became available", ts.SavePlanningProgress(ctx, snap, "active", "Work became available after the empty-round check", nil)
+			return false, "work became available", stepErr(planningStateNotSaved, ts.SavePlanningProgress(ctx, snap, "active", "Work became available after the empty-round check", nil))
 		}
 		return false, reason, err // Do not hide provider/storage errors because unrelated work exists.
 	}
@@ -196,12 +202,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		saveErr = ts.SavePlanningProgress(ctx, snap, state, err.Error(), nextPtr)
 	}
 	if saveErr != nil {
-		return false, reason, errors.Join(err, saveErr)
+		return false, reason, errors.Join(err, stepErr(planningStateNotSaved, saveErr))
 	}
 	if emit != nil {
 		progress, readErr := ts.PlanningProgress(ctx)
 		if readErr != nil {
-			return false, reason, errors.Join(err, readErr)
+			return false, reason, errors.Join(err, stepErr(planningStateUnreadable, readErr))
 		}
 		raw, _ := json.Marshal(progress)
 		emit(db.Activity{Worker: "planner", Kind: "text", IsError: true, Summary: "Planning " + progress.State + ": goal unfinished and no executable work; " + err.Error(), Detail: string(raw)})

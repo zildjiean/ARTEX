@@ -3,8 +3,10 @@ package llmpool
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strings"
@@ -30,11 +32,13 @@ func TestLogReason(t *testing.T) {
 		{errors.New("openai: status 599: s3cret"), "status 599"},
 		{errors.New("openai: status 400: content_policy_violation: s3cret"), "content refused by the provider"},
 		{fmt.Errorf("%w: %v", ErrExhausted, errors.New("openai: status 503: s3cret")), "status 503 Service Unavailable"},
-		{errors.New("anthropic: overloaded: s3cret"), "no HTTP status, error type *errors.errorString (overloaded)"},
+		{errors.New("anthropic: overloaded: s3cret"), "error type *errors.errorString (overloaded)"},
 		{&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "system error: connection refused"},
 		{&net.DNSError{Name: "s3cret", Err: "no such host"}, "network error"},
 		{&net.DNSError{Name: "s3cret", IsTimeout: true}, "network timeout"},
 		{fmt.Errorf("s3cret: %w", sqlErr{}), "database error 23505"},
+		{fmt.Errorf("s3cret: %w", io.ErrUnexpectedEOF), "unexpected EOF"},
+		{fmt.Errorf("s3cret: %w", sql.ErrConnDone), "sql: connection is already closed"},
 		{fmt.Errorf("s3cret: %w", context.Canceled), "canceled"},
 		{fmt.Errorf("s3cret: %w", context.DeadlineExceeded), "timeout"},
 	} {

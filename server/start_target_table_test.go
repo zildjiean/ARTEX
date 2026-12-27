@@ -33,6 +33,16 @@ var (
 	}
 )
 
+// Exclusions with a reason behind a colon, for TestReasonBehindTheColon.
+var (
+	reasonForms = []string{"{D} ({E}: {R})", "{D} [{E}: {R}]", "{D} - {E}: {R}", "{D} – {E}: {R}", "{D}: {E}: {R}", "{D} {E}: {R}", "{D} and {M} ({E}: {R})"}
+	reasonWords = []string{"out of scope", "Out-of-scope", "excluded", "off limits", "oos", "is out of scope", "นอกขอบเขต", "อยู่นอกขอบเขต", "นอกเป้าหมาย"}
+	reasons     = []string{
+		"third party", "managed by a vendor", "production", "legal hold", "ของผู้ให้บริการ", "เป็นระบบจริง",
+		"belongs to vendor.example.net", "see https://vendor.example.net/policy", "https://vendor.example.net/policy", "vendor.example.net", "vendor.example.net owns it", "ของ vendor.example.net",
+	}
+)
+
 // ownTargets are the target forms that can be read as a part of the list next to
 // them: "shop.example.com and docs.example.org are out of scope".
 var ownTargets = []string{"{S}", "- {S}"}
@@ -85,9 +95,57 @@ func TestOrdinaryTaskTexts(t *testing.T) {
 					below := strings.Contains(exclusion, ":\n") && !strings.HasPrefix(order, "{T}") && !strings.HasPrefix(order, "- {T}")
 					bareBelow := strings.HasPrefix(order, "{X}\n{T}")
 					keeps := !slices.Contains(ownTargets, target) || !strings.ContainsAny(order, ",") && !strings.Contains(order, "and") && !strings.Contains(order, "และ") && !bareBelow
-					checkTable(t, text, keeps && !below)
+					// "shop.example.com - out of scope: docs.example.org" may give a reason, so
+					// only a target that its line names as one keeps the root.
+					list := strings.HasPrefix(exclusion, "Out of scope:") || strings.HasPrefix(exclusion, "นอกขอบเขต:")
+					named := !slices.Contains(ownTargets, target) && !strings.Contains(target, "\n")
+					unclear := list && !named && slices.Contains([]string{"{T} - {X}", "{T} ({X})", "{T} {X}"}, order)
+					checkTable(t, text, keeps && !below && !unclear)
 				}
 			}
+		}
+	}
+}
+
+// "docs.example.org (out of scope: third party)" excludes the host in front of it.
+// Only "Test shop.example.com (out of scope: docs.example.org)" is about the next
+// one. Every 97th combination keeps this quick.
+func TestReasonBehindTheColon(t *testing.T) {
+	n := 0
+	for _, order := range tableOrders {
+		for _, target := range tableTargets {
+			for _, form := range reasonForms {
+				for _, word := range reasonWords {
+					for _, reason := range reasons {
+						for _, shop := range []string{shopURL, "shop.example.com"} {
+							if n++; n%97 != 0 {
+								continue
+							}
+							exclusion := strings.NewReplacer("{E}", word, "{R}", reason).Replace(form)
+							checkTable(t, tableHosts.Replace(strings.NewReplacer("{T}", strings.ReplaceAll(target, "{S}", shop), "{X}", exclusion).Replace(order)), false)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, text := range []string{
+		"Scope:\n- {D} (out of scope: third party)\n- {S}", "Scope:\n- {D} - out of scope: managed by a vendor\n- {S}", "Scope:\n- {D} (excluded: production)\n- {S}",
+		"Scope:\n- {D} excluded: production\n- {S}", "Scope:\n- {D} off limits: legal hold\n- {S}", "Scope:\n- {D} (oos: vendor)\n- {S}",
+		"ขอบเขต:\n- {D} (นอกขอบเขต: ของผู้ให้บริการ)\n- {S}", "ขอบเขต:\n- {D} อยู่นอกขอบเขต: ของผู้ให้บริการ\n- {S}",
+		"Scope:\n- {D} (out of scope: belongs to vendor.example.net)\n- {S}", "Scope:\n- {D} (out of scope: see https://vendor.example.net/policy)\n- {S}",
+		"Scope:\n- {D} (out of scope: https://vendor.example.net/policy)\n- {S}", "Scope:\n- {D} (out of scope: vendor.example.net owns it)\n- {S}",
+		"Test {S}\n{D} (out of scope: third party)", "Test {S} (out of scope: {D}, {M})", "Target: {S} (out of scope: {D})", "Test {S} - out of scope: *.example.org",
+		"Test {S} (out of scope: `{D}`)", "ทดสอบ {S} (นอกขอบเขต: {D} และ {M})", "Target: {S} - out of scope:\n- {D}\n- {M}",
+	} {
+		for _, shop := range []string{shopURL, "shop.example.com"} {
+			checkTable(t, tableHosts.Replace(strings.ReplaceAll(text, "{S}", shop)), true)
+		}
+	}
+	// Unclear: the words may be about the host in front.
+	for _, text := range []string{"Test {D} (out of scope: belongs to vendor.example.net)", "Target: {D} (out of scope: vendor.example.net owns it)", "Target: {D} - out of scope: third party"} {
+		if got := tableRoot(tableHosts.Replace(text), "docs.example.org"); got != "" {
+			t.Errorf("%q: root %q", text, got)
 		}
 	}
 }

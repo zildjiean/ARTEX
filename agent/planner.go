@@ -591,7 +591,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	goal = effectiveGoal
 	before, err := ts.PlanningSnapshot(ctx)
 	if err != nil {
-		return false, "", err
+		return false, "", stepErr(planningStateUnreadable, err)
 	}
 	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
 	// cold_since_round stamps, and (if a threshold is hit) kick off background
