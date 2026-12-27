@@ -36,8 +36,9 @@ var (
 // Exclusions with a reason behind a colon, for TestReasonBehindTheColon.
 var (
 	reasonForms = []string{"{D} ({E}: {R})", "{D} [{E}: {R}]", "{D} - {E}: {R}", "{D} – {E}: {R}", "{D}: {E}: {R}", "{D} {E}: {R}", "{D} and {M} ({E}: {R})"}
-	reasonWords = []string{"out of scope", "Out-of-scope", "excluded", "off limits", "oos", "is out of scope", "นอกขอบเขต", "อยู่นอกขอบเขต", "นอกเป้าหมาย"}
-	reasons     = []string{
+	reasonWords = []string{"out of scope", "Out-of-scope", "excluded", "off limits", "oos", "is out of scope", "นอกขอบเขต", "อยู่นอกขอบเขต", "นอกเป้าหมาย",
+		"not in scope", "excluding", "do not test", "don't touch", "ห้ามทดสอบ", "ห้ามแตะ", "ไม่อยู่ในขอบเขต"}
+	reasons = []string{
 		"third party", "managed by a vendor", "production", "legal hold", "ของผู้ให้บริการ", "เป็นระบบจริง",
 		"belongs to vendor.example.net", "see https://vendor.example.net/policy", "https://vendor.example.net/policy", "vendor.example.net", "vendor.example.net owns it", "ของ vendor.example.net",
 	}
@@ -97,7 +98,7 @@ func TestOrdinaryTaskTexts(t *testing.T) {
 					keeps := !slices.Contains(ownTargets, target) || !strings.ContainsAny(order, ",") && !strings.Contains(order, "and") && !strings.Contains(order, "และ") && !bareBelow
 					// "shop.example.com - out of scope: docs.example.org" may give a reason, so
 					// only a target that its line names as one keeps the root.
-					list := strings.HasPrefix(exclusion, "Out of scope:") || strings.HasPrefix(exclusion, "นอกขอบเขต:")
+					list := strings.HasPrefix(exclusion, "Out of scope:") || strings.HasPrefix(exclusion, "Not in scope:") || strings.HasPrefix(exclusion, "นอกขอบเขต:")
 					named := !slices.Contains(ownTargets, target) && !strings.Contains(target, "\n")
 					unclear := list && !named && slices.Contains([]string{"{T} - {X}", "{T} ({X})", "{T} {X}"}, order)
 					checkTable(t, text, keeps && !below && !unclear)
@@ -136,6 +137,8 @@ func TestReasonBehindTheColon(t *testing.T) {
 		"Scope:\n- {D} (out of scope: belongs to vendor.example.net)\n- {S}", "Scope:\n- {D} (out of scope: see https://vendor.example.net/policy)\n- {S}",
 		"Scope:\n- {D} (out of scope: https://vendor.example.net/policy)\n- {S}", "Scope:\n- {D} (out of scope: vendor.example.net owns it)\n- {S}",
 		"Test {S}\n{D} (out of scope: third party)", "Test {S} (out of scope: {D}, {M})", "Target: {S} (out of scope: {D})", "Test {S} - out of scope: *.example.org",
+		"Test {S} (not in scope: {D})", "Test {S} - excluding: {D}, {M}", "Test {S} (do not test: {D})", "Target: {S} - do not touch:\n- {D}\n- {M}",
+		"ทดสอบ {S} (ห้ามทดสอบ: {D} และ {M})", "เป้าหมาย: {S} (ห้ามแตะ: {D})", "ทดสอบ {S} (ไม่อยู่ในขอบเขต: {D})", "Test {S}. Do not test: {D}", "Test {S}\nDo not test: the payment pages",
 		"Test {S} (out of scope: `{D}`)", "ทดสอบ {S} (นอกขอบเขต: {D} และ {M})", "Target: {S} - out of scope:\n- {D}\n- {M}",
 	} {
 		for _, shop := range []string{shopURL, "shop.example.com"} {
@@ -163,7 +166,7 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		"- {S}\n- {D} is out of scope\n- {M} is out of scope", "1. {S}\n2. {D} is out of scope", "- {S}\n- {D} (out of scope)", "- {D} is out of scope\n- {S}",
 		"ทดสอบ {S}, {D} และ {M} อยู่นอกขอบเขต", "ต้องการทดสอบ {S} และ {D} อยู่นอกขอบเขต", "ทดสอบ {S} ยกเว้น {D}, {M}", "การทดสอบ {D} และ {M} อยู่นอกขอบเขต\nทดสอบ {S}",
 		// lists over lines
-		"Out of scope:\n{D}\n{M}\n\n{S}", "Out of scope:\n- {D}\n- {M}\nTest {S}", "Out of scope:\n1. {D}\n2. {M}\n\nTest {S}", "นอกขอบเขต:\n- {D}\n- {M}\nทดสอบ {S}",
+		"Out of scope:\n- {D}\n- {M}\n\n{S}", "Out of scope:\n{D}\n\n{M}\n\nTest {S}", "Out of scope:\n- {D}\n- {M}\nTest {S}", "Out of scope:\n1. {D}\n2. {M}\n\nTest {S}", "นอกขอบเขต:\n- {D}\n- {M}\nทดสอบ {S}",
 		"Test {S}. Out of scope:\n- {D}\n- {M}", "Exclude {D},\n{M},\n{W}\nTest {S}", "Do not test {D}\n{M}\n{W}\n\nTest {S}", "Do not test {D}, {M} or {W}\n- {S}",
 		"Scope: {S}\n- {D}\n- {M}\nare out of scope", "- {D}\n- {M}\nare out of scope. Test {S}", "Test {S}\r\n{D} and {M} are out of scope\r\n{W} is out of scope",
 		// marks and words behind the names
@@ -178,6 +181,50 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 	// Nothing sets the first name apart from the list: no root is the safe answer.
 	if got := tableRoot(tableHosts.Replace("shop.example.com, {D} and {M} are out of scope"), "shop.example.com"); got != "" {
 		t.Errorf("a list of three: root %q", got)
+	}
+}
+
+// A host that the text excludes is never the root, also when an allow rule names it.
+func TestRuleNeverMakesAnExcludedHostTheRoot(t *testing.T) {
+	texts := []string{
+		// a word in front of a list that only looks like a request
+		"The test sites {D} and {M} are out of scope", "The test sites {D}, {M} and {W} are out of scope", "Our test systems {D} & {M} are off limits",
+		"The test site {D} and {M} are out of scope", "Test sites {D} and {M} are excluded", "Web: {D} and {M} are out of scope", "Web: {D}, {M} and {W} are out of scope",
+		"Websites: {D}, {M} are out of scope", "Website: {D} and {M} are out of scope", "URLs: {D} and {M} must not be tested", "Test {D} and {M} are out of scope",
+		"Target: {D} and {M} are out of scope", "The scan hosts {D} or {M} must not be touched",
+		"Target: {D} and {M} must not be tested", "Scope: {D} or {M} - out of scope", "เป้าหมาย: {D} และ {M} อยู่นอกขอบเขต", "Web: {D}, {M} must not be tested",
+		"ระบบ: {D} และ {M} อยู่นอกขอบเขต", "ระบบ: {D}, {M} และ {W} อยู่นอกขอบเขต", "เว็บไซต์: {D} กับ {M} ห้ามทดสอบ", "เว็บ: {D} และ {M} ไม่อยู่ในขอบเขต", "ระบบทดสอบ {D} และ {M} อยู่นอกขอบเขต",
+		// a list of bare names with an empty line in it
+		"Out of scope:\n{D}\n\n{M}", "Out of scope:\n\n{D}\n\n{M}\n\n\n{W}", "Out of scope:\nhttps://{D}\n\nhttps://{M}", "Do not test:\n{D}\n{M}\n\n{W}\n{F}",
+		"Out of scope:\nthe docs {D}\n\nthe mail {M}", "Excluded:\r\n{D}\r\n\r\n{M}", "Out of scope:\n{D}\nThe test site {M}",
+		"นอกขอบเขต:\n{D}\n\n{M}", "ห้ามทดสอบ:\n{D}\n{M}\n\n{W}", "ห้ามแตะ:\n\n{D}\n\n{M}",
+	}
+	for _, reason := range []string{"third party", "", "ของผู้ให้บริการ", "belongs to vendor.example.net", "vendor.example.net"} {
+		for _, word := range []string{"not in scope", "Not in scope", "excluding", "do not test", "don't test", "never touch", "ห้ามทดสอบ", "ห้ามแตะ", "ไม่อยู่ในขอบเขต"} {
+			texts = append(texts, "{D} ("+word+": "+reason+")", "{D} - "+word+": "+reason, "{D} "+word+"："+reason, "- {D} "+word+": "+reason+"\n- {M}: "+word+": "+reason)
+		}
+	}
+	for _, text := range texts {
+		text = tableHosts.Replace(text)
+		for _, full := range []string{text, "Test shop.example.com\n\n" + text, text + "\n\nTest https://shop.example.com", taskText(text, "https://shop.example.com"), taskText("Test the shop", text)} {
+			// A colon at the end of a line starts a list, which may go on.
+			checkTable(t, full, strings.Contains(full, "shop.example.com") && !strings.Contains(full, ": \n"))
+		}
+	}
+	// A note in brackets, "is" and a line of its own are about one host only.
+	for _, text := range []string{"Target: {S} and {D} (out of scope: third party)", "Target: {S} and {D} is out of scope", "Web: {S}, {D} (out of scope)", "Web: {S}\n{D} - out of scope"} {
+		checkTable(t, tableHosts.Replace(text), true)
+	}
+	// An empty line does not tell whether the next bare name is still in the list; the
+	// end of the description does.
+	list := tableHosts.Replace("Out of scope:\n{D}\n{M}")
+	if got := tableRoot(list+"\n\nshop.example.com", "shop.example.com"); got != "" {
+		t.Errorf("a bare name behind an empty line: root %q", got)
+	}
+	for _, goal := range []string{"shop.example.com", "https://shop.example.com", "Find SQL injection in https://shop.example.com"} {
+		if got := tableRoot(taskText(list, goal), "shop.example.com"); got != "shop.example.com" {
+			t.Errorf("goal %q below a list in the description: root %q", goal, got)
+		}
 	}
 }
 
