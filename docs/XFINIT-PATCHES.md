@@ -39,7 +39,7 @@ patches below.
 | V | fix(server): the server contacts and resolves nothing at task start, in any mode; the agents make the first contact under the gate of the task. `ARTEX_START_FINGERPRINT=on` brings back the start fingerprint for a text without any sign of a restriction. A text without such a sign gives its root asset as before; a text with one only from an exact allow rule or an explicit label ("Target:", "Scope:", "เป้าหมาย:"), and never a host the text excludes in words the server knows | fork `zildjiean:fix/excluded-host-contact` | fork only. `server/start_target.go` holds the rule, `server/target_fingerprint.go` stays upstream's own; at an upstream merge keep the few lines in `launchTask`, `taskText` (a blank line between description and goal), the slice bound in `parseTarget` (E, BaaRai/ARTEX#1273) the sentence about the first request in the planner prompt, and `server/prompt_refresh.go` with its call. Whenever the default planner prompt changes, add the sum of the old text there |
 | W | perf(server,web): the task list carries a 300 character excerpt of a goal (`goal_truncated`), the server searches the full goals (`GET /api/tasks/search`), an unchanged list is a 304, JSON answers of the API are gzipped, and the Tasks page never has more than two list requests open | fork `zildjiean:perf/fast-tasks-page` | fork only. The new code is in `server/task_list.go`, `server/compress.go` and `web/src/lib/task-list.ts`; at an upstream merge keep the few lines in `listTasks`, `handlerFor` and the route table, `GoalTruncated` in `server/dto.go`, `tasks` in `web/src/lib/api.ts`, and the poll effect, `search` and `GoalCell` in the Tasks page |
 | X | perf(server,web): the side menu asks for the number of waiting approvals only (`GET /api/intercept/pending/count`), and the polled approval lists are a 304 while nothing changed | fork `zildjiean:perf/approval-count` | fork only, needs W. At an upstream merge keep `CountPendingIntercepts`, `interceptPendingCount` and its route, `writeJSONIfChanged` in the three list handlers of `server/intercept.go`, `web/src/lib/polled-get.ts` and `startPolling` in `web/src/lib/polling.ts` with its uses (menu, approvals, Tasks page, dashboard, task detail) |
-| Y | fix(server,web): repairs made in the reviews of upstream PRs: an exclusion in the task text holds for every candidate of the first target, also one from an allow rule; the server log has no task text and no target; a task's goal is read and written under its lock, and `goal_hash` in the task list refreshes the search and hover text after a retarget | parts of BaaRai/ARTEX#1273 and BaaRai/ARTEX#2270 | fork `zildjiean:fix/upstream-repairs`. At an upstream merge keep `server/target_exclusion.go`, `rootText` and `labelledTarget` in `server/start_target.go`, `goalSnapshot`/`setGoal` in `server/manager.go` with their uses, and `server/target_log_test.go`, which fails when a log line brings the text back |
+| Y | fix(server,web): repairs made in the reviews of upstream PRs: an exclusion in the task text holds for every candidate of the first target, also one from an allow rule; the server log has no task text and no target; a task's goal is read and written under its lock, and `goal_hash` in the task list refreshes the search and hover text after a retarget | parts of BaaRai/ARTEX#1273 and BaaRai/ARTEX#2270 | fork `zildjiean:fix/upstream-repairs`. At an upstream merge keep `server/target_exclusion.go`, `rootText` and `labelledTarget` in `server/start_target.go`, `goalSnapshot`/`setGoal` in `server/manager.go` with their uses, `llmpool.LogReason` and `runLogReason`, and `server/target_log_test.go`, `server/run_log_test.go` and `llmpool/log_reason_test.go`, which fail when a log line brings the text back |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -131,8 +131,9 @@ Deploy notes:
   No second try after the first one called a tool: its constraints and scope are already in
   force and the operator may be editing them, so removing them is not safe, and a new run would add them again.
   If the goals were already recorded, they are used. Otherwise the error says that the provider refused and
-  that another LLM profile can be chosen. Logs, errors and the activity name a stop reason only from the
-  documented list (else `other`) and carry no text of the provider for a refusal.
+  where another LLM profile can be chosen: for the Goal Decomposer on the Agent page when it is bound to a
+  profile (a profile of the task has no effect then), else for the task. Logs, errors and the activity name a
+  stop reason only from the documented list (else `other`) and carry no text of the provider for a refusal.
   Failover for other errors and other roles is unchanged.
 - Patch E: a new task seeds from its first enabled exact allow rule (domain, IP
   or URL), else from the earliest URL, IP or domain in its description and goal. The form
@@ -162,8 +163,16 @@ Deploy notes:
   a name with a verb such as "Test" in front; a heading such as "Out of scope:" covers the lines below it. One
   difference: a bare name on the line right below an inline exclusion still counts as excluded, as before.
   "shop.example.com, a.example.org and b.example.org are out of scope" reads as a list of three, so it gives no root.
+  "Only this host, not the whole 10.0.0.0/24" keeps a named 10.0.0.5. Behind a host, `ไม่อยู่ในขอบเขต` and, at
+  the end of a line or a part, `ให้ข้าม` exclude it too. Not recognised, so an allow rule or a label for such a host still makes it the root:
+  behind a host `ไม่รวม` and `ยกเว้น` (they mostly exclude what follows), "must be excluded", ", which is out of
+  scope" and "is strictly out of scope"; ranges such as "10.0.0.1 to 10.0.0.20" and "10.0.0.*", netmasks and IPv6
+  ranges; `docs[.]example[.]org`; lists joined by ";" or "as well as". "Out of scope: X" is recognised.
   Without a root the task starts all the same and the agents read the full text. Log lines about a target
-  now carry only the task ID and a fixed reason; the details are in the task itself. `goal_hash` differs after
+  now carry only the task ID and a fixed reason; the details are in the task itself. Errors of a provider can
+  repeat the prompt, so `[goals]`, `[planner]`, `[deadline]`, `[worker]`, `[task-llm]` and `[llmpool]` log only
+  the HTTP status and the kind, such as "status 401 Unauthorized" (`llmpool.LogReason`, `runLogReason`); the full
+  error is in the activity of the task, and the last one of a profile on the LLM page. `goal_hash` differs after
   each panel start, so open Tasks pages load the list once more then.
 - Patch F: the egress audit log gains the decision `resolve_failed`; an in-scope host
   without a public address answers 502 `TARGET_RESOLVE_FAILED` instead of 403.
