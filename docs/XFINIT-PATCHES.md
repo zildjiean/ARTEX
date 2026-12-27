@@ -163,6 +163,9 @@ Deploy notes:
   a name with a verb such as "Test" in front; a heading such as "Out of scope:" covers the lines below it. One
   difference: a bare name on the line right below an inline exclusion still counts as excluded, as before.
   "shop.example.com, a.example.org and b.example.org are out of scope" reads as a list of three, so it gives no root.
+  A colon behind the exclusion gives a reason, "docs.example.org (out of scope: vendor)", and that host stays
+  excluded. The words are about the next hosts only when these follow at once and the line names the host in front
+  as the target: "Test shop.example.com (out of scope: docs.example.org)". Without "Test" or "Target:" there is no root.
   "Only this host, not the whole 10.0.0.0/24" keeps a named 10.0.0.5. Behind a host, `ไม่อยู่ในขอบเขต` and, at
   the end of a line or a part, `ให้ข้าม` exclude it too. Not recognised, so an allow rule or a label for such a host still makes it the root:
   behind a host `ไม่รวม` and `ยกเว้น` (they mostly exclude what follows), "must be excluded", ", which is out of

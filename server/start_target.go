@@ -163,7 +163,7 @@ var (
 	// reExcludedAfter matches what excludes the host in front of it, and not a
 	// restriction on an action: "example.com, no denial of service".
 	reExcludedAfter = regexp.MustCompile(`(?i)^[ \t"'\])*_|:` + "`" + `–—-]*(?:(?:is|are|was|must|should|may|can|has|which)\s+(?:not|never|no)\b|\(\s*(?:not?|never|do\s+not|don['’]?t|ไม่|ห้าม|อย่า)[^.:()\n]*\)|` +
-		`(?:(?:is|are|which|that)\s+(?:(?:both|all)\s+)?|อยู่|เป็น|\(\s*)?(?:excluded|out\s+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ไม่อยู่ใน(?:ขอบเขต|เป้าหมาย)|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
+		`(?:[(\[]\s*)?(?:(?:is|are|which|that)\s+(?:(?:both|all)\s+)?|อยู่|เป็น)?(?:excluded|out[\s-]+of|off[\s-]limits|oos\b|cancel|forbidden|prohibited|นอก|ไม่อยู่ใน(?:ขอบเขต|เป้าหมาย)|ต้องห้าม|ไม่ใช่เป้าหมาย)|` +
 		`(?:ให้ข้าม|(?:do\s+not|don['’]?t|never|no|ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*(?:test(?:ing)?|scan(?:ning|s)?|touch|access|visit|attack|ทดสอบ|สแกน|แตะต้อง|แตะ|ยุ่ง|เข้า|โจมตี|เจาะ|ยิง))\s*(?:$|[\n.,;)]))`)
 	reListed = regexp.MustCompile(`(?i)^(?:[\s,&/+|"'“”‘’<>()\[\]*` + "`" + `•–-]|\d{1,3}[.)]|\band\b|\bor\b|และ|หรือ|กับ)*$`)
 	// reListedBefore matches what joins two names of one list on one line. It is
@@ -182,8 +182,13 @@ var (
 	reLabelBehind = regexp.MustCompile(`(?i)(?:\b(?:in|within)\s+scope|\b(?:is|are)\s[^.;:]*\b(?:targets?|scope)|(?:ใน|เป็น|คือ)(?:ขอบเขต|เป้าหมาย))[\s.,)*|]*$`)
 	reLineEnd     = regexp.MustCompile(`^/?[ \t.]*(?:\r?\n|$)`)
 	reBullet      = regexp.MustCompile(`^\s*(?:[*•–-]|\d{1,3}[.)])`)
-	// reScopeColon matches an exclusion that starts a list of its own.
-	reScopeColon = regexp.MustCompile(`(?i)^[ \t(:–-]*(?:excluded|excluding|out[ -]of[ -]scope|oos|off[ -]limits|(?:อยู่)?นอกขอบเขต|(?:อยู่)?นอกเป้าหมาย)[ \t]*[:：]`)
+	// reScopeColon matches an exclusion with a colon behind a host. What follows is a
+	// list of its own, "Test shop.example.com (out of scope: docs.example.org)", or
+	// the reason why that host is excluded, "docs.example.org (out of scope: vendor)".
+	reScopeColon = regexp.MustCompile(`(?i)^[ \t(\[:–-]*(?:excluded|excluding|out[ -]of[ -]scope|oos|off[ -]limits|(?:อยู่)?นอกขอบเขต|(?:อยู่)?นอกเป้าหมาย)[ \t]*[:：]`)
+	// reNameEnds matches what may stand behind a host of a list: "out of scope:
+	// vendor.example.net owns it" is no list.
+	reNameEnds = regexp.MustCompile(`(?i)^[ \t"'“”‘’*` + "`" + `]*(?:$|[\r\n,.;&/+)\]|]|(?:and|or)\b|และ|หรือ|กับ)`)
 	// reGoesOn matches a line that ends, or a next one that starts, inside a list.
 	reGoesOn = regexp.MustCompile(`(?i)(?:[,&/+]|\b(?:and|or)\b|และ|หรือ|กับ)[ \t]*\r?\n|\n\s*(?:&|(?:and|or)\b|และ|หรือ|กับ)`)
 )
@@ -242,7 +247,15 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 		rest := text[m.end:min(m.end+200, len(text))]
 		r.above = reAreBelow.MatchString(rest)
 		if loc := reExcludedAfter.FindStringIndex(rest); loc != nil {
-			r.after = !reScopeColon.MatchString(rest) // "(out of scope: docs.example.org)" is about the next name
+			r.after = true
+			if colon := reScopeColon.FindString(rest); colon != "" && i+1 < len(mentions) {
+				// It is about the next names only when they follow at once and the text names
+				// this host as the target. In doubt it is about this host.
+				next := mentions[i+1]
+				between := strings.TrimSuffix(text[min(m.end+len(colon), next.start):next.start], "*.")
+				named := reNamesTarget.MatchString(line[lastClause(line):]) || reLabel.MatchString(line)
+				r.after = !(named && reListed.MatchString(between) && reNameEnds.MatchString(text[next.end:]))
+			}
 		}
 		r.after = r.after || r.above
 		if c := m.candidate; c != nil {
