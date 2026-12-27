@@ -30,6 +30,8 @@ export type TaskArchivesPanelState = {
   selected: Set<number>;
   /** The request (archivesRequest) that the rows in the list answer; "" before the first answer. */
   answered: string;
+  /** The last request that failed, and why; an answer clears it. */
+  failed: { request: string; error: string };
 };
 
 export type TaskArchivesPanelAction =
@@ -37,6 +39,7 @@ export type TaskArchivesPanelAction =
   | ListAction<TaskArchive>
   | SelectionAction<number>
   | { type: "archivesLoaded"; request: string; items: TaskArchive[]; total: number }
+  | { type: "archivesFailed"; request: string; error: string }
   | { type: "queryChanged"; query: string }
   | { type: "stateFilterChanged"; state: string }
   | { type: "archiveSelectionToggled"; id: number; checked: boolean };
@@ -47,6 +50,7 @@ export const initialTaskArchivesPanelState: TaskArchivesPanelState = {
   list: createList(),
   selected: new Set(),
   answered: "",
+  failed: { request: "", error: "" },
 };
 
 /** Identifies what the panel asks for now: search, state filter and page. */
@@ -81,10 +85,16 @@ export function taskArchivesPanelReducer(
       // The answer to an earlier search, filter or page.
       if (action.request !== archivesRequest(state)) return state;
       return setSlice(
-        taskArchivesPanelReducer(state, { type: "list/loaded", items: action.items, total: action.total }),
-        "answered",
-        action.request,
+        setSlice(
+          taskArchivesPanelReducer(state, { type: "list/loaded", items: action.items, total: action.total }),
+          "answered",
+          action.request,
+        ),
+        "failed",
+        initialTaskArchivesPanelState.failed,
       );
+    case "archivesFailed":
+      return { ...state, failed: { request: action.request, error: action.error } };
     case "queryChanged":
       // Every filter change sends the user back to the first page.
       if (action.query === state.filters.query) return state;

@@ -2,6 +2,7 @@ import {
   excerptKey,
   isCurrentSearch,
   loadFullGoal,
+  localTaskSearch,
   matchesTaskSearch,
   NO_TASK_SEARCH,
   shownGoal,
@@ -44,7 +45,9 @@ const before = (text) => {
 };
 const run = (text, tasks, search) =>
   new Promise((resolve) => {
-    startTaskSearch(text, excerptKey(tasks), search, resolve);
+    const local = localTaskSearch(text, excerptKey(tasks));
+    if (local) resolve(local);
+    else startTaskSearch(text, excerptKey(tasks), search, resolve);
   });
 
 test("the search finds the same tasks as with full goals in the list", async () => {
@@ -111,6 +114,39 @@ test("no request without a query or without an excerpt in the list", async () =>
   assert.equal(await run("  ", listed, assert.fail), NO_TASK_SEARCH);
   const search = await run("api", [listed[1]], assert.fail);
   assert.equal(matchesTaskSearch(listed[1], search), true);
+});
+
+test("a search the page can answer alone is current at once", () => {
+  assert.equal(localTaskSearch(" ", excerptKey(listed)), NO_TASK_SEARCH);
+  const search = localTaskSearch(" API ", "");
+  assert.equal(isCurrentSearch(search, " API ", ""), true);
+  assert.equal(matchesTaskSearch(listed[1], search), true);
+  assert.equal(localTaskSearch("api", excerptKey(listed)), undefined);
+});
+
+test("a goal search without an answer fails after a minute, once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const results = [];
+  let answer;
+  let signal;
+  startTaskSearch(
+    "zebra",
+    excerptKey(listed),
+    (_, s) => {
+      signal = s;
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    },
+    (r) => results.push(r.error),
+  );
+  t.mock.timers.tick(250);
+  t.mock.timers.tick(59_999);
+  assert.deepEqual([results, signal.aborted], [[], false]);
+  t.mock.timers.tick(1);
+  answer(["t1"]);
+  await new Promise(setImmediate);
+  assert.deepEqual([results, signal.aborted], [["Request timed out"], true]);
 });
 
 test("a failed goal search is reported and still matches the other fields", async () => {
