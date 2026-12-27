@@ -127,10 +127,12 @@ import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type Poller, setVisibleInterval, startPolling } from "@/lib/polling";
+import { selectionReducer } from "@/lib/reducers/selection";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import {
   excerptKey,
   GOAL_HOVER_DELAY_MS,
+  isCurrentSearch,
   type LoadedGoal,
   loadFullGoal,
   matchesTaskSearch,
@@ -163,7 +165,11 @@ import {
   initialConcurrencySettingsDialogState,
 } from "./_state/concurrency-settings-dialog.reducer";
 import { createTaskSheetReducer, initialCreateTaskSheetState } from "./_state/create-task-sheet.reducer";
-import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
+import {
+  archivesRequest,
+  initialTaskArchivesPanelState,
+  taskArchivesPanelReducer,
+} from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
@@ -310,7 +316,7 @@ export default function TasksPage() {
   const [state, dispatch] = React.useReducer(tasksPageReducer, undefined, () =>
     initTasksPageState(Math.floor(Date.now() / 1000)),
   );
-  const { tasks, nowSec, selectedIds } = state;
+  const { tasks, nowSec } = state;
   const { items: categories, loaded: categoriesLoaded } = state.categories;
   const { query, status: statusFilter, category: categoryFilter, hydrated: filtersHydrated } = state.filters;
   const { page, size: pageSize } = state.pagination;
@@ -361,17 +367,26 @@ export default function TasksPage() {
   // Changes only with the full goals behind the excerpts: a retarget repeats the
   // search, a poll with new activity does not.
   const excerpts = React.useMemo(() => excerptKey(tasks), [tasks]);
-  React.useEffect(
-    () =>
-      startTaskSearch(query, excerpts, api.searchTaskGoals, setSearch, (error, partial) => {
-        // A failed repeat after a list refresh keeps the good result.
-        setSearch((current) => (current.query === partial.query ? current : partial));
-        toast.error(t("Search failed: {error}. Please retype and try again.", { error: error.message }), {
-          id: "task-goal-search",
-        });
-      }),
-    [query, excerpts],
-  );
+  // A failed search is repeated after the next refresh of the list (see load).
+  const [searchRetry, setSearchRetry] = React.useState(0);
+  const searchFailedRef = React.useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: searchRetry repeats a failed search.
+  React.useEffect(() => {
+    searchFailedRef.current = false;
+    return startTaskSearch(query, excerpts, api.searchTaskGoals, (result) => {
+      searchFailedRef.current = result.error !== undefined;
+      setSearch(result);
+    });
+  }, [query, excerpts, searchRetry]);
+  // The company of the rows in the list; another one was just chosen if it differs.
+  const [listCompany, setListCompany] = React.useState(companyId);
+  // While rowsStale, the rows are not the answer to the search field or the company:
+  // nothing may change a task through them. A selection needs the complete answer as well.
+  const rowsStale = listCompany !== companyId || !isCurrentSearch(search, query, excerpts);
+  const selectionLocked = rowsStale || search.error !== undefined;
+  let searchNote = "";
+  if (rowsStale) searchNote = t("Searching…");
+  else if (search.error !== undefined) searchNote = t("Search failed: {error}. Trying again…", { error: search.error });
 
   const filtered = React.useMemo(() => {
     return tasks.filter((t) => {
@@ -413,7 +428,18 @@ export default function TasksPage() {
     [ordered, page, pageSize],
   );
 
-  // Multi-select delete: the selection survives paging/filter changes and only shrinks when a task truly disappears (deleted or no longer returned by the backend).
+  // The selection survives paging, but a task that the search or a filter hides leaves it, so that no
+  // bulk action hits a task that is not in the list. While selectionLocked it waits for the answer.
+  const selectedIds = React.useMemo(
+    () =>
+      selectionLocked
+        ? state.selectedIds
+        : selectionReducer(state.selectedIds, { type: "selection/pruned", keep: filtered.map((task) => task.id) }),
+    [filtered, selectionLocked, state.selectedIds],
+  );
+  React.useEffect(() => {
+    if (selectedIds !== state.selectedIds) dispatch({ type: "selection/pruned", keep: selectedIds });
+  }, [selectedIds, state.selectedIds]);
   const toggleSelected = React.useCallback((id: string, checked: boolean) => {
     dispatch({ type: "taskSelectionToggled", id, checked });
   }, []);
@@ -463,6 +489,12 @@ export default function TasksPage() {
     const poller = startPolling({
       ask: (signal) => api.tasks(companyId, lastRef.current ? etagRef.current : "", signal),
       apply: (r) => {
+        // Also after an empty answer: the search failed, not the list.
+        if (searchFailedRef.current) {
+          searchFailedRef.current = false;
+          setSearchRetry((n) => n + 1);
+        }
+        setListCompany(companyId);
         if (!r) return;
         const next = r.tasks.map((t) => (t.id === r.active ? { ...t, active: true } : t));
         const sig = JSON.stringify(next);
@@ -878,6 +910,9 @@ export default function TasksPage() {
               <span className="text-muted-foreground text-xs tabular-nums">
                 {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
               </span>
+              <span role="status" className="text-muted-foreground text-xs">
+                {searchNote}
+              </span>
               {selectedIds.size > 0 && (
                 <>
                   <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
@@ -888,7 +923,7 @@ export default function TasksPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={batchControlling !== null}
+                      disabled={selectionLocked || batchControlling !== null}
                       onClick={() => void controlSelectedTasks("pause", pausableTaskIDs)}
                     >
                       {batchControlling === "pause" ? (
@@ -903,7 +938,7 @@ export default function TasksPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={batchControlling !== null}
+                      disabled={selectionLocked || batchControlling !== null}
                       onClick={() => void controlSelectedTasks("resume", resumableTaskIDs)}
                     >
                       {batchControlling === "resume" ? (
@@ -916,10 +951,11 @@ export default function TasksPage() {
                   )}
                   {archivableTaskIDs.length > 0 && (
                     <ArchiveConfirmDialog
-                      count={archivableTaskIDs.length}
+                      ids={archivableTaskIDs}
+                      locked={selectionLocked}
                       onConfirm={archiveSelectedTasks}
                       trigger={
-                        <Button size="sm" variant="outline">
+                        <Button size="sm" variant="outline" disabled={selectionLocked}>
                           <ArchiveIcon data-icon="inline-start" />
                           {t("Archive {count}", { count: archivableTaskIDs.length })}
                         </Button>
@@ -928,11 +964,12 @@ export default function TasksPage() {
                   )}
                   <MoveTasksCategoryDialog
                     categories={categories}
-                    count={selectedIds.size}
+                    ids={[...selectedIds]}
                     moving={movingCategory}
+                    disabled={selectionLocked}
                     onMove={moveSelectedTasksCategory}
                   />
-                  <BulkDeleteTasksDialog ids={[...selectedIds]} onDelete={deleteTasks} />
+                  <BulkDeleteTasksDialog ids={[...selectedIds]} disabled={selectionLocked} onDelete={deleteTasks} />
                 </>
               )}
               <ConcurrencySettingsDialog />
@@ -956,7 +993,7 @@ export default function TasksPage() {
               </div>
             ) : filtered.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t("No matching tasks.")}
+                {searchNote || t("No matching tasks.")}
               </div>
             ) : (
               <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
@@ -965,6 +1002,7 @@ export default function TasksPage() {
                     <TableHead className="w-10">
                       <Checkbox
                         checked={headerChecked}
+                        disabled={selectionLocked}
                         onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
                         aria-label={t("Select all tasks on this page")}
                       />
@@ -1027,7 +1065,9 @@ export default function TasksPage() {
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
+                      stale={rowsStale}
                       selected={selectedIds.has(task.id)}
+                      selectionLocked={selectionLocked}
                       onSelectedChange={toggleSelected}
                     />
                   ))}
@@ -1249,7 +1289,9 @@ const TaskRow = React.memo(function TaskRow({
   onRename,
   onTogglePinned,
   onArchive,
+  stale,
   selected,
+  selectionLocked,
   onSelectedChange,
 }: {
   task: Task;
@@ -1259,7 +1301,10 @@ const TaskRow = React.memo(function TaskRow({
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
+  /** The row is left from an older search: no action on the task. */
+  stale: boolean;
   selected: boolean;
+  selectionLocked: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
 }) {
   return (
@@ -1267,6 +1312,7 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell>
         <Checkbox
           checked={selected}
+          disabled={selectionLocked}
           onCheckedChange={(checked) => onSelectedChange(task.id, checked === true)}
           aria-label={t("Select task {id}", { id: task.id })}
         />
@@ -1378,10 +1424,10 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
-          <TaskControlButton task={task} onControl={onControl} />
-          <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
-          <TaskArchiveAction task={task} onArchive={onArchive} />
-          <DeleteTaskDialog task={task} onDelete={onDelete} />
+          <TaskControlButton task={task} disabled={stale} onControl={onControl} />
+          <TaskPinAction task={task} disabled={stale} onTogglePinned={onTogglePinned} />
+          <TaskArchiveAction task={task} disabled={stale} onArchive={onArchive} />
+          <DeleteTaskDialog task={task} disabled={stale} onDelete={onDelete} />
         </div>
       </TableCell>
     </TableRow>
@@ -1488,7 +1534,15 @@ function taskPinIcon(pinning: boolean, pinned: boolean) {
   return <PinIcon />;
 }
 
-function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (task: Task) => Promise<void> }) {
+function TaskPinAction({
+  task,
+  disabled,
+  onTogglePinned,
+}: {
+  task: Task;
+  disabled: boolean;
+  onTogglePinned: (task: Task) => Promise<void>;
+}) {
   const [pinning, setPinning] = React.useState(false);
   const pinned = taskIsPinned(task);
 
@@ -1497,7 +1551,7 @@ function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (
       type="button"
       variant="ghost"
       size="icon"
-      disabled={pinning}
+      disabled={disabled || pinning}
       aria-label={pinned ? t("Unpin task #{id}", { id: task.id }) : t("Pin task #{id}", { id: task.id })}
       title={pinned ? t("Unpin") : t("Pin")}
       onClick={async () => {
@@ -1525,9 +1579,11 @@ function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
 // so every row's action column keeps a consistent width and buttons don't jump around with status.
 function TaskControlButton({
   task,
+  disabled,
   onControl,
 }: {
   task: Task;
+  disabled: boolean;
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
 }) {
   const [pending, setPending] = React.useState(false);
@@ -1539,7 +1595,7 @@ function TaskControlButton({
       variant="ghost"
       aria-label={label}
       title={action ? label : t("Cannot pause or resume in this state")}
-      disabled={!action || pending}
+      disabled={disabled || !action || pending}
       onClick={async () => {
         if (!action) return;
         setPending(true);
@@ -1566,17 +1622,38 @@ function archiveBlockReason(task: Task): string {
   return "";
 }
 
+// useConfirmLock locks the button of an open confirmation while the rows behind it are not
+// current (locked), and for good when its tasks are no longer those it was opened with.
+function useConfirmLock(open: boolean, ids: (string | number)[], locked: boolean): boolean {
+  const key = [...ids].sort().join(",");
+  const [openedKey, setOpenedKey] = React.useState<string | null>(null);
+  if (open !== (openedKey !== null)) setOpenedKey(open ? key : null);
+  return open && (locked || (openedKey !== null && openedKey !== key));
+}
+
+function ConfirmLockNote({ show }: { show: boolean }) {
+  return (
+    <p role="status" className="text-destructive text-sm empty:hidden">
+      {show && t("The list behind this window has changed. Close it and check your selection.")}
+    </p>
+  );
+}
+
 function ArchiveConfirmDialog({
-  count,
+  ids,
+  locked,
   trigger,
   onConfirm,
 }: {
-  count: number;
+  ids: string[];
+  locked: boolean;
   trigger: React.ReactNode;
   onConfirm: () => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
+  const count = ids.length;
+  const changed = useConfirmLock(open, ids, locked) && !pending;
   return (
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>
@@ -1589,10 +1666,11 @@ function ArchiveConfirmDialog({
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <ConfirmLockNote show={changed} />
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
-            disabled={pending}
+            disabled={pending || changed}
             onClick={async (event) => {
               event.preventDefault();
               setPending(true);
@@ -1613,13 +1691,21 @@ function ArchiveConfirmDialog({
   );
 }
 
-function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: Task) => Promise<void> }) {
+function TaskArchiveAction({
+  task,
+  disabled,
+  onArchive,
+}: {
+  task: Task;
+  disabled: boolean;
+  onArchive: (task: Task) => Promise<void>;
+}) {
   const reason = archiveBlockReason(task);
   const trigger = (
     <Button
       size="icon"
       variant="ghost"
-      disabled={Boolean(reason)}
+      disabled={disabled || Boolean(reason)}
       aria-label={t("Archive task #{id}", { id: task.id })}
     >
       <ArchiveIcon />
@@ -1635,7 +1721,7 @@ function TaskArchiveAction({ task, onArchive }: { task: Task; onArchive: (task: 
       </Tooltip>
     );
   }
-  return <ArchiveConfirmDialog count={1} trigger={trigger} onConfirm={() => onArchive(task)} />;
+  return <ArchiveConfirmDialog ids={[task.id]} locked={disabled} trigger={trigger} onConfirm={() => onArchive(task)} />;
 }
 
 const ARCHIVE_PROCESSING_STATES = new Set<TaskArchiveState>([
@@ -1708,15 +1794,23 @@ function archiveDate(value?: string): string {
 
 function ArchiveDeleteDialog({
   archives,
+  locked,
   onConfirm,
   trigger,
 }: {
   archives: TaskArchive[];
+  locked: boolean;
   onConfirm: () => Promise<void>;
   trigger: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
+  const changed =
+    useConfirmLock(
+      open,
+      archives.map((archive) => archive.id),
+      locked,
+    ) && !pending;
   const rows = archives.reduce((sum, archive) => sum + archiveDataTotal(archive), 0);
   const bytes = archives.reduce((sum, archive) => sum + archive.compressed_size, 0);
   return (
@@ -1734,11 +1828,12 @@ function ArchiveDeleteDialog({
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <ConfirmLockNote show={changed} />
         <AlertDialogFooter>
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={pending}
+            disabled={pending || changed}
             onClick={async (event) => {
               event.preventDefault();
               setPending(true);
@@ -1766,6 +1861,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const { items: archives, total, loaded } = panelState.list;
   const loading = !loaded;
   const { selected } = panelState;
+  // The rows still answer an earlier search, filter or page: nothing may be done with them.
+  const request = archivesRequest(panelState);
+  const stale = panelState.answered !== request;
   const pendingRestoreIDs = React.useRef(new Set<number>());
 
   const load = React.useCallback(async () => {
@@ -1776,7 +1874,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         q: query.trim(),
         state: stateFilter === "all" ? undefined : stateFilter,
       });
-      dispatch({ type: "list/loaded", items: result.items, total: result.total });
+      dispatch({ type: "archivesLoaded", request, items: result.items, total: result.total });
       const pending = [...pendingRestoreIDs.current];
       if (pending.length > 0) {
         const states = await Promise.allSettled(pending.map((id) => api.taskArchive(id)));
@@ -1790,11 +1888,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
         if (restored) onChanged();
       }
     } catch (error) {
-      toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }));
+      toast.error(t("Failed to load the archive list: {error}", { error: (error as Error).message }), {
+        id: "task-archives-load",
+      });
     } finally {
       dispatch({ type: "list/loadFinished" });
     }
-  }, [onChanged, page, pageSize, query, stateFilter]);
+  }, [onChanged, page, pageSize, query, request, stateFilter]);
 
   React.useEffect(() => {
     void load();
@@ -1921,11 +2021,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </SelectContent>
           </Select>
           <span className="text-muted-foreground text-xs tabular-nums">{t("{count} archives", { count: total })}</span>
+          <span role="status" className="text-muted-foreground text-xs">
+            {!loading && stale && t("Searching…")}
+          </span>
           {selectedArchives.length > 0 && (
             <>
               <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedArchives.length })}</span>
               {restorable.length > 0 && (
-                <Button size="sm" variant="outline" onClick={() => void restoreMany(restorable)}>
+                <Button size="sm" variant="outline" disabled={stale} onClick={() => void restoreMany(restorable)}>
                   <Undo2Icon data-icon="inline-start" />
                   {t("Restore {count}", { count: restorable.length })}
                 </Button>
@@ -1933,9 +2036,10 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
               {deletable.length > 0 && (
                 <ArchiveDeleteDialog
                   archives={deletable}
+                  locked={stale}
                   onConfirm={() => deleteMany(deletable)}
                   trigger={
-                    <Button size="sm" variant="destructive">
+                    <Button size="sm" variant="destructive" disabled={stale}>
                       <Trash2Icon data-icon="inline-start" />
                       {t("Permanently delete {count}", { count: deletable.length })}
                     </Button>
@@ -1949,6 +2053,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           <div className="flex justify-center py-20">
             <Spinner />
           </div>
+        ) : archives.length === 0 && stale ? (
+          <div className="flex justify-center py-20 text-muted-foreground text-sm">{t("Searching…")}</div>
         ) : archives.length === 0 ? (
           <Empty className="mx-4 border border-dashed lg:mx-6">
             <EmptyHeader>
@@ -1965,6 +2071,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead className="w-10">
                   <Checkbox
                     checked={selectedAll || (selectedSome ? "indeterminate" : false)}
+                    disabled={stale}
                     onCheckedChange={(checked) =>
                       dispatch(
                         checked === true
@@ -1995,7 +2102,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell>
                       <Checkbox
                         checked={selected.has(archive.id)}
-                        disabled={processing}
+                        disabled={stale || processing}
                         onCheckedChange={(checked) =>
                           dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
                         }
@@ -2068,6 +2175,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                           <Button
                             size="icon"
                             variant="ghost"
+                            disabled={stale}
                             onClick={() => void retry(archive)}
                             aria-label={t("Retry archive operation")}
                             title={t("Retry")}
@@ -2079,6 +2187,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                           <Button
                             size="icon"
                             variant="ghost"
+                            disabled={stale}
                             onClick={() => void restoreMany([archive])}
                             aria-label={t("Restore task")}
                             title={t("Restore task")}
@@ -2089,11 +2198,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         {canDelete && (
                           <ArchiveDeleteDialog
                             archives={[archive]}
+                            locked={stale}
                             onConfirm={() => deleteMany([archive])}
                             trigger={
                               <Button
                                 size="icon"
                                 variant="ghost"
+                                disabled={stale}
                                 aria-label={t("Permanently delete archive")}
                                 title={t("Permanently delete")}
                               >
@@ -2267,13 +2378,16 @@ function DeleteOptionFields({
 
 function DeleteTaskDialog({
   task,
+  disabled,
   onDelete,
 }: {
   task: Task;
+  disabled: boolean;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const changed = useConfirmLock(open, [task.id], disabled) && !deleting;
   const [options, setOptions] = React.useState<DeleteTaskOptions>(emptyDeleteOptions);
 
   const handleOpenChange = (next: boolean) => {
@@ -2295,7 +2409,7 @@ function DeleteTaskDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button size="icon" variant="outline" aria-label={t("Delete task")}>
+        <Button size="icon" variant="outline" disabled={disabled} aria-label={t("Delete task")}>
           <Trash2Icon className="text-destructive" />
         </Button>
       </AlertDialogTrigger>
@@ -2314,11 +2428,12 @@ function DeleteTaskDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <DeleteOptionFields idPrefix={task.id} options={options} onOptionsChange={setOptions} disabled={deleting} />
+        <ConfirmLockNote show={changed} />
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || changed}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();
@@ -2341,16 +2456,20 @@ function DeleteTaskDialog({
 // in for "no category" because Select rejects an empty string value.
 function MoveTasksCategoryDialog({
   categories,
-  count,
+  ids,
   moving,
+  disabled,
   onMove,
 }: {
   categories: TaskCategory[];
-  count: number;
+  ids: string[];
   moving: boolean;
+  disabled: boolean;
   onMove: (categoryID?: number) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
+  const count = ids.length;
+  const changed = useConfirmLock(open, ids, disabled) && !moving;
   const [target, setTarget] = React.useState(UNCATEGORIZED_VALUE);
 
   const handleOpenChange = (next: boolean) => {
@@ -2362,7 +2481,7 @@ function MoveTasksCategoryDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="sm" variant="outline" disabled={disabled}>
           <FolderInputIcon data-icon="inline-start" /> {t("Change category")}
         </Button>
       </DialogTrigger>
@@ -2396,6 +2515,7 @@ function MoveTasksCategoryDialog({
             <FieldDescription>{t('No categories yet; create one in "Category management" first.')}</FieldDescription>
           )}
         </Field>
+        <ConfirmLockNote show={changed} />
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="outline" disabled={moving}>
@@ -2403,7 +2523,7 @@ function MoveTasksCategoryDialog({
             </Button>
           </DialogClose>
           <Button
-            disabled={moving}
+            disabled={moving || changed}
             onClick={() => {
               void onMove(target === UNCATEGORIZED_VALUE ? undefined : Number(target)).then(() => setOpen(false));
             }}
@@ -2419,13 +2539,16 @@ function MoveTasksCategoryDialog({
 
 function BulkDeleteTasksDialog({
   ids,
+  disabled,
   onDelete,
 }: {
   ids: string[];
+  disabled: boolean;
   onDelete: (ids: string[], options: DeleteTaskOptions, onProgress: (done: number) => void) => Promise<void>;
 }) {
   const [open, setOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const changed = useConfirmLock(open, ids, disabled) && !deleting;
   const [done, setDone] = React.useState(0);
   const [options, setOptions] = React.useState<DeleteTaskOptions>(emptyDeleteOptions);
 
@@ -2452,7 +2575,7 @@ function BulkDeleteTasksDialog({
   return (
     <AlertDialog open={open} onOpenChange={handleOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="sm" variant="outline" disabled={disabled}>
           <Trash2Icon className="text-destructive" /> {t("Delete selected {count}", { count: ids.length })}
         </Button>
       </AlertDialogTrigger>
@@ -2474,11 +2597,12 @@ function BulkDeleteTasksDialog({
           {ids.length > 30 && <span className="self-center">{t("…{count} in total", { count: ids.length })}</span>}
         </div>
         <DeleteOptionFields idPrefix="bulk" options={options} onOptionsChange={setOptions} disabled={deleting} />
+        <ConfirmLockNote show={changed} />
         <AlertDialogFooter>
           <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={deleting}
+            disabled={deleting || changed}
             onClick={(event) => {
               event.preventDefault();
               void handleDelete();

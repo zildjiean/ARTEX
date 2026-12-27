@@ -36,14 +36,22 @@ func excerptGoal(dto *TaskDTO) {
 	}
 }
 
+// foldGoal lowers s for the search. Browsers and Go lower two letters differently:
+// a capital sigma at the end of a word (final sigma in the browser) and a capital
+// dotted I (i with a combining dot in the browser). Either form finds the other.
+func foldGoal(s string) string {
+	s = strings.ReplaceAll(strings.ToLower(s), "ς", "σ")
+	return strings.ReplaceAll(s, "i\u0307", "i")
+}
+
 // searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose
 // full goal contains q, ignoring case. The task list has only an excerpt of the
 // goal; the page matches the other fields itself.
 func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
 	ids := []string{}
-	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
+	if q := foldGoal(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
 		for _, t := range s.m.List() {
-			if strings.Contains(strings.ToLower(t.goalSnapshot()), q) {
+			if strings.Contains(foldGoal(t.goalSnapshot()), q) {
 				ids = append(ids, t.ID)
 			}
 		}

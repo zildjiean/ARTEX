@@ -40,6 +40,7 @@ patches below.
 | W | perf(server,web): the task list carries a 300 character excerpt of a goal (`goal_truncated`), the server searches the full goals (`GET /api/tasks/search`), an unchanged list is a 304, JSON answers of the API are gzipped, and the Tasks page never has more than two list requests open | fork `zildjiean:perf/fast-tasks-page` | fork only. The new code is in `server/task_list.go`, `server/compress.go` and `web/src/lib/task-list.ts`; at an upstream merge keep the few lines in `listTasks`, `handlerFor` and the route table, `GoalTruncated` in `server/dto.go`, `tasks` in `web/src/lib/api.ts`, and the poll effect, `search` and `GoalCell` in the Tasks page |
 | X | perf(server,web): the side menu asks for the number of waiting approvals only (`GET /api/intercept/pending/count`), and the polled approval lists are a 304 while nothing changed | fork `zildjiean:perf/approval-count` | fork only, needs W. At an upstream merge keep `CountPendingIntercepts`, `interceptPendingCount` and its route, `writeJSONIfChanged` in the three list handlers of `server/intercept.go`, `web/src/lib/polled-get.ts` and `startPolling` in `web/src/lib/polling.ts` with its uses (menu, approvals, Tasks page, dashboard, task detail) |
 | Y | fix(server,web): repairs made in the reviews of upstream PRs: an exclusion in the task text holds for every candidate of the first target, also one from an allow rule; the server log has no task text and no target; a task's goal is read and written under its lock, and `goal_hash` in the task list refreshes the search and hover text after a retarget | parts of BaaRai/ARTEX#1273 and BaaRai/ARTEX#2270 | fork `zildjiean:fix/upstream-repairs`. At an upstream merge keep `server/target_exclusion.go`, `rootText` and `labelledTarget` in `server/start_target.go`, `goalSnapshot`/`setGoal` in `server/manager.go` with their uses, and `server/target_log_test.go`, which fails when a log line brings the text back |
+| Z | fix(web,server): the Tasks page acts only on tasks that the present search, filters and company show; old rows, bulk actions and open confirmations wait for the new answer, a failed search is repeated with every reload of the list, and the search folds case the same way in the page and on the server | first part as in BaaRai/ARTEX#2270 | fork `zildjiean:fix/tasks-act-on-current-rows`, needs W and Y. At an upstream merge that has #2270, take upstream's `task-list.ts` and `foldGoal`; keep the dropping of hidden tasks from the selection, `useConfirmLock` and `listCompany` in the Tasks page, and `archivesRequest` with `answered` in `_state/task-archives-panel.reducer.ts` |
 
 Base at last update: upstream `f2723d4` (2026-12-11).
 
@@ -151,6 +152,14 @@ Deploy notes:
   intercept rules decide first, so a denied target is never seeded; a permitted target in the
   text goes before an exact allow rule; its text parser puts a URL first; the start-up
   fingerprint uses the seeded URL.
+- Patch Z: no schema change, no migration, no new setting, no new request. While a search runs (250 ms after
+  the last key plus the answer time, only when a listed goal is cut) the page says "Searching…", and the
+  checkboxes, the bulk actions and the pause, resume, pin, archive and delete buttons of the rows are off; view and
+  rename stay. After a failed search the rows that match in the other fields can be used one by one, but not
+  selected, until a search succeeds. A task that the search or a filter hides leaves the selection and does not come
+  back when the search is cleared; the selection still spans pages. The Archived tab does the same for its search,
+  state filter and page, and ignores an answer to an earlier one. An open confirmation is locked while its list is
+  not current, and stays locked when its tasks are no longer the ones it was opened with.
 - Patch Y: no schema change, no migration, no new setting. It decides only about the root asset of a new
   task; tasks that exist, running or paused, keep theirs. Excluded are hosts, wildcards and everything below an
   excluded domain, IP addresses, networks and ranges, URLs, a single page and hosts without a dot. An allow rule
@@ -236,7 +245,7 @@ Deploy notes:
   The goal cell loads the full text when the pointer rests on it, for the tooltip and for copying.
   The search looks in the same fields as before; the goal part comes from the server 250 ms after
   the last key. Go and the browser lower a few letters differently (the capital dotted I, the Greek
-  final sigma), so such a query can find a little more than before. Only `application/json` of 1 KiB
+  final sigma), so both fold them the same way since patch Z. Only `application/json` of 1 KiB
   and more is compressed, never streams, downloads, ranges or `/api/auth/`. BREACH needs a foreign page
   that sends authenticated requests; the session comes only from the `Authorization` header, never
   from a cookie. If that ever changes, look at `server/compress.go` again.

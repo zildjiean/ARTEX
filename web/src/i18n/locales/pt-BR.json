@@ -2071,6 +2071,8 @@
   "Search description / goal / ID": "Buscar descrição / objetivo / ID",
   "Search everything (URL / method / type / status…)": "Buscar tudo (URL / método / tipo / status…)",
   "Search failed: {error}. Please retype and try again.": "Falha na busca: {error}. Digite novamente e tente de novo.",
+  "Search failed: {error}. Trying again…": "Falha na busca: {error}. Tentando novamente…",
+  "The list behind this window has changed. Close it and check your selection.": "A lista por trás desta janela mudou. Feche-a e confira sua seleção.",
   "Search findings": "Buscar achados",
   "Search for a command to run...": "Buscar um comando para executar...",
   "Search models": "Buscar modelos",

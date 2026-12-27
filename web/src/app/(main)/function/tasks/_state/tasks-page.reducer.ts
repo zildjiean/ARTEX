@@ -42,7 +42,7 @@ export type TasksPageState = {
   pagination: Pagination;
   /** Unix seconds, ticked every second while a task is running. */
   nowSec: number;
-  /** Multi-select survives paging/filter changes and only shrinks when a task disappears. */
+  /** Multi-select survives paging; the page drops tasks that the search or a filter hides. */
   selectedIds: Set<string>;
   bulk: Requests<TasksBulkRequest>;
 };
