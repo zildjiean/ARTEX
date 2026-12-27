@@ -127,7 +127,7 @@ func TestRecordCallContentPolicyNeutral(t *testing.T) {
 
 	reg := NewRegistry(nil, nil)
 	for i := 0; i < 5; i++ {
-		if tripped, _ := reg.RecordCall(ctx, 9, false, false, refusal); tripped {
+		if reg.RecordCall(ctx, 9, false, false, refusal) {
 			t.Fatalf("refusal #%d tripped the breaker; refusals must be health-neutral", i+1)
 		}
 	}

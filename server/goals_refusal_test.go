@@ -235,7 +235,12 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(goals) != 0 {
 					t.Errorf("goals=%+v err=%v, want an error with %q", goals, err, tc.wantErr)
 				}
-				if tc.wantErr == refused && (!errors.Is(err, agent.ErrGoalDecompositionRefused) || !strings.Contains(err.Error(), "choose another LLM profile")) {
+				// A profile chosen for the task has no effect on a bound role.
+				advice := "choose another LLM profile for the task"
+				if tc.bound {
+					advice = "choose another LLM profile for the Goal Decomposer on the Agent page"
+				}
+				if tc.wantErr == refused && (!errors.Is(err, agent.ErrGoalDecompositionRefused) || !strings.HasSuffix(err.Error(), "; to try again, "+advice)) {
 					t.Errorf("the refusal does not say what to do: %v", err)
 				}
 			}

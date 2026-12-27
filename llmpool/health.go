@@ -180,21 +180,21 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 //   - a failover-eligible atomic failure trips.
 //
 // id 0 is a no-op (no profile to key, e.g. an environment-only configuration).
-// It returns whether this call opened the breaker, and the shortened error
-// stored with it.
-func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed bool, err error) (tripped bool, errMsg string) {
+// It returns whether this call opened the breaker. The error stored with it is
+// for the UI; a log line names it with LogReason.
+func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed bool, err error) (tripped bool) {
 	if id == 0 {
-		return false, ""
+		return false
 	}
 	if err == nil {
 		r.Pass(id)
-		return false, ""
+		return false
 	}
 	if !shouldFailover(ctx, err) {
 		if !stream {
 			r.Pass(id)
 		}
-		return false, ""
+		return false
 	}
 	if llmpolicy.IsContentPolicyRefusal(err) {
 		// A content/safety refusal is the model's own policy, not an outage:
@@ -203,13 +203,12 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		// of one prompt would bench an otherwise-healthy profile. Neutral: it
 		// neither trips nor clears (no Pass), so a real failure already on record
 		// stays put.
-		return false, ""
+		return false
 	}
 	if stream && committed {
-		return false, ""
+		return false
 	}
-	msg := trimErr(err)
-	return r.Trip(id, msg, isHardFailure(err)), msg
+	return r.Trip(id, trimErr(err), isHardFailure(err))
 }
 
 // Reset clears one profile's state — the UI's "Recover now" action.

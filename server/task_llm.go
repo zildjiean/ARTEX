@@ -82,6 +82,29 @@ func isTaskLLMRuntimeError(err error) bool {
 	return errors.As(err, &target)
 }
 
+// runLogReason names the error of an agent run for the server log. Errors of our
+// own are named by their constant text, all others by llmpool.LogReason. The full
+// error is in the activity of the task.
+func runLogReason(err error) string {
+	var noProgress *agent.PlanningNoProgressError
+	if errors.As(err, &noProgress) { // its detail quotes tool errors
+		return "planning made no dispatchable progress"
+	}
+	for _, own := range []error{
+		agent.ErrGoalDecompositionRefusedAfterTools, agent.ErrGoalDecompositionRefused,
+		agent.ErrGoalDecompositionContract, agent.ErrGoalDecompositionNoProvider,
+		agent.ErrTaskBudgetExhausted, agent.ErrNoaBudget,
+	} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	if isTaskLLMChainExhausted(err) {
+		return "LLM profile chain exhausted, last: " + llmpool.LogReason(err)
+	}
+	return llmpool.LogReason(err)
+}
+
 func isTaskLLMChainExhausted(err error) bool {
 	var target *taskLLMError
 	return errors.As(err, &target) && target.chainExhausted
@@ -344,8 +367,8 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			if profileID == 0 || r.s == nil || r.s.llmHealth == nil {
 				return
 			}
-			if tripped, msg := r.s.llmHealth.RecordCall(ctx, profileID, stream, committed, err); tripped {
-				log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, msg)
+			if r.s.llmHealth.RecordCall(ctx, profileID, stream, committed, err) {
+				log.Printf("[task-llm] profile #%d breaker tripped: %s", profileID, llmpool.LogReason(err))
 			}
 		},
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {

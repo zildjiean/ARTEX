@@ -61,7 +61,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		return
 	}
 	if err != nil {
-		log.Printf("[goals] task %s goal decomposition failed: %v", t.ID, err)
+		log.Printf("[goals] task %s goal decomposition failed: %s", t.ID, runLogReason(err))
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "planner",
 			Kind:    "result",
@@ -472,6 +472,9 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		}
 	}
 	s.engine.EndLLMCall(t.ID)
+	if errors.Is(err, agent.ErrGoalDecompositionRefused) {
+		err = fmt.Errorf("%w; to try again, %s", err, s.otherProfileAdvice(goalRuntime))
+	}
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
 			// No LLM provider is configured yet: preserve the pre-existing fallback
@@ -502,6 +505,15 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		return nil, fmt.Errorf("goal decomposition produced no valid goals")
 	}
 	return specs, nil
+}
+
+// otherProfileAdvice says where to choose another LLM profile for a role. A profile
+// of the task has no effect on a role that is bound to its own.
+func (s *Server) otherProfileAdvice(rt *taskLLMRuntime) string {
+	if _, _, _, bound := s.agentBindingProvider(rt.agentKey); bound {
+		return "choose another LLM profile for the Goal Decomposer on the Agent page"
+	}
+	return "choose another LLM profile for the task"
 }
 
 // goalRefusalFallback picks the one other profile that the goal decomposer tries
