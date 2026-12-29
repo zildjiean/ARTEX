@@ -57,6 +57,9 @@ import type {
   FindingDeepenResponse,
   FindingGroupsPage,
   FindingPicture,
+  PictureCheck,
+  PictureConflict,
+  PictureReview,
   FindingQuery,
   FindingReportState,
   FindingRetest,
@@ -413,6 +416,14 @@ export type TaskJepaView = {
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
 export class UnconfirmedTaskCreationError extends Error {}
+
+export class PictureConflictError extends Error {
+  readonly current: PictureConflict;
+  constructor(current: PictureConflict) {
+    super("picture conflict");
+    this.current = current;
+  }
+}
 
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
@@ -995,10 +1006,11 @@ export const api = {
     type: FindingPicture["mime"],
     contextTask?: string,
     signal?: AbortSignal,
+    copy?: boolean,
   ) => {
     if (MOCK) throw new Error(t("The demo has no pictures."));
     const r = await apiFetch(
-      `/exploration/findings/${id}/pictures/${pictureId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      `/exploration/findings/${id}/pictures/${pictureId}${copy ? "/copy" : ""}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
       { signal },
     );
     if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
@@ -1014,6 +1026,26 @@ export const api = {
     );
     if (!r.ok) throw new Error(await errorMessage(r, t("Upload failed: {error}", { error: r.status })));
     return r.json() as Promise<FindingSteps>;
+  },
+  pictureCheck: (id: string, pictureId: string, contextTask?: string) =>
+    get<PictureCheck>(
+      `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+    ),
+  /** Throws PictureConflictError when someone else saved the picture first. */
+  savePictureCheck: async (id: string, pictureId: string, review: PictureReview, contextTask?: string) => {
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "PUT", body: JSON.stringify(review), headers: { "Content-Type": "application/json" } },
+    );
+    if (r.status === 409) {
+      const body = (await r
+        .clone()
+        .json()
+        .catch(() => null)) as { current?: PictureConflict } | null;
+      if (body?.current) throw new PictureConflictError(body.current);
+    }
+    if (!r.ok) throw new ApiError(await errorMessage(r, t("Save failed: {error}", { error: r.status })), r.status);
+    return r.json() as Promise<{ check: PictureCheck; steps: FindingSteps }>;
   },
   deleteFindingPicture: (id: string, pictureId: string, contextTask?: string) =>
     del<FindingSteps>(

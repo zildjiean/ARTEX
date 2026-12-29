@@ -1,0 +1,772 @@
+"use client";
+
+import * as React from "react";
+
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  EyeOffIcon,
+  MousePointer2Icon,
+  SquareIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+  Undo2Icon,
+  XIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import {
+  editsToSave,
+  initialPictureCheckState,
+  type Keyed,
+  moveEdit,
+  openSuggestions,
+  type PictureTexts,
+  pictureCheckReducer,
+  type Size,
+} from "@/components/_state/picture-check.reducer";
+import {
+  type FindingPicturesContext,
+  PictureFacts,
+  type PictureImage,
+  PictureStateBadge,
+  pictureOrigin,
+  usePictureURL,
+} from "@/components/finding-pictures";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { intlLocale, t } from "@/i18n";
+import { api, PictureConflictError } from "@/lib/api";
+import type {
+  FindingPicture,
+  PictureCheck,
+  PictureConflict,
+  PictureEdit,
+  PictureState,
+  PictureSuggestion,
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+// The window where a person hides data in a picture, marks what matters and says
+// that the picture is checked. The server makes the copy (evidence/picture_copy.go).
+
+type Tool = "select" | PictureEdit["kind"];
+
+const TOOLS: { tool: Tool; label: string; icon: React.ReactNode }[] = [
+  { tool: "select", label: t("Select"), icon: <MousePointer2Icon data-icon="inline-start" /> },
+  { tool: "hide", label: t("Hide"), icon: <EyeOffIcon data-icon="inline-start" /> },
+  { tool: "frame", label: t("Frame"), icon: <SquareIcon data-icon="inline-start" /> },
+  { tool: "arrow", label: t("Arrow"), icon: <ArrowUpRightIcon data-icon="inline-start" /> },
+];
+
+const SUGGESTION_KINDS: Record<PictureSuggestion["kind"], string> = {
+  email: t("Email address"),
+  phone: t("Phone number"),
+  id_number: t("ID number"),
+  card: t("Card number"),
+  token: t("Token or key"),
+  secret: t("Password or secret"),
+  personal: t("Personal data"),
+  field: t("Filled-in field"),
+};
+
+const MARK = "#e02424";
+
+function editName(edit: PictureEdit, number: number): string {
+  if (edit.kind === "hide") return t("Hide box {n}", { n: number });
+  return edit.kind === "frame" ? t("Frame {n}", { n: number }) : t("Arrow {n}", { n: number });
+}
+
+/** Boxes and marks with a number for each kind. */
+function numbered(edits: Keyed<PictureEdit>[]) {
+  const count = { hide: 0, frame: 0, arrow: 0 };
+  return edits.map((edit) => ({ edit, name: editName(edit, ++count[edit.kind]) }));
+}
+
+const percent = (n: number, of: number) => `${(n / of) * 100}%`;
+
+function place(e: { x: number; y: number; w: number; h: number }, size: Size): React.CSSProperties {
+  return {
+    left: percent(Math.min(e.x, e.x + e.w), size.width),
+    top: percent(Math.min(e.y, e.y + e.h), size.height),
+    width: percent(Math.abs(e.w), size.width),
+    height: percent(Math.abs(e.h), size.height),
+  };
+}
+
+function Arrow({ edit, size }: { edit: PictureEdit; size: Size }) {
+  // The same shape as drawArrow on the server.
+  const thick = Math.max(3, size.width / 400);
+  const length = Math.hypot(edit.w, edit.h) || 1;
+  const [ux, uy] = [edit.w / length, edit.h / length];
+  const head = Math.min(thick * 5, length);
+  const [x2, y2] = [edit.x + edit.w, edit.y + edit.h];
+  const [bx, by] = [x2 - ux * head, y2 - uy * head];
+  return (
+    <g>
+      <line x1={edit.x} y1={edit.y} x2={bx} y2={by} stroke={MARK} strokeWidth={thick} />
+      <polygon
+        fill={MARK}
+        points={`${x2},${y2} ${bx - (uy * head) / 2},${by + (ux * head) / 2} ${bx + (uy * head) / 2},${by - (ux * head) / 2}`}
+      />
+    </g>
+  );
+}
+
+const HANDLES = [
+  { id: "nw", className: "-top-1.5 -left-1.5 cursor-nwse-resize" },
+  { id: "ne", className: "-top-1.5 -right-1.5 cursor-nesw-resize" },
+  { id: "sw", className: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
+  { id: "se", className: "-right-1.5 -bottom-1.5 cursor-nwse-resize" },
+];
+
+/** The edit after its corner `handle` went by dx, dy. */
+function resized(edit: PictureEdit, handle: string, dx: number, dy: number): PictureEdit {
+  // For an arrow that points left or up the start is on the other side.
+  const west = handle.includes("w") !== edit.w < 0;
+  const north = handle.includes("n") !== edit.h < 0;
+  return {
+    ...edit,
+    x: west ? edit.x + dx : edit.x,
+    w: west ? edit.w - dx : edit.w + dx,
+    y: north ? edit.y + dy : edit.y,
+    h: north ? edit.h - dy : edit.h + dy,
+  };
+}
+
+type Drag = { x: number; y: number; moved: boolean; key?: number; handle?: string; from?: PictureEdit };
+
+type Dispatch = React.Dispatch<Parameters<typeof pictureCheckReducer>[1]>;
+
+/** The picture with everything that is drawn on it. */
+function Stage({
+  image,
+  size,
+  tool,
+  preview,
+  actualSize,
+  edits,
+  suggestions,
+  selected,
+  dispatch,
+}: {
+  image: string;
+  size: Size;
+  tool: Tool;
+  preview: boolean;
+  actualSize: boolean;
+  edits: Keyed<PictureEdit>[];
+  suggestions: Keyed<PictureSuggestion>[];
+  selected: number | null;
+  dispatch: Dispatch;
+}) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const drag = React.useRef<Drag | null>(null);
+  const [draft, setDraft] = React.useState<PictureEdit | null>(null);
+  const drawing = tool !== "select" && !preview;
+
+  function point(e: React.PointerEvent): { x: number; y: number } {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box) return { x: 0, y: 0 };
+    return {
+      x: ((e.clientX - box.left) / box.width) * size.width,
+      y: ((e.clientY - box.top) / box.height) * size.height,
+    };
+  }
+
+  function down(e: React.PointerEvent) {
+    if (preview || e.button !== 0) return;
+    const at = point(e);
+    if (drawing) {
+      drag.current = { ...at, moved: false };
+      return;
+    }
+    const target = e.target as Element;
+    const key = Number(target.closest("[data-edit]")?.getAttribute("data-edit"));
+    const from = edits.find((o) => o.key === key);
+    dispatch({ type: "selected", key: from ? key : null });
+    if (from) drag.current = { ...at, moved: false, key, from, handle: target.getAttribute("data-handle") ?? undefined };
+  }
+
+  function move(e: React.PointerEvent) {
+    const d = drag.current;
+    if (!d) return;
+    const at = point(e);
+    const [dx, dy] = [at.x - d.x, at.y - d.y];
+    const first = !d.moved;
+    if (first) {
+      const scale = (ref.current?.getBoundingClientRect().width ?? size.width) / size.width;
+      if (Math.hypot(dx, dy) * scale < 4) return;
+      d.moved = true;
+      // Only now, so that a click still reaches the suggestion under it.
+      ref.current?.setPointerCapture(e.pointerId);
+    }
+    if (d.key !== undefined && d.from) {
+      const edit = d.handle ? resized(d.from, d.handle, dx, dy) : moveEdit(d.from, dx, dy, size);
+      dispatch({ type: "changed", key: d.key, edit, size, first });
+    } else if (tool !== "select") {
+      setDraft({ kind: tool, x: d.x, y: d.y, w: dx, h: dy });
+    }
+  }
+
+  function up() {
+    if (draft) dispatch({ type: "added", edit: draft, size });
+    drag.current = null;
+    setDraft(null);
+  }
+
+  function cancel() {
+    drag.current = null;
+    setDraft(null);
+  }
+
+  function keyDown(e: React.KeyboardEvent, edit: Keyed<PictureEdit>) {
+    const [dx, dy] =
+      { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, -5], ArrowDown: [0, 5] }[e.key] ?? ([0, 0] as const);
+    if (dx || dy) {
+      e.preventDefault();
+      const next = e.shiftKey ? { ...edit, w: edit.w + dx, h: edit.h + dy } : moveEdit(edit, dx, dy, size);
+      const tooSmall = edit.kind !== "arrow" && (next.w < 4 || next.h < 4);
+      if (!tooSmall) dispatch({ type: "changed", key: edit.key, edit: next, size, first: true });
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      dispatch({ type: "removed", key: edit.key });
+    }
+  }
+
+  const arrows: PictureEdit[] = edits.filter((e) => e.kind === "arrow");
+  if (draft?.kind === "arrow") arrows.push(draft);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: drawing with a pointer; the buttons above and the boxes themselves take the keyboard.
+    <div
+      ref={ref}
+      data-picture-stage=""
+      className={cn(
+        "relative mx-auto select-none overflow-hidden",
+        drawing && "cursor-crosshair touch-none",
+        actualSize ? "" : "w-full",
+      )}
+      style={{ width: actualSize ? size.width : undefined, maxWidth: actualSize ? undefined : size.width }}
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={cancel}
+    >
+      {/* biome-ignore lint/performance/noImgElement: an object URL of stored evidence, not a static asset. */}
+      <img
+        src={image}
+        alt={t("The picture that is checked")}
+        draggable={false}
+        width={size.width}
+        height={size.height}
+        className="block h-auto w-full max-w-none"
+      />
+      {draft && draft.kind !== "arrow" ? (
+        <div
+          className={cn("absolute", draft.kind === "hide" ? "bg-black/70" : "border-2")}
+          style={{ ...place(draft, size), borderColor: MARK }}
+        />
+      ) : null}
+      {numbered(edits).map(({ edit, name }) => {
+        const isSelected = edit.key === selected && !preview;
+        return (
+          <button
+            key={edit.key}
+            type="button"
+            tabIndex={preview ? -1 : 0}
+            data-edit={edit.key}
+            aria-label={name}
+            aria-describedby="picture-keys"
+            aria-pressed={isSelected}
+            className={cn(
+              "absolute block focus-visible:outline-3 focus-visible:outline-ring focus-visible:outline-offset-2",
+              edit.kind === "hide" && (preview ? "bg-black" : "bg-black/75"),
+              edit.kind === "frame" && "border-3",
+              isSelected && "outline-2 outline-ring outline-offset-2",
+              drawing || preview ? "pointer-events-none" : "cursor-move touch-none",
+            )}
+            style={{ ...place(edit, size), borderColor: MARK, minWidth: 4, minHeight: 4 }}
+            onFocus={() => dispatch({ type: "selected", key: edit.key })}
+            onKeyDown={(e) => keyDown(e, edit)}
+          >
+            {isSelected && !drawing
+              ? HANDLES.map(({ id, className }) => (
+                  <span
+                    key={id}
+                    aria-hidden="true"
+                    data-handle={id}
+                    className={cn("absolute size-3 rounded-full border-2 border-white bg-foreground", className)}
+                  />
+                ))
+              : null}
+          </button>
+        );
+      })}
+      {preview
+        ? null
+        : suggestions.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              title={SUGGESTION_KINDS[s.kind]}
+              aria-label={t("Hide suggestion: {kind}", { kind: SUGGESTION_KINDS[s.kind] })}
+              className="absolute block border-2 border-amber-600 border-dashed bg-amber-400/25 hover:bg-amber-400/50 focus-visible:outline-3 focus-visible:outline-ring"
+              style={place(s, size)}
+              onClick={() => dispatch({ type: "suggestionHidden", key: s.key })}
+            />
+          ))}
+      <svg
+        aria-hidden="true"
+        viewBox={`0 0 ${size.width} ${size.height}`}
+        className="pointer-events-none absolute inset-0 size-full"
+      >
+        {arrows.map((edit, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a drawing without state.
+          <Arrow key={i} edit={edit} size={size} />
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const TEXT_FIELDS: { field: keyof PictureTexts; label: string; max: number }[] = [
+  { field: "url", label: t("Address"), max: 2000 },
+  { field: "title", label: t("Title"), max: 200 },
+  { field: "role", label: t("Account"), max: 60 },
+];
+
+export function PictureWindow({
+  picture,
+  number,
+  context,
+  image,
+  onClose,
+}: {
+  picture: FindingPicture;
+  number: number;
+  context: FindingPicturesContext;
+  /** What the card shows: the original, or the copy of a checked picture. */
+  image: PictureImage;
+  onClose: () => void;
+}) {
+  const { findingId, contextTask, readOnly, onSaved } = context;
+  const originalGone = !!picture.original_deleted_at;
+  const original = usePictureURL(picture, findingId, contextTask, originalGone);
+  const shown = originalGone ? image : original;
+  const [check, setCheck] = React.useState<PictureCheck | null>(null);
+  const [loadError, setLoadError] = React.useState("");
+  const [state, dispatch] = React.useReducer(pictureCheckReducer, initialPictureCheckState);
+  const [tool, setTool] = React.useState<Tool>("hide");
+  const [preview, setPreview] = React.useState(false);
+  const [actualSize, setActualSize] = React.useState(false);
+  const [looked, setLooked] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [conflict, setConflict] = React.useState<PictureConflict | null>(null);
+  const [leaving, setLeaving] = React.useState(false);
+  const size: Size = { width: picture.width, height: picture.height };
+  const canEdit = !readOnly && !originalGone && check !== null;
+  const open = openSuggestions(state);
+  const list = numbered(state.edits);
+
+  const load = React.useCallback(() => {
+    setLoadError("");
+    api
+      .pictureCheck(findingId, picture.id, contextTask)
+      .then((c) => {
+        setCheck(c);
+        setConflict(null);
+        setLooked(false);
+        dispatch({ type: "loaded", check: c });
+      })
+      .catch((e: Error) => setLoadError(e.message));
+  }, [findingId, picture.id, contextTask]);
+  React.useEffect(load, [load]);
+
+  async function save(next: PictureState) {
+    if (state.version === null) return;
+    setBusy(true);
+    try {
+      const saved = await api.savePictureCheck(
+        findingId,
+        picture.id,
+        { version: state.version, state: next, edits: editsToSave(state), ...state.texts },
+        contextTask,
+      );
+      onSaved(saved.steps);
+      if (next === "open") {
+        setCheck(saved.check);
+        dispatch({ type: "loaded", check: saved.check });
+        toast.success(t("Draft saved. The picture is not checked."));
+        return;
+      }
+      toast.success(next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report"));
+      if (saved.check.steps_showing.length > 0) {
+        toast.warning(
+          t("A value you hid is still in the text of these steps: {steps}", {
+            steps: saved.check.steps_showing.join(", "),
+          }),
+          { duration: 15_000 },
+        );
+      }
+      onClose();
+    } catch (e) {
+      if (e instanceof PictureConflictError) setConflict(e.current);
+      else toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function close() {
+    if (busy) return;
+    if (state.dirty) setLeaving(true);
+    else onClose();
+  }
+
+  function choose(next: Tool, byKeyboard: boolean) {
+    setTool(next);
+    setPreview(false);
+    // Without a pointer nothing can be drawn, so the box or mark is put in the middle.
+    if (byKeyboard && next !== "select") {
+      const [w, h] = [Math.min(200, size.width / 3), Math.min(60, size.height / 3)];
+      dispatch({ type: "added", size, edit: { kind: next, x: (size.width - w) / 2, y: (size.height - h) / 2, w, h } });
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : close())}>
+      <DialogContent
+        className="max-h-[94dvh] sm:max-w-[min(96vw,100rem)]"
+        onInteractOutside={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => {
+          e.preventDefault();
+          close();
+        }}
+        onKeyDown={(e) => {
+          const typing = (e.target as Element).tagName === "INPUT";
+          if (canEdit && !typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+            e.preventDefault();
+            dispatch({ type: "undone" });
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {t("Picture {n}", { n: number })} <PictureStateBadge picture={picture} />
+          </DialogTitle>
+          <DialogDescription>{pictureOrigin(picture)}</DialogDescription>
+        </DialogHeader>
+        {conflict ? (
+          <Alert variant="destructive">
+            <TriangleAlertIcon />
+            <AlertDescription className="flex flex-col gap-2">
+              <p className="wrap-anywhere">
+                {t("Nothing was saved: {name} changed this picture at {time}, after you opened it.", {
+                  name: conflict.updated_by || "ARTEX",
+                  time: conflict.updated_at ? new Date(conflict.updated_at).toLocaleString(intlLocale) : "–",
+                })}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={load}>
+                  {t("Show the other version and drop mine")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    dispatch({ type: "rebased", version: conflict.version });
+                    setConflict(null);
+                  }}
+                >
+                  {t("Keep mine; my next save replaces the other version")}
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {loadError ? (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {t("The picture could not be loaded: {error}", { error: loadError })}
+              <Button variant="link" onClick={load}>
+                {t("Retry")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {canEdit ? (
+          <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label={t("Tools")}>
+            {TOOLS.map(({ tool: id, label, icon }) => (
+              <Button
+                key={id}
+                size="sm"
+                variant={tool === id && !preview ? "default" : "outline"}
+                aria-pressed={tool === id && !preview}
+                onClick={(e) => choose(id, e.detail === 0)}
+              >
+                {icon}
+                {label}
+              </Button>
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={state.history.length === 0}
+              onClick={() => dispatch({ type: "undone" })}
+            >
+              <Undo2Icon data-icon="inline-start" />
+              {t("Undo")}
+            </Button>
+            <div className="ms-auto flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={actualSize ? "default" : "outline"}
+                aria-pressed={actualSize}
+                onClick={() => setActualSize(!actualSize)}
+              >
+                {t("Actual size")}
+              </Button>
+              <Button
+                size="sm"
+                variant={preview ? "default" : "outline"}
+                aria-pressed={preview}
+                onClick={() => setPreview(!preview)}
+              >
+                {t("Preview of the copy")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="max-h-[68dvh] min-w-0 overflow-auto rounded-md border bg-muted/40 p-2">
+              {shown.status === "ready" ? (
+                originalGone || readOnly ? (
+                  // biome-ignore lint/performance/noImgElement: an object URL of stored evidence, not a static asset.
+                  <img src={shown.url} alt={t("Picture {n}", { n: number })} className="mx-auto h-auto max-w-full" />
+                ) : (
+                  <Stage
+                    image={shown.url}
+                    size={size}
+                    tool={tool}
+                    preview={preview || !canEdit}
+                    actualSize={actualSize}
+                    edits={state.edits}
+                    suggestions={open}
+                    selected={state.selected}
+                    dispatch={dispatch}
+                  />
+                )
+              ) : shown.status === "loading" ? (
+                <Skeleton className="h-96 w-full" />
+              ) : (
+                <p className="p-3 text-muted-foreground">
+                  {t("The picture could not be loaded: {error}", { error: shown.error })}
+                </p>
+              )}
+            </div>
+            {canEdit ? (
+              <p id="picture-keys" className="text-muted-foreground text-xs">
+                {t(
+                  "Draw with the pointer. With the keyboard: a tool button adds a box or mark in the middle, the arrow keys move it, Shift and the arrow keys change its size, Delete removes it, Ctrl+Z takes back.",
+                )}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex min-w-0 flex-col gap-5">
+            {canEdit && check ? (
+              <>
+                <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+                  <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                  <p>
+                    <span className="font-medium">{t("Suggestions can miss data. Look at the whole picture yourself.")}</span>{" "}
+                    {t(
+                      "They come from fixed rules on the text of the page, not from a model. Names, addresses and text inside images are often missed.",
+                    )}
+                  </p>
+                </div>
+                <Section
+                  title={t("Suggestions ({count})", { count: open.length })}
+                  action={
+                    open.length > 0 ? (
+                      <Button size="sm" variant="outline" onClick={() => dispatch({ type: "allHidden" })}>
+                        <EyeOffIcon data-icon="inline-start" />
+                        {t("Hide all")}
+                      </Button>
+                    ) : null
+                  }
+                >
+                  {check.page_known ? null : (
+                    <p className="text-muted-foreground">
+                      {t("ARTEX does not know the text of this page, so it cannot suggest anything.")}
+                    </p>
+                  )}
+                  {check.page_known && open.length === 0 ? (
+                    <p className="text-muted-foreground">{t("No open suggestion. This does not mean that nothing is left to hide.")}</p>
+                  ) : null}
+                  <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+                    {open.map((s) => (
+                      <li key={s.key} className="flex items-center gap-1">
+                        <span className="me-auto min-w-0 wrap-anywhere">{SUGGESTION_KINDS[s.kind]}</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => dispatch({ type: "suggestionHidden", key: s.key })}
+                        >
+                          {t("Hide")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => dispatch({ type: "suggestionIgnored", key: s.key })}
+                        >
+                          {t("Ignore")}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </Section>
+                <Section title={t("Boxes and marks ({count})", { count: list.length })}>
+                  {list.length === 0 ? <p className="text-muted-foreground">{t("None")}</p> : null}
+                  <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+                    {list.map(({ edit, name }) => (
+                      <li
+                        key={edit.key}
+                        className={cn("flex items-center gap-1 rounded-md ps-2", edit.key === state.selected && "bg-muted")}
+                      >
+                        <button
+                          type="button"
+                          className="me-auto min-w-0 text-start wrap-anywhere"
+                          onClick={() => {
+                            setTool("select");
+                            dispatch({ type: "selected", key: edit.key });
+                          }}
+                        >
+                          {name}
+                        </button>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={t("Remove: {name}", { name })}
+                          onClick={() => dispatch({ type: "removed", key: edit.key })}
+                        >
+                          <XIcon />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </Section>
+                <Section title={t("Texts in a masked report")}>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "When you save, ARTEX also replaces values you hid in the picture and everything that looks like a token, an email address or a phone, ID or card number with ***.",
+                    )}
+                  </p>
+                  {TEXT_FIELDS.map(({ field, label, max }) => (
+                    <Field key={field} className="gap-1">
+                      <FieldLabel htmlFor={`picture-${field}`}>{label}</FieldLabel>
+                      <Input
+                        id={`picture-${field}`}
+                        maxLength={max}
+                        value={state.texts[field]}
+                        onChange={(e) => dispatch({ type: "text", patch: { [field]: e.target.value } })}
+                      />
+                    </Field>
+                  ))}
+                  {check.steps_showing.length > 0 ? (
+                    <p className="text-amber-800 dark:text-amber-300">
+                      {t("A value you hid is still in the text of these steps: {steps}", {
+                        steps: check.steps_showing.join(", "),
+                      })}
+                    </p>
+                  ) : null}
+                </Section>
+              </>
+            ) : null}
+            <Section title={t("Details")}>
+              <PictureFacts picture={picture} />
+            </Section>
+          </div>
+        </div>
+        {readOnly || !check ? null : (
+          <div className="-mx-4 sticky -bottom-4 -mb-4 flex flex-wrap items-center justify-end gap-2 border-t bg-popover p-4">
+            <div className="me-auto flex min-w-0 flex-col gap-1">
+              {/* biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside the label. */}
+              <label className="flex items-center gap-2 font-medium">
+                <Checkbox checked={looked} onCheckedChange={(v) => setLooked(v === true)} />
+                {t("I looked at the whole picture")}
+              </label>
+              <p className="text-muted-foreground text-xs">
+                {originalGone
+                  ? t("The original was deleted. You can only decide whether the copy may be used.")
+                  : t("A report only gets a checked picture. The original goes {days} days after the check.", { days: 90 })}
+                {open.length > 0 && canEdit ? (
+                  <Badge variant="outline" className="ms-2 border-amber-500/40 text-amber-800 dark:text-amber-300">
+                    {t("Suggestions not hidden: {count}", { count: open.length })}
+                  </Badge>
+                ) : null}
+              </p>
+            </div>
+            <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("unusable")}>
+              {t("Not usable for a report")}
+            </Button>
+            {originalGone ? null : (
+              <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("open")}>
+                {t("Save draft")}
+              </Button>
+            )}
+            <Button disabled={busy || !looked || !!conflict} onClick={() => void save("checked")}>
+              <CheckIcon data-icon="inline-start" />
+              {t("Save as checked")}
+            </Button>
+          </div>
+        )}
+        <AlertDialog open={leaving} onOpenChange={setLeaving}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Close without saving?")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("Your boxes, marks and texts since the last save are lost.")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" onClick={onClose}>
+                <Trash2Icon data-icon="inline-start" />
+                {t("Close without saving")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </DialogContent>
+    </Dialog>
+  );
+}

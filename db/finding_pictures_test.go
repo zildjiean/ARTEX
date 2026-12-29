@@ -139,7 +139,13 @@ func TestFindingPicturesArchiveRoundTrip(t *testing.T) {
 		fails  bool
 	}{
 		{"kept", func(*TaskArchiveSnapshot) {}, 1, false},
-		{"archive from before the table", func(s *TaskArchiveSnapshot) { delete(s.Tables, findingPicturesArchiveTable) }, 0, false},
+		{"archive from before the table", func(s *TaskArchiveSnapshot) {
+			delete(s.Tables, findingPicturesArchiveTable)
+			delete(s.Tables, pictureChecksArchiveTable)
+		}, 0, false},
+		{"damaged copy", func(s *TaskArchiveSnapshot) {
+			s.Tables[pictureChecksArchiveTable] = []byte(strings.Replace(string(s.Tables[pictureChecksArchiveTable]), `"copy_data":"Y29weQ=="`, `"copy_data":"b3RoZXI="`, 1))
+		}, 1, false},
 		{"finding of another task", func(s *TaskArchiveSnapshot) {
 			s.Tables[findingPicturesArchiveTable] = json.RawMessage(fmt.Sprintf(`[{"id":1,"finding_id":%d,"source":"server","sha256":"%s","mime":"image/png","size":1,"width":1,"height":1,"captured_at":"2026-01-01T00:00:00Z"}]`, foreign.FindingID, strings.Repeat("b", 64)))
 		}, 0, true},
@@ -152,6 +158,10 @@ func TestFindingPicturesArchiveRoundTrip(t *testing.T) {
 			}
 			checked := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			if _, err := d.Exec(`UPDATE xfinit_finding_pictures SET checked_at=$2,original_until=$3 WHERE id=$1`, p.ID, checked, checked.AddDate(0, 0, 90)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,updated_by,updated_by_id,original_sha256,copy_data,copy_sha256,copy_mime)
+VALUES($1,1,'checked','operator',1,$2,'copy',encode(sha256('copy'),'hex'),'image/png')`, p.ID, p.SHA256); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := addPicture(t, d, FindingPicture{TaskID: &task.ID}); err != nil {
@@ -182,6 +192,12 @@ func TestFindingPicturesArchiveRoundTrip(t *testing.T) {
 			got, err := d.ListFindingPictures(t.Context(), f.FindingID)
 			if err != nil || len(got) != tc.want {
 				t.Fatalf("got %+v %v", got, err)
+			}
+			if tc.name == "damaged copy" {
+				if got[0].CheckedAt != nil || got[0].OriginalUntil != nil {
+					t.Fatalf("a picture with a damaged copy came back as checked: %+v", got[0])
+				}
+				return
 			}
 			if tc.want == 1 && (got[0].ID != p.ID || got[0].HTTPStatus != 500 || got[0].Warnings[0] != "http_error" || got[0].TrafficID != "t-1" ||
 				got[0].CheckedAt == nil || !got[0].CheckedAt.Equal(checked) || !got[0].CapturedAt.Equal(p.CapturedAt)) {

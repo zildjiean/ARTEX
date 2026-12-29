@@ -407,6 +407,9 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if err := restoreFindingPicturesTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding pictures: %w", err)
 	}
+	if err := restorePictureChecksTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore picture checks: %w", err)
+	}
 	if streamedLLMRecords != "" {
 		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
 		if err != nil {

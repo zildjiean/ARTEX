@@ -66,7 +66,12 @@ func (s *Store) PictureRoom(ctx context.Context, taskID, findingID *int64) error
 
 // SavePicture stores the bytes and the row. Size, hash, type and dimensions come
 // from the bytes, not from the caller.
-func (s *Store) SavePicture(ctx context.Context, p db.FindingPicture, data []byte) (out *db.FindingPicture, err error) {
+func (s *Store) SavePicture(ctx context.Context, p db.FindingPicture, data []byte) (*db.FindingPicture, error) {
+	return s.SavePictureWithPage(ctx, p, data, nil)
+}
+
+// SavePictureWithPage also keeps the words the page showed, for the picture window.
+func (s *Store) SavePictureWithPage(ctx context.Context, p db.FindingPicture, data []byte, words []db.PictureWord) (out *db.FindingPicture, err error) {
 	if len(data) > db.MaxPictureBytes {
 		return nil, fmt.Errorf("%w: the picture is larger than %d MB", db.ErrPictureLimit, db.MaxPictureBytes>>20)
 	}
@@ -86,6 +91,11 @@ func (s *Store) SavePicture(ctx context.Context, p db.FindingPicture, data []byt
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if out, err = db.InsertPictureTx(ctx, tx, p); err != nil {
 			return err
+		}
+		if words != nil {
+			if err := db.SetPicturePageTx(ctx, tx, out.ID, words); err != nil {
+				return err
+			}
 		}
 		return s.writePicture(name, p.SHA256, data)
 	})
@@ -136,7 +146,9 @@ func (s *Store) OpenPicture(p *db.FindingPicture) (*os.File, error) {
 		return nil, err
 	}
 	path := filepath.Join(s.pictureDir(), name)
-	if err := verifyFile(path, p.SHA256, p.Size); err != nil {
+	if err := verifyFile(path, p.SHA256, p.Size); errors.Is(err, errBodyMismatch) {
+		return nil, fmt.Errorf("%w (%w)", db.ErrPictureChanged, err)
+	} else if err != nil {
 		return nil, err
 	}
 	return os.Open(path)
@@ -156,6 +168,10 @@ func (s *Store) DeletePicture(ctx context.Context, findingID, id int64) error {
 	if err != nil || file == "" {
 		return err
 	}
+	return s.removePictureFile(ctx, file)
+}
+
+func (s *Store) removePictureFile(ctx context.Context, file string) error {
 	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		// Someone may have added the same picture between the two steps.
 		if refs, err := db.PictureFilesTx(ctx, tx); err != nil || refs[strings.TrimSuffix(file, filepath.Ext(file))] {
@@ -244,6 +260,8 @@ func CleanUpload(data []byte) ([]byte, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 20000 || cfg.Height > 20000 || cfg.Width*cfg.Height > maxPicturePixels {
 		return nil, errors.New("the picture has too many pixels")
 	}
+	pictureWork <- struct{}{}
+	defer func() { <-pictureWork }()
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, errors.New("the picture is damaged")

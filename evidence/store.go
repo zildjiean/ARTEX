@@ -45,6 +45,8 @@ func hashPath(dir, hash string) (string, error) {
 	return filepath.Join(dir, "blobs", hash[:2], hash+".bin"), nil
 }
 
+var errBodyMismatch = errors.New("evidence body verification failed")
+
 func verifyFile(path, hash string, length int64) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -57,7 +59,7 @@ func verifyFile(path, hash string, length int64) error {
 		return err
 	}
 	if n != length || hex.EncodeToString(h.Sum(nil)) != hash {
-		return fmt.Errorf("evidence body verification failed: %s", hash)
+		return fmt.Errorf("%w: %s", errBodyMismatch, hash)
 	}
 	return nil
 }
@@ -559,6 +561,10 @@ func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.Traff
 }
 
 func (s *Store) Collect(ctx context.Context, now time.Time) error {
+	return errors.Join(s.expireOriginals(ctx, now), s.collect(ctx, now))
+}
+
+func (s *Store) collect(ctx context.Context, now time.Time) error {
 	return s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots s SET unreferenced_at=$1
 WHERE unreferenced_at IS NULL AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id)`, now); err != nil {

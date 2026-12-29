@@ -1965,9 +1965,64 @@ export interface FindingPicture {
   traffic_id: string;
   captured_at: string;
   checked_at: string | null;
+  original_until: string | null;
   original_deleted_at: string | null;
+  state: PictureState;
+  /** Who decided or changed something last, and when. */
+  reviewed_by: string;
+  reviewed_at: string | null;
+  /** Set when there is a copy for masked reports. */
+  copy_sha256: string;
+  copy_mime: "" | "image/png" | "image/jpeg";
   /** The linked traffic that traffic_id points to. */
   evidence?: { id: string; role: TrafficEvidenceRole };
+}
+export type PictureState = "open" | "checked" | "unusable";
+/** In pixels of the original. An arrow goes from x,y to x+w,y+h. */
+export interface PictureEdit {
+  kind: "hide" | "frame" | "arrow";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface PictureSuggestion {
+  kind: "email" | "phone" | "id_number" | "card" | "token" | "secret" | "personal" | "field";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+/** What the picture window works on. url, title and role go into a masked report. */
+export interface PictureCheck {
+  version: number;
+  state: PictureState;
+  edits: PictureEdit[];
+  suggestions: PictureSuggestion[];
+  /** False when ARTEX does not know the text of the page. */
+  page_known: boolean;
+  url: string;
+  title: string;
+  role: string;
+  updated_by: string;
+  updated_at: string | null;
+  /** Numbers of the steps whose text still shows a hidden value. */
+  steps_showing: number[];
+}
+export interface PictureReview {
+  version: number;
+  state: PictureState;
+  edits: PictureEdit[];
+  url: string;
+  title: string;
+  role: string;
+}
+/** The saved state that someone else made meanwhile. */
+export interface PictureConflict {
+  version: number;
+  state: PictureState;
+  updated_by: string;
+  updated_at: string | null;
 }
 export interface EvidenceBodyPreview {
   content: string;

@@ -5,6 +5,7 @@ import * as React from "react";
 import { ImageOffIcon, Trash2Icon, TriangleAlertIcon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { PictureWindow } from "@/components/finding-picture-window";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,7 +19,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -83,7 +83,7 @@ export function NoPictureReasonBox({ reason }: { reason: NoPictureReason }) {
 }
 
 export function UncheckedPicturesNote({ pictures }: { pictures: FindingPicture[] }) {
-  const count = pictures.filter((p) => !p.checked_at).length;
+  const count = pictures.filter((p) => p.state === "open").length;
   if (count === 0) return null;
   return (
     <div className="flex gap-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
@@ -96,13 +96,25 @@ export function UncheckedPicturesNote({ pictures }: { pictures: FindingPicture[]
   );
 }
 
-type ImageState = { status: "loading" } | { status: "ready"; url: string } | { status: "failed"; error: string };
+export type PictureImage =
+  | { status: "loading" }
+  | { status: "ready"; url: string }
+  | { status: "failed"; error: string };
 
-function usePictureURL(picture: FindingPicture, findingId: string, contextTask?: string): ImageState {
-  const [state, setState] = React.useState<ImageState>({ status: "loading" });
-  const { id, mime, original_deleted_at: deleted } = picture;
+/** Loads the original, or with `copy` the copy for masked reports. */
+export function usePictureURL(
+  picture: FindingPicture,
+  findingId: string,
+  contextTask?: string,
+  copy = false,
+): PictureImage {
+  const [state, setState] = React.useState<PictureImage>({ status: "loading" });
+  const { id, original_deleted_at: deleted, copy_sha256: copyHash } = picture;
+  const mime = copy ? picture.copy_mime || "image/png" : picture.mime;
+  // Another copy is another picture to load.
+  const version = copy ? copyHash : "";
   React.useEffect(() => {
-    if (deleted) {
+    if (copy ? !version : deleted) {
       setState({ status: "failed", error: t("The original was deleted.") });
       return;
     }
@@ -110,7 +122,7 @@ function usePictureURL(picture: FindingPicture, findingId: string, contextTask?:
     let url = "";
     setState({ status: "loading" });
     api
-      .findingPicture(findingId, id, mime, contextTask, controller.signal)
+      .findingPicture(findingId, id, mime, contextTask, controller.signal, copy)
       .then((blob) => {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
@@ -123,8 +135,78 @@ function usePictureURL(picture: FindingPicture, findingId: string, contextTask?:
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [findingId, id, mime, deleted, contextTask]);
+  }, [findingId, id, mime, deleted, contextTask, copy, version]);
   return state;
+}
+
+export function pictureOrigin(picture: FindingPicture): string {
+  return picture.source === "operator"
+    ? t("Added by hand. ARTEX did not see the page.")
+    : t("Taken by the server from the browser of the task. A picture does not verify a finding.");
+}
+
+export function PictureStateBadge({ picture }: { picture: FindingPicture }) {
+  if (picture.state === "checked") return <Badge variant="secondary">{t("Checked")}</Badge>;
+  if (picture.state === "unusable") return <Badge variant="outline">{t("Not usable for a report")}</Badge>;
+  return (
+    <Badge className="border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300" variant="outline">
+      {t("Not checked")}
+    </Badge>
+  );
+}
+
+const day = (value: string) => new Date(value).toLocaleDateString(intlLocale);
+
+/** Who decided and when, and how long the original stays. */
+function pictureHistory(picture: FindingPicture): string[] {
+  const { state, reviewed_by: name, reviewed_at: at } = picture;
+  const out: string[] = [];
+  const time = at ? new Date(at).toLocaleString(intlLocale) : "";
+  if (state === "checked") out.push(t("Checked by {name}, {time}", { name, time }));
+  else if (state === "unusable") out.push(t("Not usable, says {name}, {time}", { name, time }));
+  else {
+    const days = Math.floor((Date.now() - new Date(picture.captured_at).getTime()) / 86_400_000);
+    if (days > 0) out.push(t("Not checked for {days} days", { days }));
+    if (name) out.push(t("Last changed by {name}, {time}", { name, time }));
+  }
+  if (picture.original_deleted_at) {
+    out.push(t("Original deleted on {date}; the copy and the hash stay", { date: day(picture.original_deleted_at) }));
+  } else if (picture.original_until) {
+    out.push(t("Original goes on {date}", { date: day(picture.original_until) }));
+  }
+  return out;
+}
+
+export function PictureFacts({ picture }: { picture: FindingPicture }) {
+  const facts: [string, string][] = [
+    [t("Address"), picture.url],
+    [t("Title"), picture.title],
+    [t("HTTP status"), picture.http_status ? String(picture.http_status) : ""],
+    [t("Account, as the agent says"), picture.role],
+    [t("Time"), pictureTime(picture)],
+    [t("Size"), `${picture.width} × ${picture.height}, ${formatBytes(picture.size)}`],
+    [t("SHA-256 of the original"), picture.sha256],
+    [t("SHA-256 of the copy"), picture.copy_sha256],
+  ];
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <ul className="flex flex-col gap-0.5 wrap-anywhere">
+        {pictureHistory(picture).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      <dl className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-4 gap-y-1">
+        {facts.map(([label, value]) =>
+          value ? (
+            <React.Fragment key={label}>
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="wrap-anywhere min-w-0">{value}</dd>
+            </React.Fragment>
+          ) : null,
+        )}
+      </dl>
+    </div>
+  );
 }
 
 /** One picture with what the server knows about it. `number` is its place in the card. */
@@ -138,18 +220,10 @@ export function PictureFigure({
   context: FindingPicturesContext;
 }) {
   const [open, setOpen] = React.useState(false);
-  const image = usePictureURL(picture, context.findingId, context.contextTask);
+  // A checked picture is shown as a masked report will show it.
+  const showCopy = picture.copy_sha256 !== "" && (picture.state === "checked" || !!picture.original_deleted_at);
+  const image = usePictureURL(picture, context.findingId, context.contextTask, showCopy);
   const name = t("Picture {n}", { n: number });
-  const byHand = picture.source === "operator";
-  const facts: [string, string][] = [
-    [t("Address"), picture.url],
-    [t("Title"), picture.title],
-    [t("HTTP status"), picture.http_status ? String(picture.http_status) : ""],
-    [t("Account, as the agent says"), picture.role],
-    [t("Time"), pictureTime(picture)],
-    [t("Size"), `${picture.width} × ${picture.height}, ${formatBytes(picture.size)}`],
-    ["SHA-256", picture.sha256],
-  ];
   return (
     <figure className="flex min-w-0 flex-col gap-2">
       {image.status === "ready" ? (
@@ -174,19 +248,24 @@ export function PictureFigure({
           <span className="me-auto text-muted-foreground">
             {name} · <time dateTime={picture.captured_at}>{pictureTime(picture)}</time>
           </span>
-          {byHand ? <Badge variant="outline">{t("Added by hand")}</Badge> : null}
+          {picture.source === "operator" ? <Badge variant="outline">{t("Added by hand")}</Badge> : null}
           {picture.evidence ? (
             <Badge variant="outline">{t("Evidence #{id}", { id: picture.evidence.id })}</Badge>
           ) : null}
-          {picture.checked_at ? (
-            <Badge variant="secondary">{t("Checked")}</Badge>
-          ) : (
-            <Badge className="border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300" variant="outline">
-              {t("Not checked")}
-            </Badge>
-          )}
+          <PictureStateBadge picture={picture} />
+          {!context.readOnly && picture.state === "open" && image.status === "ready" ? (
+            <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+              {t("Check picture")}
+            </Button>
+          ) : null}
           {context.readOnly ? null : <DeletePictureButton picture={picture} number={number} context={context} />}
         </div>
+        {showCopy ? <p className="text-xs">{t("This is the copy for a masked report.")}</p> : null}
+        <ul className="flex flex-col gap-0.5 text-muted-foreground text-xs wrap-anywhere">
+          {pictureHistory(picture).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
         {picture.warnings.length > 0 ? (
           <ul className="flex flex-col gap-0.5 text-amber-800 text-xs dark:text-amber-300">
             {picture.warnings.map((code) => (
@@ -195,32 +274,15 @@ export function PictureFigure({
           </ul>
         ) : null}
       </figcaption>
-      <Dialog open={open && image.status === "ready"} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-6xl">
-          <DialogHeader>
-            <DialogTitle>{name}</DialogTitle>
-            <DialogDescription>
-              {byHand
-                ? t("Added by hand. ARTEX did not see the page.")
-                : t("Taken by the server from the browser of the task. A picture does not verify a finding.")}
-            </DialogDescription>
-          </DialogHeader>
-          {image.status === "ready" ? (
-            // biome-ignore lint/performance/noImgElement: an object URL of stored evidence, not a static asset.
-            <img src={image.url} alt={name} className="h-auto max-w-full justify-self-center rounded-md border" />
-          ) : null}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-            {facts.map(([label, value]) =>
-              value ? (
-                <React.Fragment key={label}>
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="wrap-anywhere min-w-0">{value}</dd>
-                </React.Fragment>
-              ) : null,
-            )}
-          </dl>
-        </DialogContent>
-      </Dialog>
+      {open ? (
+        <PictureWindow
+          picture={picture}
+          number={number}
+          context={context}
+          image={image}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
     </figure>
   );
 }

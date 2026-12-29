@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
@@ -24,11 +25,20 @@ func (s *Server) registerFindingPictures(mux *apiMux) {
 	s.handle(mux, "POST "+path, perm.Authenticated, s.addFindingPicture)
 	s.handle(mux, "GET "+path+"/{picture_id}", perm.Authenticated, s.getFindingPicture)
 	s.handle(mux, "DELETE "+path+"/{picture_id}", perm.Authenticated, s.deleteFindingPicture)
+	s.registerPictureCheck(mux)
 }
 
 type findingPictureDTO struct {
 	db.FindingPicture
 	Evidence *findingStepEvidence `json:"evidence,omitempty"`
+	// State is open, checked or unusable. ReviewedBy and ReviewedAt say who decided
+	// or changed something last.
+	State      string     `json:"state"`
+	ReviewedBy string     `json:"reviewed_by"`
+	ReviewedAt *time.Time `json:"reviewed_at"`
+	// CopySHA256 is set when there is a copy for masked reports.
+	CopySHA256 string `json:"copy_sha256"`
+	CopyMime   string `json:"copy_mime"`
 }
 
 // Why a finding has no picture.
@@ -57,11 +67,19 @@ func (s *Server) addPictures(ctx context.Context, out *findingStepsDTO, bindings
 	if err != nil {
 		return err
 	}
+	checks, err := s.m.pg.ListPictureChecks(ctx, out.FindingID)
+	if err != nil {
+		return err
+	}
 	for _, p := range pictures {
 		if u, err := url.Parse(p.URL); err == nil && p.URL != "" && len(hosts) > 0 && !slices.Contains(hosts, strings.ToLower(u.Hostname())) {
 			p.Warnings = append(p.Warnings, pictureOtherHost)
 		}
-		out.Pictures = append(out.Pictures, findingPictureDTO{FindingPicture: p, Evidence: linked[p.TrafficID]})
+		dto := findingPictureDTO{FindingPicture: p, Evidence: linked[p.TrafficID], State: db.PictureOpen}
+		if c, ok := checks[p.ID]; ok {
+			dto.State, dto.ReviewedBy, dto.ReviewedAt, dto.CopySHA256, dto.CopyMime = c.State, c.UpdatedBy, c.UpdatedAt, c.CopySHA256, c.CopyMime
+		}
+		out.Pictures = append(out.Pictures, dto)
 	}
 	return nil
 }
@@ -108,7 +126,7 @@ func pictureError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrPictureNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, db.ErrPictureLimit), errors.Is(err, evidence.ErrDiskLow):
+	case errors.Is(err, db.ErrPictureLimit), errors.Is(err, evidence.ErrDiskLow), errors.Is(err, db.ErrPictureOriginalGone), errors.Is(err, db.ErrPictureChanged):
 		writeErr(w, http.StatusConflict, err.Error())
 	default:
 		evidenceError(w, err)
@@ -178,16 +196,11 @@ func (s *Server) getFindingPicture(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := s.evidenceStore().OpenPicture(p)
 	if err != nil {
-		pictureError(w, err)
+		s.pictureOpenError(w, r, pid, err)
 		return
 	}
 	defer f.Close()
-	h := w.Header()
-	h.Set("Content-Type", p.Mime)
-	h.Set("Content-Length", strconv.FormatInt(p.Size, 10))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	h.Set("Cache-Control", "private, no-store")
+	pictureHeaders(w, p.Mime, p.Size)
 	_, _ = io.Copy(w, f)
 }
 

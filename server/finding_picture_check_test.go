@@ -1,0 +1,256 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+type checkAnswer struct {
+	Error   string          `json:"error"`
+	Check   pictureCheckDTO `json:"check"`
+	Steps   findingStepsDTO `json:"steps"`
+	Current struct {
+		Version   int64  `json:"version"`
+		State     string `json:"state"`
+		UpdatedBy string `json:"updated_by"`
+	} `json:"current"`
+}
+
+func TestPictureCheckAPI(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	ctx := t.Context()
+	words := []db.PictureWord{
+		{Text: "Jane", X: 2, Y: 1, W: 10, H: 5, Group: 1, Label: "Name"}, {Text: "Sample", X: 13, Y: 1, W: 10, H: 5, Group: 1, Space: true, Label: "Name"},
+		{Text: "Order", X: 30, Y: 1, W: 10, H: 5, Group: 2},
+	}
+	p, err := s.evidenceStore().SavePictureWithPage(ctx, db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByServer,
+		URL: "https://shop.example.com/orders/2?token=abc", Title: "Order of Jane Sample", Role: "tester-a@example.com"}, smallPNG(t, 60), words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/api/exploration/findings/%d", f.FindingID)
+	path := fmt.Sprintf("%s/pictures/%d", base, p.ID)
+	if w := req("PUT", base+"/steps", `{"version":0,"steps":[{"action":"Open"},{"action":"Read","seen":"the order of Jane Sample"}]}`); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	var c pictureCheckDTO
+	w := req("GET", path+"/check", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	if c.Version != 0 || c.State != db.PictureOpen || !c.PageKnown || len(c.Suggestions) != 1 || c.Suggestions[0].Kind != "personal" ||
+		c.URL != "https://shop.example.com/orders/2?token=***" || c.Role != "***" || c.Title != "Order of Jane Sample" {
+		t.Fatalf("%+v", c)
+	}
+	if strings.Contains(w.Body.String(), `"t":`) {
+		t.Fatal("the words of the page left the server")
+	}
+	if w := req("GET", path+"/copy", ""); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	put := func(body string, code int) (out checkAnswer) {
+		t.Helper()
+		w := req("PUT", path+"/check", body)
+		if w.Code != code {
+			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, bad := range []string{`{}`, `{"version":0,"state":"checked"}`, `{"version":0,"edits":[],"state":"x"`} {
+		put(bad, 400)
+	}
+	const hide = `[{"kind":"hide","x":1,"y":0,"w":24,"h":7}]`
+	put(`{"version":0,"state":"checked","edits":[{"kind":"hide","x":50,"y":0,"w":24,"h":7}]}`, 422)
+	got := put(`{"version":0,"state":"checked","edits":`+hide+`,"url":"https://shop.example.com/orders/2?q=Jane+Sample","title":"Order of Jane Sample","role":"tester A","checked_by":"someone else"}`, 200)
+	if got.Check.State != db.PictureChecked || got.Check.UpdatedBy != artexUsername || got.Check.Title != "Order of ***" || got.Check.URL != "https://shop.example.com/orders/2?q=***" ||
+		got.Check.OriginalUntil == nil || len(got.Check.StepsShowing) != 1 || got.Check.StepsShowing[0] != 2 {
+		t.Fatalf("%+v", got.Check)
+	}
+	card := got.Steps.Pictures[0]
+	if card.State != db.PictureChecked || card.ReviewedBy != artexUsername || card.CopySHA256 == "" || card.CheckedAt == nil {
+		t.Fatalf("%+v", card)
+	}
+	w = req("GET", path+"/copy", "")
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Content-Type") != card.CopyMime || w.Body.Len() == 0 {
+		t.Fatal(w.Code, w.Header())
+	}
+	// Two people: the later one has the old version.
+	if late := put(`{"version":0,"state":"open","edits":[]}`, 409); late.Current.UpdatedBy != artexUsername || late.Current.State != db.PictureChecked || late.Current.Version != 1 || late.Error == "" {
+		t.Fatalf("%+v", late)
+	}
+	if again := put(`{"version":1,"state":"open","edits":[],"title":"x"}`, 200); again.Check.CheckedAt != nil || again.Steps.Pictures[0].CopySHA256 != "" {
+		t.Fatalf("%+v", again)
+	}
+	// Without a session nothing answers, and another finding does not either.
+	for _, call := range [][2]string{{"GET", "/check"}, {"PUT", "/check"}, {"GET", "/copy"}} {
+		anon := httptest.NewRecorder()
+		s.Handler().ServeHTTP(anon, httptest.NewRequest(call[0], path+call[1], strings.NewReader(`{"version":2,"state":"checked","edits":[]}`)))
+		if anon.Code != 401 {
+			t.Fatal(call, anon.Code)
+		}
+	}
+	direct := httptest.NewRecorder()
+	r := httptest.NewRequest("PUT", path+"/check", strings.NewReader(`{"version":2,"state":"checked","edits":[]}`))
+	r.SetPathValue("id", strconv.FormatInt(f.FindingID, 10))
+	r.SetPathValue("picture_id", strconv.FormatInt(p.ID, 10))
+	if s.putPictureCheck(direct, r); direct.Code != http.StatusForbidden {
+		t.Fatal("a call without a person was accepted", direct.Code)
+	}
+	if w := req("PUT", fmt.Sprintf("%s/pictures/%d/check", base, p.ID+1000), `{"version":0,"state":"checked","edits":[]}`); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+}
+
+// Opening an original that changed on the disk ends the check.
+func TestChangedOriginalIsNoLongerChecked(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	store := s.evidenceStore()
+	p, err := store.SavePicture(t.Context(), db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByServer}, smallPNG(t, 60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID)
+	if w := req("PUT", path+"/check", `{"version":0,"state":"checked","edits":[]}`); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "pictures", p.SHA256+".png"), smallPNG(t, 61), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := req("GET", path, ""); w.Code != 409 {
+		t.Fatal(w.Code, w.Body)
+	}
+	got, err := s.findingStepsDTO(t.Context(), f.FindingID)
+	if err != nil || got.Pictures[0].State != db.PictureOpen || got.Pictures[0].CheckedAt != nil {
+		t.Fatalf("%+v %v", got.Pictures, err)
+	}
+}
+
+// The way to a checked picture is one request of a signed-in person. This reads the
+// source: a tool or another handler that calls it fails here.
+func TestOnlyTheWindowChecksAPicture(t *testing.T) {
+	callers := map[string][]string{}
+	for _, dir := range []string{".", "../agent", "../evidence", "../db", "../cmd/artex"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatal(dir, err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, decl := range parsed.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if sel, ok := n.(*ast.SelectorExpr); ok {
+						switch sel.Sel.Name {
+						case "SavePictureCheck", "ReviewPicture", "putPictureCheck", "GetPictureCheck", "ReportPictures":
+							callers[sel.Sel.Name] = append(callers[sel.Sel.Name], fn.Name.Name)
+						}
+					}
+					return true
+				})
+			}
+		}
+	}
+	for name, want := range map[string]string{
+		"SavePictureCheck": "ReviewPicture", "ReviewPicture": "putPictureCheck", "putPictureCheck": "registerPictureCheck",
+		"GetPictureCheck": "pictureCheckDTO putPictureCheck", // the words of the page
+		"ReportPictures":  "",                                // open to nothing yet
+	} {
+		if got := strings.Join(callers[name], " "); got != want {
+			t.Errorf("%s is called by %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestPageWordsAreBounded(t *testing.T) {
+	if got := parsePageWords("no json", 1, 100, 100); got != nil {
+		t.Fatal(got)
+	}
+	got := parsePageWords(`{"words":[{"t":"a","x":-5,"y":10,"w":20,"h":10},{"t":"off","x":500,"y":1,"w":5,"h":5},{"t":"`+strings.Repeat("ก", 900)+`","x":1e300,"y":0,"w":-1e300,"h":4},{"t":"b","x":40,"y":40,"w":1e300,"h":1e300}]}`, 2, 100, 100)
+	if len(got) != 2 || got[0] != (db.PictureWord{Text: "a", X: 0, Y: 20, W: 30, H: 20}) || got[1] != (db.PictureWord{Text: "b", X: 80, Y: 80, W: 20, H: 20}) {
+		t.Fatalf("%+v", got)
+	}
+	many := `{"words":[` + strings.Repeat(`{"t":"x","w":5,"h":5},`, maxPageWords+50) + `{"t":"x","w":5,"h":5}]}`
+	if got := parsePageWords(many, 1, 100, 100); len(got) != maxPageWords {
+		t.Fatal(len(got))
+	}
+}
+
+func archiveAndRestoreTask(t *testing.T, s *Server, taskID int64) {
+	t.Helper()
+	s.ctx = context.Background()
+	if err := s.m.SetTaskPaused(strconv.FormatInt(taskID, 10), true); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.m.pg.QueueTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.QueueTaskArchiveRestore(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A checked picture survives an archive, and the clean-up after it.
+func TestCheckedPictureArchiveAndRestore(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	store, pg := s.evidenceStore(), s.m.pg
+	p, err := store.SavePictureWithPage(t.Context(), db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByServer}, smallPNG(t, 60), []db.PictureWord{{Text: "Jane", X: 1, Y: 1, W: 10, H: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":10,"h":5}],"title":"Order"}`); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	before, err := pg.ReportPictures(t.Context(), f.FindingID, true)
+	if err != nil || len(before) != 1 {
+		t.Fatal(before, err)
+	}
+	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
+	after, err := pg.ReportPictures(t.Context(), f.FindingID, true)
+	if err != nil || len(after) != 1 || after[0].SHA256 != before[0].SHA256 || string(after[0].Data) != string(before[0].Data) || !after[0].CheckedAt.Equal(before[0].CheckedAt) {
+		t.Fatalf("%+v %v", after, err)
+	}
+	if err := store.Collect(t.Context(), time.Now().Add(91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if after, err = pg.ReportPictures(t.Context(), f.FindingID, true); err != nil || len(after) != 1 || after[0].Real {
+		t.Fatalf("%+v %v", after, err)
+	}
+	// Now only the copy is left, and that survives too.
+	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
+	if again, err := pg.ReportPictures(t.Context(), f.FindingID, false); err != nil || len(again) != 1 || again[0].SHA256 != after[0].SHA256 {
+		t.Fatalf("%+v %v", again, err)
+	}
+}

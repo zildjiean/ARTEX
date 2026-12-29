@@ -26,6 +26,7 @@ const (
 	captureTimeout      = 20 * time.Second
 	capturePageTimeout  = 4 * time.Second
 	captureShotTimeout  = 10 * time.Second
+	captureWordsTimeout = 2 * time.Second
 	// captureEvidenceNote is on browser_navigate, which every run that uses the browser
 	// loads: the names of deferred tools alone do not say when to call this one.
 	captureEvidenceNote = "\nWhen a page shows the proof of a finding, call capture_evidence before you leave it."
@@ -66,6 +67,7 @@ type capturedPage struct {
 	Status   int
 	Started  time.Time // start of the navigation
 	Warnings []string
+	Words    []db.PictureWord // for the picture window only, never for the agent
 }
 
 var errCaptureTimeout = errors.New("the page did not answer in time, so there is no picture. If a dialog is open, close it and show the proof with a visible marker on the page")
@@ -271,6 +273,7 @@ func captureOnce(ctx context.Context, conn *cdpConn, sid, targetID string) (page
 	if page.Data, err = screenshot(ctx, conn, sid, width, height); err != nil {
 		return nil, false, err
 	}
+	page.Words = pageWords(ctx, conn, sid, world.ID, width, page.Data)
 	after, err := targetURL(ctx, conn, targetID)
 	if err != nil {
 		return nil, false, err
@@ -400,7 +403,7 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 	if p.TrafficID = s.pictureTraffic(ctx, taskID, page); p.TrafficID == "" {
 		p.Warnings = append(p.Warnings, pictureNotLinked)
 	}
-	return store.SavePicture(ctx, p, page.Data)
+	return store.SavePictureWithPage(ctx, p, page.Data, page.Words)
 }
 
 func withoutUserinfo(raw string) string {
