@@ -677,10 +677,18 @@ VALUES(?,?,?,?,?,?,?)`,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
-func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportMeta, error) {
+func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (har HAR, meta HARExportMeta, err error) {
 	if t == nil {
 		return HAR{}, HARExportMeta{}, errors.New("traffic store is not available")
 	}
+	err = t.steady(func() error {
+		har, meta, err = t.exportHAR(f, opts)
+		return err
+	})
+	return har, meta, err
+}
+
+func (t *Traffic) exportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportMeta, error) {
 	if opts.MaxEntries <= 0 {
 		opts.MaxEntries = DefaultHARMaxExportEntries
 	}

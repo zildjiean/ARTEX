@@ -85,8 +85,9 @@ const (
 	// agingQuiet: a recorder that wrote nothing for this long is not kept waiting.
 	agingQuiet = 30 * time.Second
 	// Returning a page searches the list of free pages, so the list is kept short: from
-	// agingTrim pages on it is brought down to half of that at once. A list that is already
-	// longer than agingTrimMax when a run begins waits for the end.
+	// agingTrim pages on it is brought down to half of that at once. One that is already
+	// longer than agingTrimMax when a run begins would take long, so it waits for the end
+	// and is only kept from growing, see agingRun.keep.
 	agingTrim    = 1 << 14
 	agingTrimMax = 1 << 18
 )
@@ -97,6 +98,7 @@ const AgingGrace = 30 * time.Second
 // agingState is the part of Traffic that aging needs in memory.
 type agingState struct {
 	oldFTS  atomic.Bool  // ex_fts_aged still answers searches
+	turn    atomic.Int64 // goes up before and after oldFTS follows the database, see steady
 	rotated atomic.Int64 // exchanges up to this rowid may be missing in ex_fts
 	running atomic.Bool
 	wrote   atomic.Int64         // when something was last recorded, unix nanoseconds
@@ -166,6 +168,22 @@ func (t *Traffic) ftsCond() string {
 	return `rowid IN (WITH q(v) AS (SELECT ?)
 SELECT ex_fts.rowid FROM q JOIN ex_fts WHERE ex_fts MATCH q.v
 UNION SELECT ex_fts_aged.rowid FROM q JOIN ex_fts_aged WHERE ex_fts_aged MATCH q.v)`
+}
+
+// steady runs a search again when the full-text index was replaced meanwhile. Between the
+// commit that sets the full index aside and the next look at oldFTS, a search would ask only
+// the new, empty one.
+func (t *Traffic) steady(search func() error) error {
+	for {
+		turn := t.aging.turn.Load()
+		if turn%2 != 0 { // for one short transaction
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if err := search(); t.aging.turn.Load() == turn {
+			return err
+		}
+	}
 }
 
 // deleteAged is the part of deleteWhere that concerns aging: the exchanges also leave
@@ -282,8 +300,8 @@ type agingRun struct {
 	conn     *sql.Conn
 	res      AgingResult
 	diskNext time.Time
-	pages    int  // incremental_vacuum step size
-	late     bool // do not return pages before the end
+	pages    int   // incremental_vacuum step size
+	keep     int64 // free pages that trim leaves in the file
 	meter    agingMeter
 }
 
@@ -296,7 +314,7 @@ func (t *Traffic) RunAging(ctx context.Context, opt AgingOptions) (res AgingResu
 	t.reaping.Add(1) // Close waits for the present step
 	defer t.reaping.Done()
 
-	r := &agingRun{t: t, ctx: ctx, opt: opt, pages: 256}
+	r := &agingRun{t: t, ctx: ctx, opt: opt, pages: 256, keep: agingTrim / 2}
 	r.res.FileBefore = t.indexBytes()
 	defer func() {
 		r.res.FileAfter = t.indexBytes()
@@ -354,6 +372,10 @@ func (r *agingRun) run() error {
 		if err != nil || phase == phaseIdle {
 			return err
 		}
+		if r.meter.work, err = agingWorkFor(r.ctx, r.conn, r.t.fts, nil); err != nil {
+			return err
+		}
+		r.meter.work[agingShrink] = 0
 		return r.replaceIndex()
 	}
 	var err error
@@ -367,7 +389,9 @@ func (r *agingRun) run() error {
 	if err := r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
 		return err
 	}
-	r.late = free > agingTrimMax
+	if free > agingTrimMax {
+		r.keep = free
+	}
 	r.enter(agingCompress, 0, r.meter.work[agingCompress])
 	for _, tg := range r.opt.Targets {
 		if err := r.packHost(tg); err != nil {
@@ -682,16 +706,12 @@ func (r *agingRun) replaceIndex() error {
 			return err
 		}
 		phase = phaseReindex
-	} else if phase == phaseReindex && !r.opt.finish {
-		needs, err := agingGet(r.ctx, r.conn, agingIndexNeeds)
+	} else if phase == phaseReindex {
+		needs, _, err := agingLeft(r.ctx, r.conn)
 		if err != nil {
 			return err
 		}
-		total, done, err := r.counts(agingIndexTotal, agingIndexDone)
-		if err != nil {
-			return err
-		}
-		if ok, err := r.room(int64(float64(needs) * float64(total-done) / float64(max(1, total)))); err != nil || !ok {
+		if ok, err := r.room(needs); err != nil || !ok {
 			return err
 		}
 	}
@@ -727,11 +747,34 @@ func (r *agingRun) room(needs int64) (bool, error) {
 
 // counts reads the total of a step and what is done of it.
 func (r *agingRun) counts(total, done string) (all, did int64, err error) {
-	if all, err = agingGet(r.ctx, r.conn, total); err != nil {
+	return agingCounts(r.ctx, r.conn, total, done)
+}
+
+func agingCounts(ctx context.Context, q sqlQuerier, total, done string) (all, did int64, err error) {
+	if all, err = agingGet(ctx, q, total); err != nil {
 		return 0, 0, err
 	}
-	did, err = agingGet(r.ctx, r.conn, done)
+	did, err = agingGet(ctx, q, done)
 	return all, min(did, all), err
+}
+
+// agingLeft is what a replacement in progress still needs for the new index, and what the
+// replaced one still takes, in bytes. Both are 0 when there is none.
+func agingLeft(ctx context.Context, q sqlQuerier) (needs, old int64, err error) {
+	phase, err := agingGet(ctx, q, agingPhase)
+	if err != nil || phase == phaseIdle {
+		return 0, 0, err
+	}
+	all, did, err := agingCounts(ctx, q, agingDropTotal, agingDropDone)
+	if err != nil || phase == phaseRetire {
+		return 0, all - did, err
+	}
+	old = all - did
+	if needs, err = agingGet(ctx, q, agingIndexNeeds); err != nil {
+		return 0, 0, err
+	}
+	all, did, err = agingCounts(ctx, q, agingIndexTotal, agingIndexDone)
+	return int64(float64(needs) * float64(all-did) / float64(max(1, all))), old, err
 }
 
 // rotationDue: enough of the index is packed, or an exchange that should go is still
@@ -774,7 +817,7 @@ func (r *agingRun) beginRotation(est *AgingEstimator) error {
 JOIN exchange_bodies b ON b.id=e.id WHERE b.packed IS NULL`).Scan(&plain); err != nil {
 		return err
 	}
-	_, err := r.step(func(tx *sql.Tx) error {
+	return r.switchIndex(func(tx *sql.Tx) error {
 		var top int64
 		if err := tx.QueryRowContext(r.ctx, `SELECT COALESCE(max(rowid),0) FROM exchanges`).Scan(&top); err != nil {
 			return err
@@ -793,8 +836,24 @@ JOIN exchange_bodies b ON b.id=e.id WHERE b.packed IS NULL`).Scan(&plain); err !
 		}
 		return nil
 	})
-	r.syncFlags()
-	return err
+}
+
+// switchIndex is a step after which searches ask other indexes. They follow before the lock
+// is given back, not after the pause that ends a step.
+func (r *agingRun) switchIndex(fn func(tx *sql.Tx) error) error {
+	if err := r.goOn(); err != nil {
+		return err
+	}
+	held, waited, err := r.hold(func() error {
+		r.t.aging.turn.Add(1)
+		defer r.t.aging.turn.Add(1)
+		defer r.syncFlags()
+		return r.tx(fn)
+	})
+	if err != nil {
+		return err
+	}
+	return r.rest(held, waited)
 }
 
 // syncFlags takes the state searches depend on from what was committed.
@@ -828,9 +887,7 @@ func (r *agingRun) reindex() error {
 	if err != nil {
 		return err
 	}
-	if !r.opt.finish {
-		r.enter(agingIndex, before, total-before)
-	}
+	r.enter(agingIndex, before, total-before)
 	for {
 		if err := r.goOn(); err != nil {
 			return err
@@ -878,17 +935,13 @@ AND NOT EXISTS (SELECT 1 FROM ex_fts_pending WHERE rowid=e.rowid)`, it.text, it.
 			return err
 		}
 	}
-	if !r.opt.finish {
-		r.leave() // without the wait that follows
-	}
-	_, err = r.step(func(tx *sql.Tx) error {
+	r.leave() // without the wait that follows
+	return r.switchIndex(func(tx *sql.Tx) error {
 		if err := agingSet(r.ctx, tx, agingRotated, top); err != nil {
 			return err
 		}
 		return agingSet(r.ctx, tx, agingPhase, phaseRetire)
 	})
-	r.syncFlags()
-	return err
 }
 
 // storedExchange is one exchange as its index text is built from it.
@@ -977,9 +1030,7 @@ func (r *agingRun) retire() error {
 	if err != nil {
 		return err
 	}
-	if !r.opt.finish {
-		r.enter(agingDrop, before, total-before)
-	}
+	r.enter(agingDrop, before, total-before)
 	for i, q := range []struct {
 		sql string
 		n   int
@@ -1234,20 +1285,26 @@ ON CONFLICT(host) DO UPDATE SET deleted=deleted+excluded.deleted,
 
 // ---- 4. shrink ----
 
-// trim keeps the list of free pages short while a step frees more of them.
+// trim keeps the list of free pages short while a step frees more of them. A list that was
+// long when the run began never gets longer than the shortest it has been since: the new
+// index may have used it up, and then it is as good as any other.
 func (r *agingRun) trim() error {
-	if !r.t.incrementalVacuum || r.opt.finish || r.late {
+	if !r.t.incrementalVacuum || r.opt.finish {
 		return nil
 	}
-	var free int
-	if err := r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&free); err != nil || free < agingTrim {
+	var free int64
+	if err := r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
 		return err
 	}
-	return r.shrink(agingTrim / 2)
+	r.keep = min(r.keep, max(free, agingTrim/2))
+	if free < r.keep+agingTrim/2 {
+		return nil
+	}
+	return r.shrink(r.keep)
 }
 
 // shrink returns free pages to the filesystem until no more than keep are left.
-func (r *agingRun) shrink(keep int) error {
+func (r *agingRun) shrink(keep int64) error {
 	if !r.t.incrementalVacuum {
 		slog.Info("[traffic] aging cannot shrink the index file: it has no incremental vacuum")
 		return nil
@@ -1256,12 +1313,13 @@ func (r *agingRun) shrink(keep int) error {
 		if err := r.goOn(); err != nil {
 			return err
 		}
-		var before, after int
+		var before, after int64
 		held, waited, err := r.hold(func() error {
-			if err := r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&before); err != nil || before == 0 {
+			if err := r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&before); err != nil || before <= keep {
+				after = before
 				return err
 			}
-			if _, err := r.conn.ExecContext(r.ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, r.pages)); err != nil {
+			if _, err := r.conn.ExecContext(r.ctx, fmt.Sprintf(`PRAGMA incremental_vacuum(%d)`, min(int64(r.pages), before-keep))); err != nil {
 				return err
 			}
 			return r.conn.QueryRowContext(r.ctx, `PRAGMA freelist_count`).Scan(&after)
@@ -1270,7 +1328,7 @@ func (r *agingRun) shrink(keep int) error {
 			return fmt.Errorf("return free pages: %w", err)
 		}
 		if r.meter.step == agingShrink {
-			r.did(int64(before-after) * agingPageSize)
+			r.did((before - after) * agingPageSize)
 		}
 		if after <= keep || after >= before {
 			return nil

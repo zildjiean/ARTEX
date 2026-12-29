@@ -455,6 +455,7 @@ export interface ScopeRow {
   value?: string; // may be returned directly by the backend when kind=icp|keyword
   raw: string; // raw user input, for display and backfill
   reason?: string;
+  by_person?: boolean; // false: an agent or a sync entered it, or it is older than this record
 }
 
 // Company: the type=company asset node + logo + asset counts + asset scope rules.
@@ -1031,6 +1032,7 @@ export interface TrafficAgingConfig {
   from: string; // HH:MM, server time
   to: string;
   version: number; // a save needs the present one
+  since?: number; // set by the server
 }
 
 // A host that a run found deletable; a later run deletes it.
@@ -1066,8 +1068,10 @@ export interface TrafficAgingRow {
     | "unclear"
     | "derived"
     | "clock";
-  findings?: number[] | null;
-  holders?: TrafficAgingHolder[] | null; // unfinished or recent work that names the host
+  // Many hosts share a list, so a row has its number in finding_lists and holder_lists of the
+  // report, counted from 1. 0 = none.
+  finding_list: number;
+  holder_list: number; // unfinished or recent work that names the host
   next: number; // Unix seconds, 0 = none
   blocked: boolean; // only what holds back every deletion keeps it
   listed: number; // when a run listed it for deletion, Unix seconds, 0 = not yet
@@ -1107,6 +1111,8 @@ export interface TrafficAgingReport {
   blocked_hosts: number;
   blocked_requests: number;
   rows?: TrafficAgingRow[] | null;
+  finding_lists?: number[][] | null;
+  holder_lists?: TrafficAgingHolder[][] | null;
 }
 
 export interface TrafficAgingRun {

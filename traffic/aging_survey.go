@@ -88,6 +88,9 @@ type AgingFile struct {
 	FullText  int64 `json:"full_text"`  // the full-text index
 	DiskFree  int64 `json:"disk_free"`  // on its filesystem, -1 when unknown
 	CanShrink bool  `json:"can_shrink"` // it can return freed pages
+	// Pending is by how much the file changes when a replacement of the full-text index that
+	// was begun is completed, without the exchanges that leave.
+	Pending int64 `json:"pending"`
 }
 
 const (
@@ -137,6 +140,16 @@ func (t *Traffic) NewAgingEstimator(ctx context.Context, targets []AgingTarget) 
 			e.File.FullText += old * page
 		}
 	}
+	needs, replaced, err := agingLeft(ctx, t.db)
+	if err != nil {
+		return nil, err
+	}
+	e.File.Pending = int64(float64(needs)/agingIndexMargin) - replaced
+	defer func() {
+		if replaced > 0 {
+			e.IndexNeeds = needs // what a run checks then
+		}
+	}()
 	var docs, lo, hi int64
 	if err := t.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(min(id),0),COALESCE(max(id),0) FROM ex_fts_docsize`).Scan(&docs, &lo, &hi); err != nil || docs == 0 {
 		return e, err
