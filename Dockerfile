@@ -251,6 +251,10 @@ RUN set -eux; \
 ARG BBOT_VERSION=3.0.2
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 # arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
+# bbot 3.0.2 downloads the Ansible collection community.general from galaxy.ansible.com,
+# also on Debian, where only apt is used and apt is part of ansible-core. The status file
+# says it is done, as bbot 3.1.0 decides by itself. The last check below fails the build
+# if bbot still wants to install anything.
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
@@ -264,6 +268,8 @@ RUN set -eux; \
       bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
       sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
     fi; \
+    mkdir -p /root/.bbot/cache/depsinstaller; \
+    echo '{"ansible:community.general": true}' > /root/.bbot/cache/depsinstaller/setup_status.json; \
     bbot -y --install-all-deps; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
       printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
