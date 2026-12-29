@@ -3005,6 +3005,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
+		"steps":                FindingStepsSchema(""),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
 	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
@@ -3018,6 +3019,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			AssetIDs                                            []json.RawMessage `json:"asset_ids"`
 			TrafficRefs                                         []db.TrafficRef   `json:"traffic_refs"`
 			EvidenceHintID                                      json.RawMessage   `json:"evidence_hint_id"`
+			Steps                                               json.RawMessage   `json:"steps"`
 		}
 		if err := json.Unmarshal(in, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
@@ -3184,6 +3186,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			return actool.Errorf(err.Error()), nil
 		}
 		granted := grantOn(recorded.NodeID)
+		// The finding is stored: whatever happens to its steps cannot undo it.
+		stepsStatus := t.saveFindingSteps(ctx, recorded.FindingID, a.Steps)
 		if t.notifyFinding != nil {
 			iid := input.IntentID
 			if iid <= 0 {
@@ -3210,7 +3214,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
 			CVSSError        string           `json:"cvss_error,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false)}
+			StepsStatus      string           `json:"steps_status"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", CapabilityGrants: granted, CVSSError: cvssErrorWithOutcome(cvssErr, false), StepsStatus: stepsStatus}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
 			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). The reporter agent binds matching HTTP traffic asynchronously (check get_finding_traffic), or traffic can be bound on the findings page; do not call bind_finding_traffic (reporter-only) and do not create the finding again. For non-HTTP goals, prove the goal with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message."

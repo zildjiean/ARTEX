@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { FindingEvidenceView } from "@/components/finding-evidence-view";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
+import { AddFindingStepsButton, FindingStepsPanel, useFindingSteps } from "@/components/finding-steps-panel";
 import { FindingSummary } from "@/components/finding-summary";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
@@ -169,6 +170,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
     () => void refreshQueries(queryClient, { queryKey: findingKey }),
     [findingKey, queryClient],
   );
+  const steps = useFindingSteps(id, contextTaskId || undefined, !!finding);
 
   const patchFinding = useMutation({
     mutationKey: FINDING_PATCH_KEY,
@@ -362,12 +364,19 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
-        <FindingEvidenceView finding={finding} />
+        <FindingStepsPanel steps={steps} readOnly={finding.inherited} />
+        <FindingEvidenceView
+          finding={finding}
+          action={<AddFindingStepsButton steps={steps} readOnly={finding.inherited} />}
+        />
         <FindingTrafficPanel
           findingId={id}
           contextTask={contextTaskId || undefined}
           readOnly={finding.inherited}
-          onChanged={load}
+          onChanged={() => {
+            load();
+            steps.reload(); // a step names the evidence it is linked to
+          }}
         />
         <FindingRetestPanel findingId={id} readOnly={finding.inherited} onCompleted={load} />
       </TabsContent>

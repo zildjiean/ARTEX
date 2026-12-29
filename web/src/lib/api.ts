@@ -61,6 +61,8 @@ import type {
   FindingRetest,
   FindingStats,
   FindingStatus,
+  FindingStepInput,
+  FindingSteps,
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
@@ -972,6 +974,15 @@ export const api = {
     http<FindingTraffic>(
       `/exploration/findings/${id}/traffic/order${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
       { method: "PUT", body: JSON.stringify({ binding_ids, version }) },
+    ),
+  findingSteps: (id: string, contextTask?: string) =>
+    get<FindingSteps>(
+      `/exploration/findings/${id}/steps${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+    ),
+  saveFindingSteps: (id: string, version: number, steps: FindingStepInput[], contextTask?: string) =>
+    put<FindingSteps>(
+      `/exploration/findings/${id}/steps${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { version, steps },
     ),
   findingTrafficDetail: (id: string, bindingId: string, contextTask?: string) =>
     get<FindingTrafficDetail>(
