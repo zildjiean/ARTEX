@@ -320,8 +320,10 @@ func checkCustomerWords(t *testing.T, p *capturedPage) {
 		}
 	}
 	t.Log(kinds)
-	for kind, n := range map[string]int{"email": 2, "phone": 1, "token": 1, "secret": 1, "field": 1} {
-		if kinds[kind] < n {
+	// With a label the kind is the one of the label: e-mail and phone are personal,
+	// the token is a secret like the password field.
+	for kind, n := range map[string]int{"email": 1, "personal": 2, "secret": 2, "field": 1} {
+		if kinds[kind] != n {
 			t.Errorf("%d suggestions of kind %s, want %d: %s", kinds[kind], kind, n, raw)
 		}
 	}
