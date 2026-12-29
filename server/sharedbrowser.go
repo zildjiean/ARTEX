@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -483,7 +484,17 @@ func readDevToolsPortFile(profileDir string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return root.ReadFile("DevToolsActivePort")
+	f, err := root.OpenFile("DevToolsActivePort", os.O_RDONLY|openNoBlock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, errors.New("DevToolsActivePort is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, 4096))
 }
 
 // waitDevToolsPort waits for Chromium to write DevToolsActivePort: the port on the

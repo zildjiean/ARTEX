@@ -121,16 +121,16 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 	defer dir.Close()
 	const name = "egress.jsonl"
 	lfi, err := dir.Lstat(name)
-	if err != nil || !lfi.Mode().IsRegular() {
+	if err != nil || !lfi.Mode().IsRegular() || wsFileHasMultipleLinks(lfi) {
 		return
 	}
-	f, err := dir.Open(name)
+	f, err := dir.OpenFile(name, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || !os.SameFile(lfi, fi) || wsFileHasMultipleLinks(fi) {
+	if err != nil || !os.SameFile(lfi, fi) || wsFileHasMultipleLinks(fi) || !wsOpenedNameExists(dir, name, f) {
 		return
 	}
 	written = true

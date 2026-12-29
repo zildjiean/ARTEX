@@ -21,7 +21,9 @@ func openRealDir(parent *os.Root, name, shown string) (*os.Root, error) {
 	if !want.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory (%s)", shown, want.Mode().Type())
 	}
-	sub, err := parent.OpenRoot(name)
+	// "/.": the lookup then opens name with O_DIRECTORY, so a named pipe swapped in
+	// is refused instead of waited for.
+	sub, err := parent.OpenRoot(name + "/.")
 	if err != nil {
 		return nil, err
 	}

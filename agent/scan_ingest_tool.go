@@ -69,7 +69,7 @@ func openScanOutputFromWorkRoot(w *workRoot, path string) (*os.File, error) {
 			return nil, errNotRegular
 		}
 	}
-	f, err := w.Open(rel)
+	f, err := w.OpenFile(rel, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func openScanOutput(root, path string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("working directory: %w", err)
 	}
-	r, err := os.OpenRoot(realRoot)
+	r, err := os.OpenRoot(realRoot + "/.") // "/.": a named pipe in its place is refused, not waited for
 	if err != nil {
 		return nil, fmt.Errorf("working directory: %w", err)
 	}
