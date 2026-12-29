@@ -471,7 +471,7 @@ export const api = {
   searchTaskGoals: (query: string, signal?: AbortSignal) =>
     http<{ ids: string[] | null }>(`/tasks/search?q=${encodeURIComponent(query)}`, { signal }).then((r) => arr(r.ids)),
   task: (id: string, signal?: AbortSignal) => get<Task>(`/tasks/${encodeURIComponent(id)}`, signal),
-  createTask: (input: {
+  createTask: async (input: {
     name?: string;
     categoryId?: number;
     description: string;
@@ -1306,7 +1306,6 @@ export const api = {
   dryRunTrafficHook: (body: TamperDryRunRequest) => post<TamperDryRunResult>(`/traffic/hooks/dry-run`, body),
 
   // ---- app settings (runtime toggles) ----
-  settings: (signal?: AbortSignal) => get<Settings>(`/settings`, signal),
   dnslogSettings: () =>
     get<{ enabled: boolean; server: string; domain: string; token_set: boolean }>(`/settings/dnslog`),
   setDNSLogSettings: (value: { enabled: boolean; server: string; domain: string; token?: string }) =>

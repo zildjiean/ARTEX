@@ -129,7 +129,7 @@ export function ProxyPoolCard() {
     queryKey: queryKeys.proxyPool(),
     queryFn: () => withDeadline((signal) => api.proxyPool(signal), proxyRefreshTimeoutMs),
   });
-  const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings }).data;
+  const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.settings() }).data;
   const checkURLSet = !!settings?.proxy_check_url_set;
   const routeKnown = useProxyRoute() === "known";
   // Shown once both are known: the active badge depends on the settings, and

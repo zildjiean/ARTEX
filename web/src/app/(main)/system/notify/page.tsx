@@ -66,7 +66,7 @@ export default function NotifyPage() {
   const metaQuery = useQuery({ queryKey: queryKeys.notifyMeta(), queryFn: api.notifyMeta });
   const meta = metaQuery.data ?? null;
   const metaFresh = useFreshRead(queryKeys.notifyMeta());
-  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.settings() });
   const settingsFresh = useFreshRead(queryKeys.settings());
   const { globalLoad } = state;
   const globalsBase = React.useRef({ baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" });

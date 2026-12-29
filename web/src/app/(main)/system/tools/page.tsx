@@ -377,7 +377,7 @@ export default function ToolsPage() {
   const agents = agentsQuery.data ?? [];
   const captureQuery = useQuery({
     queryKey: queryKeys.settings(),
-    queryFn: api.settings,
+    queryFn: () => api.settings(),
     select: (s) => !!s.traffic_capture,
   });
   const captureOn = captureQuery.data ?? false;

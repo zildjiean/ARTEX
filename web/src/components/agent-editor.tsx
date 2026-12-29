@@ -125,7 +125,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const toolsFresh = useFreshRead(queryKeys.tools(), { silent: true });
-  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.settings() });
   const mcp = mcpQuery.data ?? [];
   const skills = skillsQuery.data ?? [];
   const tools = toolsQuery.data ?? [];

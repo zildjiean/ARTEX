@@ -28,15 +28,10 @@ export type TaskArchivesPanelState = {
   list: ListState<TaskArchive>;
   /** Selected archive IDs, always a subset of the current page. */
   selected: Set<number>;
-  overview: { id: number; taskID: number } | null;
-  overview: { id: number; taskID: number } | null;
   /** The request (archivesRequest) that the rows in the list answer; "" before the first answer. */
   answered: string;
   /** The last request that failed, and why; an answer clears it. */
   failed: { request: string; error: string };
-  overview: { id: number; taskID: number } | null;
-  overview: { id: number; taskID: number } | null;
-  overview: { id: number; taskID: number } | null;
   overview: { id: number; taskID: number } | null;
 };
 

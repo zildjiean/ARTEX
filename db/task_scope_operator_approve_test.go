@@ -54,9 +54,8 @@ func TestOperatorApproveMarksExistingIPRow(t *testing.T) {
 		got[k] = r.ApprovedByOperator
 	}
 	want := map[key]bool{
-		{"ip", "203.0.113.34/32"}:   true,
-		{"cidr", "203.0.113.34/32"}: true,
-		{"ip", "203.0.113.35/32"}:   false,
+		{"ip", "203.0.113.34/32"}: true, // the cidr twin is merged into it
+		{"ip", "203.0.113.35/32"}: false,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("scope rows = %v, want %v", got, want)
@@ -190,8 +189,8 @@ func TestRevokeClosesEgressForSameNetRows(t *testing.T) {
 		if _, err := assets.AddOperatorScope(taskID, "ip", "203.0.113.70", ""); err != nil {
 			t.Fatal(err)
 		}
-		if ids := scopeRowsForNet(t, d, taskID, host); len(ids) != 2 {
-			t.Fatalf("rows for %s = %v, want the two legacy twins", host, ids)
+		if ids := scopeRowsForNet(t, d, taskID, host); len(ids) != 1 {
+			t.Fatalf("rows for %s = %v, want the legacy twins merged into one", host, ids)
 		}
 		revokeOne(t, taskID)
 	})

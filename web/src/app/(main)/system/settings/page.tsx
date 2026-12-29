@@ -81,7 +81,7 @@ export default function SystemSettingsPage() {
   const sendMode = useChatSendMode();
 
   const queryClient = useQueryClient();
-  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.settings() });
   const loaded = useReadState(queryKeys.settings()).seen;
   const reseed = React.useRef(true);
   React.useEffect(() => {
@@ -261,7 +261,7 @@ export default function SystemSettingsPage() {
       saveFailed(e);
       await queryClient.cancelQueries({ queryKey: queryKeys.settings(), exact: true });
       const s = await queryClient
-        .fetchQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, staleTime: 0 })
+        .fetchQuery({ queryKey: queryKeys.settings(), queryFn: () => api.settings(), staleTime: 0 })
         .catch(() => null);
       if (s) {
         dispatch({
