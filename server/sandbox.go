@@ -56,7 +56,6 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 
 // addressPoolsPauseReason tells the operator why the task paused and what to do.
 const addressPoolsPauseReason = "Task paused: Docker on the sandbox host has no free network address range left, so the task's isolated network could not be created. " +
-	"The runner already removed the task networks nothing uses and tried once more. " +
 	"To fix it, free a range on the sandbox host: delete or archive tasks you no longer need, or list the networks with \"docker network ls\" and remove unused ones with \"docker network rm <name>\". " +
 	"If this happens often, add more ranges under \"default-address-pools\" in Docker's daemon.json and restart Docker. Then resume the task."
 
