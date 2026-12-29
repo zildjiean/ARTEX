@@ -1246,12 +1246,12 @@ func scalarStr(v any) (string, bool) {
 // symlink-confined temporary files inside the task workspace and invokes python3
 // with a short fixed-length argv (preventing E2BIG on large scripts or inputs).
 func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte, workDir string, timeoutMS int, sessionEnv []string) (sandbox.ExecResponse, error) {
+	// Only the task directory itself: its parent belongs to the server, and it is
+	// what the worker sees as /workspace. workDir is below it, and the worker can
+	// replace that one.
 	info, ok := agent.SandboxRunInfoFromContext(ctx)
 	baseDir := info.TaskDir
 	if !ok || strings.TrimSpace(baseDir) == "" {
-		baseDir = workDir
-	}
-	if strings.TrimSpace(baseDir) == "" {
 		return sandbox.ExecResponse{}, errors.New("sandbox script tool: missing task workspace directory")
 	}
 	if err := os.MkdirAll(baseDir, 0o775); err != nil {

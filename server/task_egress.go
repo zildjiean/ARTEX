@@ -110,22 +110,27 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 		return
 	}
 	defer root.Close()
-	rel := filepath.Join("egress-audit", taskID, "egress.jsonl")
 	// The audit subtree is writable by the worker's container user, so a
-	// symlink here could point the panel at any other file in the data root.
-	// Lstat does not follow the final component: links and non-regular files
-	// are not audit logs.
-	lfi, err := root.Lstat(rel)
-	if err != nil || !lfi.Mode().IsRegular() {
+	// symlink here could point the panel at any other file in the data root. The
+	// directory is pinned, and the file opened must be the regular, single-link
+	// file Lstat saw (it does not follow the final component).
+	dir, err := openRootRealDir(root, filepath.Join("egress-audit", taskID), false, 0)
+	if err != nil {
 		return
 	}
-	f, err := root.Open(rel)
+	defer dir.Close()
+	const name = "egress.jsonl"
+	lfi, err := dir.Lstat(name)
+	if err != nil || !lfi.Mode().IsRegular() || wsFileHasMultipleLinks(lfi) {
+		return
+	}
+	f, err := dir.OpenFile(name, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
+	if err != nil || !os.SameFile(lfi, fi) || wsFileHasMultipleLinks(fi) || !wsOpenedNameExists(dir, name, f) {
 		return
 	}
 	written = true

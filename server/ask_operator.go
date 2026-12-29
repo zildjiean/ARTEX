@@ -230,11 +230,14 @@ func openAskOperatorImage(root *os.Root, rel string, lst os.FileInfo) (*os.File,
 	if !lst.Mode().IsRegular() {
 		return nil, fmt.Errorf("image_path must be a regular file")
 	}
-	f, err := root.Open(rel)
+	if wsFileHasMultipleLinks(lst) {
+		return nil, fmt.Errorf("image_path must not have several hard links")
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return nil, fmt.Errorf("image not readable")
 	}
-	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) {
+	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) || wsFileHasMultipleLinks(st) || !wsOpenedNameExists(root, rel, f) {
 		f.Close()
 		return nil, fmt.Errorf("image changed while it was read")
 	}
@@ -252,7 +255,7 @@ func askOperatorUploadsRoot(taskRoot *os.Root) (*os.Root, error) {
 	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return nil, fmt.Errorf("the task uploads directory is not a directory")
 	}
-	uploads, err := taskRoot.OpenRoot("uploads")
+	uploads, err := taskRoot.OpenRoot("uploads/.") // "/.": see openRootRealDir
 	if err != nil {
 		return nil, fmt.Errorf("the task uploads directory is not a directory")
 	}
