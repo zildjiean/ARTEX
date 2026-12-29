@@ -35,7 +35,7 @@ func TestFindingStepsAPI(t *testing.T) {
 		`{"version":0,"steps":[{"action":"` + strings.Repeat("a", 301) + `"}]}`} {
 		call("PUT", bad, 400)
 	}
-	seedServerEvidenceFlow(t, s, "steps-1", []byte("order"))
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "steps-1", []byte("order"))
 	if w := req("POST", fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID), `{"traffic_refs":[{"traffic_id":"steps-1","role":"proof"}]}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
