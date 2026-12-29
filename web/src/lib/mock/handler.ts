@@ -1283,6 +1283,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
       turbo: b.turbo === true,
+      use_browser: b.use_browser === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1459,6 +1460,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate_opt_out = !b.target_gate;
     }
     if (typeof b.turbo === "boolean") task.turbo = b.turbo;
+    if (typeof b.use_browser === "boolean") task.use_browser = b.use_browser;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;

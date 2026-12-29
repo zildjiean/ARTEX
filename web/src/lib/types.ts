@@ -51,6 +51,7 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   pause_reason?: string; // why a paused task paused and what to do; task detail only, absent when the pause recorded none
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  use_browser?: boolean; // the task may drive the shared browser (off by default)
   turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
@@ -2126,6 +2127,11 @@ export interface SharedBrowserStatus {
   agent: string;
   profile_scope?: string;
   captcha?: { kind: string; url: string; since: string };
+  // The task whose profile the browser runs with, and the tasks that asked for it meanwhile.
+  task?: { id: string; name: string };
+  waiting_tasks?: { id: string; name: string; since?: string }[];
+  // The browser MCP server exists and is enabled; only in the answer of GET status.
+  mcp_ready?: boolean;
   width: number;
   height: number;
 }

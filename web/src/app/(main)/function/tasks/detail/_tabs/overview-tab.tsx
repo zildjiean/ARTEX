@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
+import { TaskBrowserCard } from "@/components/task-browser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -807,6 +808,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
+      <TaskBrowserCard
+        key={`browser-${taskId}`}
+        taskId={taskId}
+        stored={task?.use_browser}
+        finished={task?.status === "done" || task?.status === "failed" || task?.status === "timeout"}
+      />
       {task?.task_mode === "coverage" && frontier && (
         <Card>
           <CardHeader>

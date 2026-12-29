@@ -3122,5 +3122,18 @@
   "Move step {n} down": "Descendre l'étape {n}",
   "Remove step {n}": "Supprimer l'étape {n}",
   "What to do": "Action",
-  "Request or command, and the key response": "Requête ou commande, et l'essentiel de la réponse"
+  "Request or command, and the key response": "Requête ou commande, et l'essentiel de la réponse",
+  "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "Indisponible : le navigateur partagé est désactivé sur ce serveur. Définissez ARTEX_SHARED_BROWSER=true et redémarrez.",
+  "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "Indisponible : le serveur MCP « browser » (Playwright MCP) est désactivé ou aucun agent ne le voit. Activez-le sous MCP et rendez-le visible pour le Worker.",
+  "Use browser": "Utiliser le navigateur",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "Désactivé par défaut. Une fois activé, les agents de cette tâche ouvrent les pages dans le navigateur partagé, que vous pouvez observer et reprendre en main. Une seule tâche a le navigateur à la fois ; les autres continuent sans lui. En mode sandbox, le contrôle des cibles réseau doit être activé. Vous pouvez modifier ce choix plus tard dans l’aperçu de la tâche.",
+  "Off: agents of this task get no shared browser.": "Désactivé : les agents de cette tâche n’obtiennent pas le navigateur partagé.",
+  "On: the next agent run of this task that finds the browser free gets it.": "Activé : la prochaine exécution de cette tâche qui trouve le navigateur libre l’obtient.",
+  "The browser is open with the profile of this task.": "Le navigateur est ouvert avec le profil de cette tâche.",
+  "Another task has the browser:": "Une autre tâche a le navigateur :",
+  "The browser is busy. A later run of this task gets it when it is free.": "Le navigateur est occupé. Une exécution ultérieure de cette tâche l’obtiendra quand il sera libre.",
+  "Has the browser": "A le navigateur",
+  "Waiting for the browser": "En attente du navigateur",
+  "Open live view": "Ouvrir la vue en direct",
+  "Open for task": "Ouvert pour la tâche"
 }

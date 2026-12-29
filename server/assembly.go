@@ -136,13 +136,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
-				if browser != nil && isSharedBrowserMCP(m) {
+				if browser != nil && isSharedBrowserMCP(m) && browser.taskWants(browserRunInfo.TaskID) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
 					}
 					var revoke func()
-					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+					if browser.TakeTurn(browserRunInfo.TaskID) {
+						dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+						if !shared {
+							browser.DropTurn(browserRunInfo.TaskID)
+						}
+					} else if browser.cfg.Headed || agent.SandboxRequired() {
+						dial = nil // another task has the browser: no private one instead
+					}
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
@@ -227,7 +234,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					tool := t
 					if shared {
 						desc += sharedBrowserToolNote
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
+						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel, task: browserRunInfo.TaskID}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
 					allNames = append(allNames, t.Name())

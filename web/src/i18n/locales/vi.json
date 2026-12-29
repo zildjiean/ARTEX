@@ -3122,5 +3122,18 @@
   "Move step {n} down": "Chuyển bước {n} xuống",
   "Remove step {n}": "Xóa bước {n}",
   "What to do": "Việc cần làm",
-  "Request or command, and the key response": "Yêu cầu hoặc lệnh, và phần chính của phản hồi"
+  "Request or command, and the key response": "Yêu cầu hoặc lệnh, và phần chính của phản hồi",
+  "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "Không khả dụng: trình duyệt dùng chung đang tắt trên máy chủ này. Đặt ARTEX_SHARED_BROWSER=true rồi khởi động lại.",
+  "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "Không khả dụng: máy chủ MCP \"browser\" (Playwright MCP) đang tắt hoặc không tác tử nào thấy nó. Bật nó trong mục MCP và cho Worker thấy nó.",
+  "Use browser": "Dùng trình duyệt",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "Mặc định tắt. Khi bật, các agent của tác vụ này mở trang trong trình duyệt dùng chung mà bạn có thể theo dõi và tiếp quản. Mỗi lúc chỉ một tác vụ giữ trình duyệt; các tác vụ khác tiếp tục mà không có nó. Ở chế độ sandbox, cổng mục tiêu mạng phải bật. Bạn có thể đổi lại sau ở phần tổng quan của tác vụ.",
+  "Off: agents of this task get no shared browser.": "Tắt: các agent của tác vụ này không có trình duyệt dùng chung.",
+  "On: the next agent run of this task that finds the browser free gets it.": "Bật: lần chạy agent tiếp theo của tác vụ này thấy trình duyệt rảnh sẽ nhận được nó.",
+  "The browser is open with the profile of this task.": "Trình duyệt đang mở với hồ sơ của tác vụ này.",
+  "Another task has the browser:": "Tác vụ khác đang giữ trình duyệt:",
+  "The browser is busy. A later run of this task gets it when it is free.": "Trình duyệt đang bận. Một lần chạy sau của tác vụ này sẽ nhận được khi nó rảnh.",
+  "Has the browser": "Đang giữ trình duyệt",
+  "Waiting for the browser": "Đang chờ trình duyệt",
+  "Open live view": "Mở chế độ xem trực tiếp",
+  "Open for task": "Đang mở cho tác vụ"
 }

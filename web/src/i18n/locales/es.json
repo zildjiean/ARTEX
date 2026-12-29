@@ -3122,5 +3122,18 @@
   "Move step {n} down": "Bajar el paso {n}",
   "Remove step {n}": "Eliminar el paso {n}",
   "What to do": "Qué hacer",
-  "Request or command, and the key response": "Solicitud o comando, y lo esencial de la respuesta"
+  "Request or command, and the key response": "Solicitud o comando, y lo esencial de la respuesta",
+  "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "No disponible: el navegador compartido está desactivado en este servidor. Configure ARTEX_SHARED_BROWSER=true y reinicie.",
+  "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "No disponible: el servidor MCP \"browser\" (Playwright MCP) está desactivado o ningún agente lo ve. Actívelo en MCP y hágalo visible para el Worker.",
+  "Use browser": "Usar navegador",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "Desactivado de forma predeterminada. Si está activado, los agentes de esta tarea abren páginas en el navegador compartido, que puede observar y controlar. Solo una tarea tiene el navegador a la vez; las demás continúan sin él. En modo sandbox, el control de destinos de red debe estar activado. Puede cambiarlo más tarde en el resumen de la tarea.",
+  "Off: agents of this task get no shared browser.": "Desactivado: los agentes de esta tarea no reciben el navegador compartido.",
+  "On: the next agent run of this task that finds the browser free gets it.": "Activado: lo recibe la próxima ejecución de esta tarea que encuentre libre el navegador.",
+  "The browser is open with the profile of this task.": "El navegador está abierto con el perfil de esta tarea.",
+  "Another task has the browser:": "Otra tarea tiene el navegador:",
+  "The browser is busy. A later run of this task gets it when it is free.": "El navegador está ocupado. Una ejecución posterior de esta tarea lo recibirá cuando esté libre.",
+  "Has the browser": "Tiene el navegador",
+  "Waiting for the browser": "Esperando el navegador",
+  "Open live view": "Abrir vista en directo",
+  "Open for task": "Abierto para la tarea"
 }
