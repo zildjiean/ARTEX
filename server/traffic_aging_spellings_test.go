@@ -229,3 +229,33 @@ func TestAgingNamesNeverLess(t *testing.T) {
 		})
 	}
 }
+
+// A held command is JSON, and in the command a line break is often written as \n. The host behind
+// it stands between that and the backslash of its share.
+func TestAgingShareBehindAWrittenLineBreak(t *testing.T) {
+	hosts := []string{"free", "nas31", "nas32", "nas33", "nas34", "nas35", "nas36", "nas37", "nas38", "nas40", "ras01", "tas41.corp", "tas42"}
+	n := newAgingNames(hosts)
+	for _, x := range []struct{ command, host string }{
+		{`curl -d '{"text":"share:\nnas31\\data"}' http://x.invalid`, "nas31"},
+		{`curl -d '{"text":"share:\nnas32"}' http://x.invalid`, "nas32"},
+		{`smbclient //nas33/data`, "nas33"},
+		{`smbclient '\\\\nas34\\data'`, "nas34"},
+		{`printf 'nas35\\data\n'`, "nas35"},
+		{`printf 'a\nnas36\\data\n'`, "nas36"},
+		{`printf 'a\tnas37\\data'`, "nas37"},
+		{`printf 'a\r\nnas38\data'`, "nas38"},
+		{`net use \\nas40\c$ && dir \\nas40\c$`, "nas40"},
+		{`printf 'a\nras01\\data\n'`, "ras01"},
+		{`net use \\tas41.corp\c$`, "tas41.corp"},
+		{`printf 'a\ntas42\\new\\reports'`, "tas42"},
+	} {
+		held, _ := json.Marshal(map[string]string{"command": x.command})
+		for how, s := range map[string]string{"plain": x.command, "held": string(held)} {
+			var h agingHits
+			n.text(&h, s)
+			if got := n.found(&h); !slices.Equal(got, []string{x.host}) {
+				t.Errorf("%s %s names %q, want %s", how, s, got, x.host)
+			}
+		}
+	}
+}
