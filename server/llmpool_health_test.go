@@ -11,6 +11,7 @@ import (
 )
 
 func TestHealthSyncLoopWritesLatest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	var mu sync.Mutex
@@ -71,12 +72,13 @@ func TestHealthSyncLoopWritesLatest(t *testing.T) {
 }
 
 func TestHealthSyncRetriesFailedSave(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	var mu sync.Mutex
 	calls := 0
 	done := make(chan struct{})
-	h := newHealthSync(ctx,
+	h := newHealthSyncRetry(ctx,
 		func(row db.LLMHealth) error {
 			mu.Lock()
 			calls++
@@ -91,8 +93,8 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 			return nil
 		},
 		func(int64) error { return nil },
+		20*time.Millisecond,
 	)
-	h.retryAfter = 20 * time.Millisecond
 	h.enqueue(3, healthOp{st: llmpool.State{Fails: 2, LastError: "blip"}})
 	select {
 	case <-done:
@@ -107,6 +109,7 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 }
 
 func TestHealthSyncEnqueueDoesNotWaitOnSave(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	started := make(chan struct{})
@@ -151,6 +154,7 @@ func TestHealthSyncEnqueueDoesNotWaitOnSave(t *testing.T) {
 }
 
 func TestHealthSyncDropsStaleWrite(t *testing.T) {
+	t.Parallel()
 	// Build the syncer without newHealthSync: the production constructor starts
 	// loop, which may take the seeded pending op while the test is calling apply,
 	// making the assertion racy. This test covers superseded/apply only.

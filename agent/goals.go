@@ -92,14 +92,9 @@ var ErrGoalDecompositionNoProvider = errors.New("goal decomposition failed: no L
 // ErrGoalDecompositionRefused reports that the provider's safety system declined
 // the goal decomposition request (Anthropic stop_reason "refusal", finish_reason
 // "content_filter", or an error with a refusal code). No goal was submitted, and
-// the request is not sent to the same profile again. Callers may rerun the
-// decomposition on another profile, and say where the operator can choose one.
+// the request goes to no other profile, whatever the settings: the task stops with
+// this reason, and the caller says where the operator can choose another profile.
 var ErrGoalDecompositionRefused = errors.New("goal decomposition refused by the provider")
-
-// ErrGoalDecompositionRefusedAfterTools is an ErrGoalDecompositionRefused whose
-// run had already called a tool, so constraints or scope may be recorded. A
-// fresh run on another profile would record them a second time.
-var ErrGoalDecompositionRefusedAfterTools = fmt.Errorf("%w (it had already called tools, so no other profile was tried)", ErrGoalDecompositionRefused)
 
 // goalsStrictRetryPrompt is sent once when the initial goal decomposition run
 // finishes without persisting any non-empty goal via a structured set_goals
@@ -131,14 +126,15 @@ const goalsStrictRetryPrompt = "You did not submit any goals through a structure
 // straight into it (the same managed tool the main agent uses to add goals at
 // runtime).
 func DecomposeGoals(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, emit func(db.Activity)) ([]GoalSpec, error) {
-	return DecomposeGoalsWithProvider(ctx, prov, dataDir, goalText, desc, as, ts, taskID, false, 0, emit)
+	return DecomposeGoalsWithProvider(ctx, prov, dataDir, goalText, desc, as, ts, taskID, false, 0, "", emit)
 }
 
 // DecomposeGoalsWithProvider is the task-runtime variant used when a task has an
 // ordered provider chain. It preserves the same tools and write behavior while
 // letting the caller own provider selection/failover. maxTokens is the profile's
 // per-reply output cap (0 = send none).
-func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, emit func(db.Activity)) ([]GoalSpec, error) {
+// verificationGuidance appends the configured destination policy after any custom prompt.
+func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir, goalText, desc string, as *db.AssetStore, ts *db.ExplorationStore, taskID int64, nonStreaming bool, maxTokens int, verificationGuidance string, emit func(db.Activity)) ([]GoalSpec, error) {
 	if prov == nil {
 		return nil, ErrGoalDecompositionNoProvider
 	}
@@ -182,6 +178,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		tools = append(tools, tsx.addTaskScope())
 		sys += goalsScopeTail
 	}
+	sys += verificationGuidance
 	userMsg := "Task goal:\n" + trimmedGoal
 	if d := strings.TrimSpace(desc); d != "" {
 		userMsg += "\n\nTask description (background information, may include target scope / flag count / engagement notes; for reference only — do not invent anything it does not mention):\n" + d
@@ -219,18 +216,12 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		MaxTokens:    maxTokens,    // 0 = send no cap, the server's default decides
 	})
 	defer session.Close()
-	// A refusal that comes as an error ends the call too: the caller decides about
-	// another profile, not the failover below this call.
-	ctx = llmpolicy.WithStopOnRefusal(ctx)
 	refused := func(byError bool, stop string) error {
 		how := "stop_reason " + displayStopReason(stop)
 		if byError {
 			how = "answered with an error"
 		}
 		log.Printf("[goals] task %d: provider refused goal decomposition (%s, tools called=%v)", taskID, how, toolsCalled)
-		if toolsCalled {
-			return ErrGoalDecompositionRefusedAfterTools
-		}
 		return fmt.Errorf("%w (%s)", ErrGoalDecompositionRefused, how)
 	}
 
@@ -238,7 +229,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	refusedByError := llmpolicy.StopsOnRefusal(ctx, runErr)
+	refusedByError := llmpolicy.IsContentPolicyRefusal(runErr)
 	if runErr != nil && !refusedByError {
 		return nil, fmt.Errorf("goal decomposition failed: %w", runErr)
 	}
@@ -260,7 +251,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	refusedByError = llmpolicy.StopsOnRefusal(ctx, runErr)
+	refusedByError = llmpolicy.IsContentPolicyRefusal(runErr)
 	if runErr != nil && !refusedByError {
 		return nil, fmt.Errorf("goal decomposition retry failed: %w", runErr)
 	}

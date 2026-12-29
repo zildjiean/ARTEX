@@ -17,8 +17,10 @@ build-only services the runner instantiates per task, and a plain `docker compos
 skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
-token printed at startup (`[auth] no admin password is set. Setup token for the /setup
-page: ...` in `server/auth.go`).
+token printed to the server's startup console (stderr). Compose collects this
+stream for the command above. The persisted application log only records that
+a token was issued. Remove the line containing the token before sharing
+startup logs or screenshots.
 
 From source (no embedded UI):
 
@@ -40,14 +42,27 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Config file | `ARTEX_CONFIG` → `./config.json` → `config.json` next to the binary | `config.Path` |
 | PostgreSQL DSN | `ARTEX_PG_DSN` → `ARTEX_PG_HOST` / `ARTEX_PG_PORT` / `ARTEX_PG_USER` / `ARTEX_PG_PASSWORD` / `ARTEX_PG_DBNAME` / `ARTEX_PG_SSLMODE` → `database.dsn` → assembled `host/port/user/password/dbname` | `config.PostgresDSN` |
 | Skill directory | `ARTEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
-| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` (never the browsable data dir) | `config.KeyDir` |
+| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` when `jwt.key` or `secret.key` is already there (installs from before `keys/` was the default) → `<binary dir>/keys` (never the browsable data dir) | `config.KeyDir` |
 | Secret encryption key | `ARTEX_SECRET_KEY` → `<key dir>/secret.key` → newly generated key file | `db.InitSecrets` |
 | Noise profile | `ARTEX_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
 | Untrusted-output boundary | on by default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
+| Persistent Python of the workers (`py_exec`) | on by default; `ARTEX_PY_EXEC=0\|false\|off\|no` removes the tool; the **Tools** page of the panel (`PUT /api/tools/py_exec`) can also switch it off or take it from the worker, the only agent that can have it | `agent/py_exec.go` |
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
+| Target backoff | on by default with traffic capture; `ARTEX_TARGET_BACKOFF=0\|false\|off\|no` disables it | `egress.NewBackoff` |
+| Not-found storm | `ARTEX_NOT_FOUND_STORM` (`400` default; `0` or `off` disables it) | `traffic.NotFoundStorm` |
+| Planner heartbeat floor | `ARTEX_MIN_PLAN_HEARTBEAT_S` (`600` default, at least `60`): the shortest `plan_heartbeat_seconds` a task gets. A task that sets none keeps 600 | `db.MinPlanHeartbeatSeconds` |
+| Repair context of a failed proof | `ARTEX_POC_REPAIR_STEPS` (`4` default and at most, `0` = off): how often one run of an intent gets a short comparison with a normal answer when a cited proof does not carry its claim, counted per claim (class, host and route) and three times that for the whole run | `agent/poc_repair.go` |
+| Hypothesis tournament | off by default. `hypothesis_branches` of the task (`0` = off for this task, `2` or `3`) -> `ARTEX_HYPOTHESIS_TOURNAMENT` (`off`, `on` = 3, `2`, `3`). Two or three workers follow one objective from different angles (protocol; identity and logic; computation and source) when the newest direction of the planner is stuck, that is when the last `ARTEX_ESCALATION_AFTER_STALLS` finished intents on its host brought no result or the last planning round queued no work on the same input, or when a verified capability one step from command execution or an administrator session lies unused after a planning round. The first branch with a finding that has bound proof traffic and no open doubt, or with the proof of a met goal, stops the others; a proof that is bound after the report is noticed within about 15 seconds. One tournament per objective, also when the planner queues the same direction again, one undecided at a time, never more branches than worker slots. The branches are ordinary intents: scope, approvals, budget and leases apply. `ARTEX_HYPOTHESIS_LLM_PROFILES` gives the branches A, B and C a model profile each (ids or exact names, comma separated; empty or `0` = the normal one) | `server/tournament.go` |
+| Stall escalation | off by default. `escalation_llm_profile_id` of the task (`0` = off for this task) -> `ARTEX_ESCALATION_LLM_PROFILE` (profile id, else exact name). Once the last `ARTEX_ESCALATION_AFTER_STALLS` (`2` default, `1` to `20`) finished intents on a target host gave no verified fact or capability and no finding, new worker runs on that host use that profile, until an intent on it gives one again. The count is per target host; an intent that names no host counts for every host and is itself judged by the count of the whole task. The planner is covered too: after that many planning rounds in a row (at most 2) that queued no work on the same input, or that many whose overview carried `hypothesis_reassessment` (this count then starts again), the next round uses the profile. So a stalled task also pays the price of that profile for single planning rounds, not only for workers. A profile that is missing, cooling down or failing leaves the run on its normal profile. Each change is an `llm_switch` activity of the task | `server/stall_escalation.go` |
+| Order of ready work | on by default; `ARTEX_PUCT_SCHEDULER=0\|false\|off\|no` disables it. Ready intents and the coverage cells shown first are then taken by priority and age alone. When it is on, what earlier intents gained on a host or a route, passive signals, source leads and, in `active` mode, surprises of the world model move work forward or back, without a model call. The plain order stays for a task without any of these, and has its turn after every fifth finished intent, so that nothing waits for good. An intent that the planner did not queue (a person asked for it, or the task started with it) keeps its place in the plain order: only the work ahead of it is ranked | `db.PuctSchedulerEnabled` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
 | Compaction calls at once per task | `ARTEX_COMPACTION_CONCURRENCY` (1 to 8, default 2) | `agent.CompactionConcurrencyFromEnv` |
+| World model sidecar | `ARTEX_JEPA_MODE` (`off` default; `shadow`, `active`; any other value is a startup error), `ARTEX_JEPA_URL` and `ARTEX_JEPA_TOKEN` (required unless `off`; a token holding `$(` or `${` is a startup error), `ARTEX_JEPA_TIMEOUT` (`25ms`, `1ms` to `1s`), `ARTEX_JEPA_TAU_SURPRISE` (`1`) / `ARTEX_JEPA_TAU_UNCERTAIN` (`0.5`); see `docs/jepa.md` | `jepa.FromEnv` |
+| World model transition archive | `ARTEX_JEPA_RECORD` (`false` default; `true` appends to `<data dir>/jepa/transitions-YYYYMMDD.jsonl`, in every mode including `off` when set explicitly) | `jepa.FromEnv` |
+| Tool projection (tool RAG) | off by default in every task mode, `ctf` included; `ARTEX_TOOL_RAG=1\|true\|on\|yes` turns it on. A worker or planner with 20 tools or more then gets its essential and execution tools, its deferred and MCP tools, every custom tool, and the `ARTEX_TOOL_RAG_TOPK` (`12` default) other built-in tools that match its goal and intent best. This saves input tokens on each turn; a built-in tool that matches badly stays out of sight for that run | `agent/toolrag.go` |
+| Deferred built-in tools | off by default in every task mode, `ctf` included; `ARTEX_DEFERRED_BUILTIN_TOOLS=1\|true\|on\|yes` turns it on, read at each worker run. A worker then gets the specialised built-in tools by name only and loads a schema when it needs one, as with MCP tools: `ghidra_*`, `ingest_bbot`, `ingest_scan_output`, `ingest_android_surface`, `ingest_source_surface`, `traffic_object_flow`, `traffic_blind_diff`, `traffic_ai_surface`, `diff_identity`, `cve_lookup`, `knowledge_lookup`. Every other built-in tool stays in sight, and a custom tool follows its own deferred setting. Tool RAG then leaves the worker alone, so the list no longer depends on the intent; the planner keeps tool RAG. With tool RAG off, all workers of a task get the same list anyway, and this option makes it shorter, not more stable: in a worker request without MCP servers and custom tools it got 13 to 20 KB shorter, out of about 115 KB, depending on how many Ghidra tools it held, while the prompt grew by about 1 KB. The cost: the first use of such a tool takes an extra turn to load it, and calls through `ExecuteExtraTool` run one at a time | `agent/deferred_builtin.go` |
+| OpenTelemetry traces | off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set (Compose passes these from `.env`); `OTEL_SDK_DISABLED=true` always wins. OTLP/HTTP only (`http/protobuf`, usually port 4318): a gRPC endpoint (port 4317, `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) does not work. Exports one `chat {model}` span per LLM call and one `execute_tool {tool}` span per catalog tool call. `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` (`artex`) apply as usual. Reply text and tool arguments/results only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` or `SPAN_AND_EVENT` (`NO_CONTENT` default); model reasoning also needs `ARTEX_OTEL_CAPTURE_REASONING=true`. Attribute values capped by `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` (`16384` when unset or invalid) | `telemetry.Init` |
 | Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
@@ -59,6 +74,16 @@ and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
 scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
+
+The script checks the compressed files in a private staging directory named
+`.artex-backup.lock` under the output directory. A second run targeting the same
+directory exits while this lock exists. After a hard stop, confirm that no
+backup is running before removing the leftover lock directory and its contents.
+
+With `--with-data`, the script publishes the data archive first and the database
+dump last. Select the dump first and use its timestamp to find the matching
+archive. Rotation keeps archives for retained dumps ahead of unpaired archives,
+including any left by a hard stop between the two renames.
 
 The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
@@ -101,6 +126,19 @@ Plan a short maintenance window for either rotation.
 - `GET /api/health` — liveness, build version and provider health.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
+- At startup the log sink allows five seconds to restore the last 100 rows.
+  If stderr reports `[logsink] db restore`, the live stream still works and
+  the writer continues with queued entries. Each database insert has its own
+  five-second deadline. Match `[logsink] db write: timeout seq=…` or
+  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
+  process. Only `db_id` survives a restart. A timed-out insert may already
+  have committed, so the writer skips retries to avoid duplicate rows.
+  A full queue or shutdown can also leave gaps in persisted history.
+- `GET /api/logs/history` returns persisted entries oldest first. Use the first
+  entry's `db_id` as `before` to read the next older page while `has_more` is true.
+  The database read has a five-second timeout, including time spent waiting for
+  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
+  for `[logsink] history read`. Disconnecting cancels the read.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.

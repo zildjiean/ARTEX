@@ -79,18 +79,18 @@ func setPoolSettings(t *testing.T, m *Manager, enabled, bindFallback bool) {
 	prevEnabled, prevBind := m.LLMPoolEnabled(), m.LLMPoolBindFallback()
 	t.Cleanup(func() {
 		_ = m.SetLLMPoolEnabled(prevEnabled)
-		_ = m.SetLLMPoolBindFallback(prevBind)
+		_ = m.pg.SetBool(settingLLMPoolBindFallback, prevBind)
 	})
-	if err := errors.Join(m.SetLLMPoolEnabled(enabled), m.SetLLMPoolBindFallback(bindFallback)); err != nil {
+	if err := errors.Join(m.SetLLMPoolEnabled(enabled), m.pg.SetBool(settingLLMPoolBindFallback, bindFallback)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// After a refusal createGoals tries at most one other profile, with that
-// profile's own streaming mode and output cap, and never one that was already
-// asked. A role bound to a profile stays on it unless the bind-fallback setting
-// is on, and nothing is tried again once tools were called.
-func TestCreateGoalsRefusalFallback(t *testing.T) {
+// A refusal ends the decomposition with its reason, whatever the settings: no other
+// profile of the task chain, the failover pool or the bind fallback gets the request
+// that one provider refused (the owner's rule). A profile without quota is no refusal
+// and is still passed over. A run that submitted its goals before the refusal keeps them.
+func TestCreateGoalsRefusalStops(t *testing.T) {
 	const secret = "PROVIDER-FREE-TEXT"
 	stop := goalTurnProvider{turns: [][]llm.StreamEvent{{{Type: llm.SEMessageDelta, StopReason: "refusal"}}}}
 	refusalErr := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation","message":"` + secret + `"}}`)
@@ -113,31 +113,27 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 		calls        []int // expected calls per profile
 		wantErr      string
 	}{
-		{name: "chain", provs: []goalTurnProvider{stop, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "chain, refusal as an error", provs: []goalTurnProvider{asError, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "chain, refusal in the stream", provs: []goalTurnProvider{inStream, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "chain, the other has no quota", provs: []goalTurnProvider{stop, quota, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
-		{name: "chain of two, the other has no quota", provs: []goalTurnProvider{asError, quota}, chain: []int{0, 1}, calls: []int{1, 1}, wantErr: quotaErr},
-		{name: "chain, the other refuses too", provs: []goalTurnProvider{asError, inStream, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: refused},
-		{name: "chain, refusal after a quota switch", provs: []goalTurnProvider{quota, stop, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 2}},
+		{name: "chain", provs: []goalTurnProvider{stop, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "chain, refusal as an error", provs: []goalTurnProvider{asError, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "chain, refusal in the stream", provs: []goalTurnProvider{inStream, works, works}, chain: []int{0, 1, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "chain, refusal after a quota switch", provs: []goalTurnProvider{quota, stop, works}, chain: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: refused},
+		{name: "chain, quota switch only", provs: []goalTurnProvider{quota, works}, chain: []int{0, 1}, calls: []int{1, 2}},
+		{name: "chain, no quota anywhere", provs: []goalTurnProvider{quota, quota}, chain: []int{0, 1}, calls: []int{1, 1}, wantErr: quotaErr},
 		{name: "chain of one", provs: []goalTurnProvider{asError, works}, chain: []int{0}, global: 1, calls: []int{1, 0}, wantErr: refused},
 
 		{name: "global profile only", provs: []goalTurnProvider{stop, works}, global: 0, calls: []int{1, 0}, wantErr: refused},
 
 		{name: "bound", provs: []goalTurnProvider{stop, works}, bound: true, global: 1, calls: []int{1, 0}, wantErr: refused},
 		{name: "bound, refusal as an error", provs: []goalTurnProvider{asError, works}, bound: true, chain: []int{1}, calls: []int{1, 0}, wantErr: refused},
-		{name: "bound with fallback", provs: []goalTurnProvider{stop, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 2}},
-		{name: "bound with fallback, refusal as an error", provs: []goalTurnProvider{asError, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 2}},
-		{name: "bound with fallback to itself", provs: []goalTurnProvider{stop, works}, bound: true, bindFallback: true, global: 0, calls: []int{1, 0}, wantErr: refused},
-		{name: "bound with fallback to a chain it heads", provs: []goalTurnProvider{stop, works, works}, bound: true, bindFallback: true, chain: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "bound with fallback to a chain, no quota", provs: []goalTurnProvider{stop, quota, works}, bound: true, bindFallback: true, chain: []int{1, 0, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
-		{name: "bound with fallback to a pool, no quota", provs: []goalTurnProvider{stop, quota, works}, bound: true, bindFallback: true, pool: []int{1, 0, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
+		{name: "bound with fallback", provs: []goalTurnProvider{stop, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 0}, wantErr: refused},
+		{name: "bound with fallback, refusal as an error", provs: []goalTurnProvider{asError, works}, bound: true, bindFallback: true, global: 1, calls: []int{1, 0}, wantErr: refused},
+		{name: "bound with fallback to a chain", provs: []goalTurnProvider{stop, works, works}, bound: true, bindFallback: true, chain: []int{1, 0, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "bound with fallback to a pool", provs: []goalTurnProvider{asError, works, works}, bound: true, bindFallback: true, pool: []int{1, 0, 2}, calls: []int{1, 0, 0}, wantErr: refused},
 
-		{name: "pool", provs: []goalTurnProvider{stop, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "pool, refusal as an error", provs: []goalTurnProvider{asError, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 2, 0}},
-		{name: "pool, the other has no quota", provs: []goalTurnProvider{asError, quota, works}, pool: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: quotaErr},
-		{name: "pool, refusal after a quota switch", provs: []goalTurnProvider{quota, asError, works}, pool: []int{0, 1, 2}, calls: []int{1, 1, 2}},
-		{name: "pool, all asked", provs: []goalTurnProvider{quota, stop}, pool: []int{0, 1}, calls: []int{1, 1}, wantErr: refused},
+		{name: "pool", provs: []goalTurnProvider{stop, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "pool, refusal as an error", provs: []goalTurnProvider{asError, works, works}, pool: []int{0, 1, 2}, calls: []int{1, 0, 0}, wantErr: refused},
+		{name: "pool, refusal in the stream", provs: []goalTurnProvider{inStream, works}, pool: []int{0, 1}, calls: []int{1, 0}, wantErr: refused},
+		{name: "pool, refusal after a quota switch", provs: []goalTurnProvider{quota, asError, works}, pool: []int{0, 1, 2}, calls: []int{1, 1, 0}, wantErr: refused},
 
 		{name: "after a tool call", provs: []goalTurnProvider{{turns: [][]llm.StreamEvent{constraints, stop.turns[0]}}, works}, chain: []int{0, 1}, calls: []int{2, 0}, wantErr: refused},
 		{name: "after a tool call, as an error", provs: []goalTurnProvider{{turns: [][]llm.StreamEvent{constraints}, err: refusalErr}, works}, pool: []int{0, 1}, calls: []int{2, 0}, wantErr: refused},
@@ -217,12 +213,9 @@ func TestCreateGoalsRefusalFallback(t *testing.T) {
 				if len(p.maxTokens) != tc.calls[i] {
 					t.Errorf("profile %d got %d calls, want %d", i, len(p.maxTokens), tc.calls[i])
 				}
-				if tc.wantErr == "" && tc.calls[i] == 2 && (p.streamed == 0) != (i > 0) {
-					t.Errorf("profile %d ran without its own streaming mode: streamed=%d completed=%d", i, p.streamed, p.completed)
-				}
 				for _, got := range p.maxTokens {
-					// A pool sends one request to several members, so only a new run has the cap of its profile.
-					if len(tc.pool) == 0 && tc.name != "chain, refusal after a quota switch" && got != 1111*(i+1) {
+					// After a quota switch the request keeps the cap of the first profile.
+					if i == 0 && got != 1111 && len(tc.pool) == 0 {
 						t.Errorf("profile %d got output caps %v", i, p.maxTokens)
 						break
 					}

@@ -11,8 +11,14 @@ export function closedUnansweredQuestion(state: string, blockedReason?: string):
 
 // acceptsWorkerReply reports whether the worker chat box takes a message for a
 // session: a running worker (side questions and pause), a paused one, or one
-// closed with an unanswered operator question. Inherited sessions are read-only.
-export function acceptsWorkerReply(s: { status: string; inherited?: boolean; reopenable?: boolean }): boolean {
-  if (s.inherited) return false;
+// closed with an unanswered operator question. Inherited sessions are read-only, and
+// so is a synthetic one, whose real status is unknown.
+export function acceptsWorkerReply(s: {
+  status: string;
+  inherited?: boolean;
+  reopenable?: boolean;
+  synthetic?: boolean;
+}): boolean {
+  if (s.inherited || s.synthetic) return false;
   return s.status === "running" || s.status === "paused" || s.reopenable === true;
 }

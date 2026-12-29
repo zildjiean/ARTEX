@@ -11,18 +11,20 @@ import (
 	"strings"
 )
 
-// goalExcerptRunes is how much of a goal GET /api/tasks carries per task: more
-// than the list shows, and small next to goals of 10,000 characters and more.
+// goalExcerptRunes is how much of a goal GET /api/tasks?goal=excerpt carries per
+// task: more than a table cell shows, and small next to goals of thousands of
+// characters.
 const goalExcerptRunes = 300
 
 // goalHashSeed makes goal_hash comparable within one run of the server. After a
-// restart clients see a change and load again.
+// restart clients see a change and load again. A digest that lasts longer, such as
+// SHA-256, took more time for the list than the excerpts save.
 var goalHashSeed = maphash.MakeSeed()
 
 // excerptGoal cuts the DTO's goal to goalExcerptRunes. A cut goal ends in "…"
-// and sets goal_truncated, so no reader can take it for the whole text;
-// GET /api/tasks/{id} has the full goal. goal_hash also changes when only the
-// missing text does, so an unchanged excerpt is not taken for an unchanged goal.
+// and sets goal_truncated, so no reader can take it for the whole text, and
+// goal_hash, which also changes when only the missing text does;
+// GET /api/tasks/{id} has the full goal.
 func excerptGoal(dto *TaskDTO) {
 	n := 0
 	for i := range dto.Goal {
@@ -45,8 +47,8 @@ func foldGoal(s string) string {
 }
 
 // searchTaskGoals handles GET /api/tasks/search?q=: the ids of the tasks whose
-// full goal contains q, ignoring case. The task list has only an excerpt of the
-// goal; the page matches the other fields itself.
+// full goal contains q, ignoring case. It serves clients that list tasks with
+// goal excerpts; they match the other fields themselves.
 func (s *Server) searchTaskGoals(w http.ResponseWriter, r *http.Request) {
 	ids := []string{}
 	if q := foldGoal(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {

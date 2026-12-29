@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { ShieldAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -10,33 +10,32 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
-import type { AssetInterceptRule, TaskScopeRow } from "@/lib/types";
+import type { AssetInterceptRule, TaskEgressGrant, TaskScopeRow } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const SCOPE_BANNER_INLINE_LIMIT = 6;
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
 export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
+  const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
   const [allowRules, setAllowRules] = useState<AssetInterceptRule[]>([]);
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const loadedTaskID = useRef<string | null>(null);
+  const requestSeq = useRef(0);
 
   useEffect(() => {
     let live = true;
     if (loadedTaskID.current !== taskId) {
       loadedTaskID.current = taskId;
       setRows(null);
+      setEgress([]);
       setAllowRules([]);
     }
     const load = () => {
-      api
-        .taskScope(taskId)
-        .then((result) => {
-          if (live) setRows(Array.isArray(result.scope) ? result.scope : []);
-        })
-        // A 503 without an asset store is expected; an unknown list renders nothing.
-        .catch(() => {
-          if (live) setRows([]);
-        });
+      const seq = ++requestSeq.current;
       // Task allow rules also open egress; without them every row counts as pending.
       api
         .taskInterceptRules(taskId)
@@ -46,6 +45,19 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         .catch(() => {
           if (live) setAllowRules([]);
         });
+      return (
+        api
+          .taskScope(taskId)
+          .then((result) => {
+            if (!live || seq !== requestSeq.current) return;
+            setRows(Array.isArray(result.scope) ? result.scope : []);
+            setEgress(Array.isArray(result.egress) ? result.egress : []);
+          })
+          // A 503 without an asset store is expected; an unknown list renders nothing.
+          .catch(() => {
+            if (live && seq === requestSeq.current) setRows([]);
+          })
+      );
     };
     void load();
     const stop = setVisibleInterval(load, 15_000);
@@ -55,23 +67,56 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     };
   }, [taskId]);
 
-  const listed = rows ? pendingScopeApprovals(rows, taskId, allowRules) : [];
+  const listed = rows ? pendingScopeApprovals(rows, taskId, egress, allowRules) : [];
   const pending = listed.filter((target) => !target.coveredBy);
   const covered = listed.filter((target) => target.coveredBy);
   if (!rows || pending.length === 0) return null;
+  // A long list (an agent can add hundreds of hosts) stays folded: the banner sits in
+  // the sticky page header, and every row it takes comes out of the tab below it.
+  const collapsible = listed.length > SCOPE_BANNER_INLINE_LIMIT;
 
   const approve = async (targets: ScopeApproval[]) => {
     setBusy(true);
     try {
-      for (const target of targets) await api.addTaskScope(taskId, target.kind, target.value);
-      toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      // Another operator may have approved the host since this banner loaded.
+      // Posting the stale canonical target would then create an ip/cidr twin,
+      // because the server conflict key includes kind. Read the current scope
+      // first; if the read fails, abort the approval so the operator can retry
+      // instead of writing from a stale snapshot.
+      const fresh = await api.taskScope(taskId);
+      const current = Array.isArray(fresh.scope) ? fresh.scope : [];
+      const stillPending = new Set(
+        pendingScopeApprovals(current, taskId, Array.isArray(fresh.egress) ? fresh.egress : []).map(
+          (entry) => entry.key,
+        ),
+      );
+      let wrote = false;
+      for (const target of targets) {
+        if (!stillPending.has(target.key)) continue;
+        await api.addTaskScope(taskId, target.kind, target.value);
+        wrote = true;
+      }
+      if (wrote) {
+        toast.success(t("Scope approved. Worker egress opens on the task's next command."));
+      } else {
+        // Another operator approved or removed every selected entry before the
+        // fresh read; do not claim a grant this click did not create.
+        toast.info(t("Scope was already approved or is no longer pending."));
+      }
     } catch {
       toast.error(t("Failed to approve scope."));
     } finally {
       // Approve all can fail part way; always show what the server now holds, and a
       // failed refresh must not turn a successful approval into an error toast.
+      const seq = ++requestSeq.current;
       await api.taskScope(taskId).then(
-        (result) => setRows(Array.isArray(result.scope) ? result.scope : []),
+        (result) => {
+          if (seq !== requestSeq.current) return;
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          // Approving a company row freezes its egress server-side; refresh the
+          // grants too so the IPs it now covers stop being listed as pending.
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
+        },
         () => undefined,
       );
       setBusy(false);
@@ -91,11 +136,27 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           { count: pending.length },
         )}
       </span>
-      <div className="flex max-h-24 min-w-0 flex-wrap items-center gap-1 overflow-y-auto">
+      {collapsible && (
+        <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
+          {expanded ? t("Collapse") : t("Expand")}
+        </Button>
+      )}
+      {pending.length > 1 && (
+        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
+          {t("Approve all")}
+        </Button>
+      )}
+      <div
+        className={cn(
+          "flex max-h-24 min-w-0 basis-full flex-wrap items-center gap-1 overflow-y-auto",
+          collapsible && !expanded && "hidden",
+        )}
+      >
         {pending.map((target) => (
           <span
             key={target.key}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pr-0.5 pl-1.5"
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pe-0.5 ps-1.5"
           >
             <span className="font-mono">{target.label}</span>
             <Button
@@ -112,18 +173,13 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         {covered.map((target) => (
           <span
             key={target.key}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/20 border-dashed py-0.5 pr-1.5 pl-1.5 opacity-70"
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/20 border-dashed px-1.5 py-0.5 opacity-70"
           >
             <span className="font-mono">{target.label}</span>
             <span>{t("covered by allow rule {pattern}", { pattern: target.coveredBy ?? "" })}</span>
           </span>
         ))}
       </div>
-      {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => void approve(pending)}>
-          {t("Approve all")}
-        </Button>
-      )}
     </div>
   );
 }

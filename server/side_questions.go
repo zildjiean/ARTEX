@@ -42,7 +42,7 @@ type sideQuestionState struct {
 }
 
 func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
-	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
+	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
 	h := sha256.Sum256(b)
 	return sidequestion.Model{ProfileID: id, Name: name, Format: string(cfg.Format), Model: cfg.Model, Identity: hex.EncodeToString(h[:]), Streaming: cfg.Stream, WindowTokens: cfg.ContextWindowTokens()}
 }
@@ -527,18 +527,21 @@ func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every poll
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unavailable")
 		return
 	}
 	id := r.PathValue("requestID")
-	first, err := s.m.pg.SideRequest(r.Context(), id)
+	queryCtx, cancelQuery := context.WithCancel(r.Context()) // a slow query must not hold the shutdown
+	defer cancelQuery()
+	defer context.AfterFunc(s.ctx, cancelQuery)()
+	first, err := s.m.pg.SideRequest(queryCtx, id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -550,19 +553,20 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	defer s.endWritesOnStop(w)()
 	seq := int64(-1)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !s.sessionOK(queryCtx, tok) {
 			return
 		}
 		e := first
 		first = nil
 		if e == nil {
-			e, err = s.m.pg.SideRequest(r.Context(), id)
+			e, err = s.m.pg.SideRequest(queryCtx, id)
 		}
 		if err != nil {
 			return

@@ -49,7 +49,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
-import { TaskTemplateControls } from "@/components/task-template-controls";
+import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -122,7 +122,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api, UnconfirmedTaskCreationError } from "@/lib/api";
 import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -142,6 +142,7 @@ import {
   startTaskSearch,
 } from "@/lib/task-list";
 import type {
+  ArchiveBatchItem,
   Company,
   CoverageProfile,
   DeleteTaskOptions,
@@ -156,8 +157,14 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { TaskArchiveOverview } from "./_components/task-archive-overview";
 import {
-  type CategoryManagementView,
+  type ArchiveOperation,
+  archiveDeleteControls,
+  archiveOverviewReducer,
+  initialArchiveOverviewState,
+} from "./_state/archive-overview.reducer";
+import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
 } from "./_state/category-management-sheet.reducer";
@@ -172,6 +179,7 @@ import {
   taskArchivesPanelReducer,
 } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
+import { loadWorkerMemoryProfiles } from "./_state/worker-memory-profiles";
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / progress / token changes.
@@ -864,19 +872,19 @@ export default function TasksPage() {
           <CardContent className="flex flex-col gap-4 px-0 pt-6">
             <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
               <div className="relative w-full sm:max-w-xs">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                <SearchIcon className="pointer-events-none absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   placeholder={t("Search description / goal / ID")}
                   value={query}
                   onChange={(e) => dispatch({ type: "filtersChanged", patch: { query: e.target.value } })}
-                  className="pl-8"
+                  className="ps-8"
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => dispatch({ type: "filtersChanged", patch: { query: "" } })}
                     aria-label={t("Clear search")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    className="absolute top-1/2 end-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
                     <XIcon className="size-4" />
                   </button>
@@ -1061,8 +1069,8 @@ export default function TasksPage() {
                       align="right"
                       onSort={sortTasksBy}
                     />
-                    <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+                    <TableHead className="text-end">{t("Token")}</TableHead>
+                    <TableHead className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))]">
                       {t("Actions")}
                     </TableHead>
                   </TableRow>
@@ -1206,7 +1214,7 @@ function ConcurrencySettingsDialog() {
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="ml-auto" aria-label={t("Task concurrency settings")}>
+        <Button size="sm" variant="outline" className="ms-auto" aria-label={t("Task concurrency settings")}>
           <SlidersHorizontalIcon /> {t("Concurrency")}
         </Button>
       </DialogTrigger>
@@ -1388,10 +1396,10 @@ const TaskRow = React.memo(function TaskRow({
           <span className="text-muted-foreground">0</span>
         )}
       </TableCell>
-      <TableCell className="whitespace-nowrap text-right text-muted-foreground text-xs tabular-nums">
+      <TableCell className="whitespace-nowrap text-end text-muted-foreground text-xs tabular-nums">
         {fmtDateTime(task.created_unix)}
       </TableCell>
-      <TableCell className="whitespace-nowrap text-right text-xs tabular-nums">
+      <TableCell className="whitespace-nowrap text-end text-xs tabular-nums">
         {(() => {
           const secs = taskDuration(task, nowSec);
           if (secs <= 0) return <span className="text-muted-foreground">—</span>;
@@ -1403,7 +1411,7 @@ const TaskRow = React.memo(function TaskRow({
         })()}
       </TableCell>
       <TableCell
-        className="whitespace-nowrap text-right text-xs tabular-nums"
+        className="whitespace-nowrap text-end text-xs tabular-nums"
         title={
           task.tokens
             ? t("Input {input} · Cache {cache} · Output {output}", {
@@ -1426,7 +1434,7 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      <TableCell className="sticky end-0 z-10 bg-card text-end shadow-[-1px_0_0_0_hsl(var(--border))] rtl:shadow-[1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"
@@ -1812,11 +1820,13 @@ function ArchiveDeleteDialog({
   locked,
   onConfirm,
   trigger,
+  disabled = false,
 }: {
   archives: TaskArchive[];
   locked: boolean;
-  onConfirm: () => Promise<void>;
+  onConfirm: () => Promise<unknown>;
   trigger: React.ReactNode;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);
@@ -1848,13 +1858,16 @@ function ArchiveDeleteDialog({
           <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={pending || changed}
+            disabled={pending || changed || disabled}
             onClick={async (event) => {
               event.preventDefault();
+              if (pending || disabled) return;
               setPending(true);
               try {
                 await onConfirm();
                 setOpen(false);
+              } catch {
+                // The caller reports the failure. Leave the confirmation open for retry.
               } finally {
                 setPending(false);
               }
@@ -1869,13 +1882,161 @@ function ArchiveDeleteDialog({
   );
 }
 
+function ArchiveOverviewDialog({
+  archiveID,
+  taskID,
+  onRestore,
+  onDelete,
+  onClose,
+  onReturnFocus,
+}: {
+  archiveID: number;
+  taskID: number;
+  onRestore: (archive: TaskArchive) => Promise<TaskArchive | undefined>;
+  onDelete: (archive: TaskArchive) => Promise<TaskArchive | undefined>;
+  onClose: () => void;
+  onReturnFocus: () => void;
+}) {
+  const [detail, dispatch] = React.useReducer(archiveOverviewReducer, initialArchiveOverviewState);
+  const { archive, missing, error, pending } = detail;
+  const titleRef = React.useRef<HTMLHeadingElement>(null);
+  const mounted = React.useRef(false);
+  const latestRequest = React.useRef(0);
+  const operationPending = React.useRef(false);
+
+  const load = React.useCallback(async () => {
+    if (!mounted.current || operationPending.current) return;
+    const request = ++latestRequest.current;
+    dispatch({ type: "requestStarted", request });
+    try {
+      const record = await api.taskArchive(archiveID);
+      if (mounted.current && request === latestRequest.current) {
+        dispatch({ type: "requestLoaded", request, archive: record });
+      }
+    } catch (cause) {
+      if (mounted.current && request === latestRequest.current) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        dispatch({
+          type: "requestFailed",
+          request,
+          error: message,
+          missing: cause instanceof ApiError ? cause.status === 404 : message === "archive not found",
+        });
+      }
+    }
+  }, [archiveID]);
+
+  React.useEffect(() => {
+    if (missing) return;
+    mounted.current = true;
+    void load();
+    const stopPolling = setVisibleInterval(load, 2_000);
+    return () => {
+      mounted.current = false;
+      ++latestRequest.current;
+      stopPolling();
+    };
+  }, [load, missing]);
+
+  async function runOperation(
+    operation: ArchiveOperation,
+    action: (archive: TaskArchive) => Promise<TaskArchive | undefined>,
+  ) {
+    if (!archive || error || operationPending.current) return;
+    operationPending.current = true;
+    dispatch({ type: "operationStarted", request: ++latestRequest.current, operation });
+    let queued: TaskArchive | undefined;
+    try {
+      queued = await action(archive);
+    } finally {
+      operationPending.current = false;
+      if (mounted.current) {
+        dispatch({ type: "operationFinished", archive: queued });
+        void load();
+      }
+    }
+  }
+
+  const canRestore = !error && (archive?.state === "ready" || archive?.state === "restore_failed");
+  const deleteControls = archiveDeleteControls(detail);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="text-start sm:max-w-2xl"
+        onOpenAutoFocus={(event) => {
+          // Start at the heading of this read-only overview instead of focusing a restore/delete action.
+          if (titleRef.current) {
+            event.preventDefault();
+            titleRef.current.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          onReturnFocus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle ref={titleRef} tabIndex={-1}>
+            {t("Archived task overview")}
+          </DialogTitle>
+          <DialogDescription>{t("Task #{id}", { id: taskID })}</DialogDescription>
+          {archive && (
+            <div>
+              <ArchiveStateBadge state={archive.state} />
+            </div>
+          )}
+        </DialogHeader>
+        {missing && <p role="status">{t("Task archive is no longer available.")}</p>}
+        {error && (
+          <p role="status" className="text-destructive [overflow-wrap:anywhere]">
+            {t("Failed to load: {error}", { error })}
+          </p>
+        )}
+        {!archive && !missing && !error && (
+          <div className="flex justify-center py-12">
+            <Spinner />
+          </div>
+        )}
+        {archive && <TaskArchiveOverview archive={archive} />}
+        <DialogFooter showCloseButton onFocus={(event) => event.target.scrollIntoView({ block: "nearest" })}>
+          {canRestore && (
+            <Button
+              variant="outline"
+              disabled={pending !== null}
+              onClick={() => void runOperation("restore", onRestore)}
+            >
+              {pending === "restore" ? <Spinner data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
+              {t("Restore task")}
+            </Button>
+          )}
+          {deleteControls.visible && archive && (
+            <ArchiveDeleteDialog
+              archives={[archive]}
+              locked={false}
+              disabled={deleteControls.disabled}
+              onConfirm={() => runOperation("delete", onDelete)}
+              trigger={
+                <Button variant="destructive" disabled={deleteControls.disabled}>
+                  <Trash2Icon data-icon="inline-start" />
+                  {t("Delete permanently")}
+                </Button>
+              }
+            />
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const [panelState, dispatch] = React.useReducer(taskArchivesPanelReducer, initialTaskArchivesPanelState);
   const { query, state: stateFilter } = panelState.filters;
   const { page, size: pageSize } = panelState.pagination;
   const { items: archives, total, loaded } = panelState.list;
   const loading = !loaded;
-  const { selected } = panelState;
+  const { selected, overview } = panelState;
   // The rows still answer an earlier search, filter or page: nothing may be done with them.
   const request = archivesRequest(panelState);
   const stale = panelState.answered !== request;
@@ -1883,6 +2044,8 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   let staleNote = t("Searching…");
   if (failure) staleNote = t("Failed to load the archive list: {error}", { error: failure });
   const pendingRestoreIDs = React.useRef(new Set<number>());
+  const overviewTrigger = React.useRef<HTMLButtonElement>(null);
+  const searchRef = React.useRef<HTMLInputElement>(null);
 
   const load = React.useCallback(async () => {
     try {
@@ -1946,19 +2109,14 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   async function restoreMany(items: TaskArchive[]) {
     try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.restoreTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.restoreTaskArchives(items.map((archive) => archive.id));
+      let queued: TaskArchive | undefined;
+      let result: { items: ArchiveBatchItem[] };
+      if (items.length === 1) {
+        queued = await api.restoreTaskArchive(items[0].id);
+        result = { items: [{ id: String(items[0].id), ok: true, queued: true, archive_id: queued.id }] };
+      } else {
+        result = await api.restoreTaskArchives(items.map((archive) => archive.id));
+      }
       const succeeded = result.items.filter((item) => item.ok).length;
       const failed = result.items.length - succeeded;
       for (const item of result.items) {
@@ -1968,6 +2126,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       if (succeeded > 0) toast.success(t("Queued {count} tasks for restore", { count: succeeded }));
       if (failed > 0) toast.error(t("{count} tasks could not be restored", { count: failed }));
       afterAction();
+      return queued;
     } catch (error) {
       toast.error(t("Restore failed: {error}", { error: (error as Error).message }));
     }
@@ -1975,24 +2134,20 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 
   async function deleteMany(items: TaskArchive[]) {
     try {
-      const result =
-        items.length === 1
-          ? {
-              items: [
-                {
-                  id: String(items[0].id),
-                  ok: true,
-                  queued: true,
-                  archive_id: (await api.deleteTaskArchive(items[0].id)).id,
-                },
-              ],
-            }
-          : await api.deleteTaskArchives(items.map((archive) => archive.id));
+      let queued: TaskArchive | undefined;
+      let result: { items: ArchiveBatchItem[] };
+      if (items.length === 1) {
+        queued = await api.deleteTaskArchive(items[0].id);
+        result = { items: [{ id: String(items[0].id), ok: true, queued: true, archive_id: queued.id }] };
+      } else {
+        result = await api.deleteTaskArchives(items.map((archive) => archive.id));
+      }
       const succeeded = result.items.filter((item) => item.ok).length;
       const failed = result.items.length - succeeded;
       if (succeeded > 0) toast.success(t("Queued {count} archives for permanent deletion", { count: succeeded }));
       if (failed > 0) toast.error(t("{count} archives could not be deleted", { count: failed }));
       afterAction();
+      return queued;
     } catch (error) {
       toast.error(t("Permanent delete failed: {error}", { error: (error as Error).message }));
       throw error;
@@ -2016,12 +2171,13 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
       <CardContent className="flex flex-col gap-4 px-0 pt-6">
         <div className="flex flex-wrap items-center gap-2 px-4 lg:px-6">
           <div className="relative w-full sm:max-w-xs">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <SearchIcon className="pointer-events-none absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              ref={searchRef}
               value={query}
               onChange={(event) => dispatch({ type: "queryChanged", query: event.target.value })}
               placeholder={t("Search task name / description / ID")}
-              className="pl-8"
+              className="ps-8"
             />
           </div>
           <Select value={stateFilter} onValueChange={(value) => dispatch({ type: "stateFilterChanged", state: value })}>
@@ -2108,7 +2264,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                 <TableHead>{t("Compressed size")}</TableHead>
                 <TableHead>{t("Data records")}</TableHead>
                 <TableHead className="min-w-44">{t("State")}</TableHead>
-                <TableHead className="text-right">{t("Actions")}</TableHead>
+                <TableHead className="text-end">{t("Actions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -2163,7 +2319,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                     <TableCell className="text-xs tabular-nums">
                       {archiveDataTotal(archive).toLocaleString(intlLocale)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="min-w-48 whitespace-normal">
                       <div className="flex min-w-0 flex-col gap-1.5">
                         <ArchiveStateBadge state={archive.state} />
                         {processing && <Progress value={archive.progress} />}
@@ -2188,8 +2344,21 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
                         </span>
                       </div>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-end">
                       <div className="flex justify-end gap-0.5">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          aria-label={t("Overview")}
+                          aria-haspopup="dialog"
+                          title={t("Overview")}
+                          onClick={(event) => {
+                            overviewTrigger.current = event.currentTarget;
+                            dispatch({ type: "overviewOpened", id: archive.id, taskID: archive.task_id });
+                          }}
+                        >
+                          <EyeIcon />
+                        </Button>
                         {ARCHIVE_FAILED_STATES.has(archive.state) && (
                           <Button
                             size="icon"
@@ -2247,6 +2416,20 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
           onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
           onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
         />
+        {overview && (
+          <ArchiveOverviewDialog
+            key={overview.id}
+            archiveID={overview.id}
+            taskID={overview.taskID}
+            onRestore={(archive) => restoreMany([archive])}
+            onDelete={(archive) => deleteMany([archive])}
+            onClose={() => dispatch({ type: "overviewClosed" })}
+            onReturnFocus={() => {
+              const trigger = overviewTrigger.current;
+              (trigger?.isConnected ? trigger : searchRef.current)?.focus();
+            }}
+          />
+        )}
       </CardContent>
     </Card>
   );
@@ -2824,7 +3007,7 @@ function CategoryPicker({
               type="button"
               disabled={creating}
               onClick={() => void createAndSelect()}
-              className="flex w-full items-center gap-2 px-2 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+              className="flex w-full items-center gap-2 px-2 py-2 text-start text-sm hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             >
               {creating ? <Spinner className="size-4" /> : <PlusIcon className="size-4" />}
               {t('Create category "{name}"', { name: trimmed })}
@@ -2950,7 +3133,7 @@ function CategoryDropTarget({
       ref={setNodeRef}
       type="button"
       className={cn(
-        "min-w-0 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors",
+        "min-w-0 rounded-md border border-transparent px-2.5 py-2 text-start transition-colors",
         selected ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
         isOver && "border-primary bg-primary/10 text-foreground",
       )}
@@ -3038,11 +3221,10 @@ function CategoryManagementSheet({
   const [state, dispatch] = React.useReducer(categoryManagementSheetReducer, initialCategoryManagementSheetState);
   const { open, deleteDialogOpen: deleteOpen } = state;
   const { view: selectedView, draftName } = state.editor;
+  const newCategoryDraft = React.useRef<string | null>(null);
   const { pending: saving } = state.requests.save;
   const { pending: deleting } = state.requests.delete;
   const { movingTaskID, activeTaskID } = state.drag;
-  const selectView = (view: CategoryManagementView, name: string) =>
-    dispatch({ type: "viewSelected", view, draftName: name });
   const wasOpen = React.useRef(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -3052,7 +3234,9 @@ function CategoryManagementSheet({
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       const first = categories[0];
-      if (first) {
+      if (newCategoryDraft.current != null) {
+        dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current });
+      } else if (first) {
         dispatch({ type: "viewSelected", view: first.id, draftName: first.name });
       } else if (tasks.some((task) => task.category_id == null)) {
         dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
@@ -3079,18 +3263,6 @@ function CategoryManagementSheet({
 
   const activeTask = React.useMemo(() => tasks.find((task) => task.id === activeTaskID) ?? null, [activeTaskID, tasks]);
 
-  const selectCategory = (category: TaskCategory) => {
-    selectView(category.id, category.name);
-  };
-
-  const selectUncategorized = () => {
-    selectView("uncategorized", "");
-  };
-
-  const startNew = () => {
-    selectView("new", "");
-  };
-
   async function saveCategory() {
     const name = draftName.trim();
     if (!name || saving || selectedView === "uncategorized") return;
@@ -3098,7 +3270,8 @@ function CategoryManagementSheet({
     try {
       if (selectedView === "new") {
         const created = await api.createTaskCategory(name);
-        selectView(created.id, created.name);
+        newCategoryDraft.current = null;
+        dispatch({ type: "viewSelected", view: created.id, draftName: created.name });
         toast.success(t("Category created"));
       } else {
         const updated = await api.renameTaskCategory(selectedView, name);
@@ -3124,8 +3297,8 @@ function CategoryManagementSheet({
     try {
       await api.deleteTaskCategory(deletedID);
       const next = categories.find((category) => category.id !== deletedID);
-      if (next) selectCategory(next);
-      else selectUncategorized();
+      if (next) dispatch({ type: "viewSelected", view: next.id, draftName: next.name });
+      else dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" });
       toast.success(t("Category deleted; its tasks moved to Uncategorized"));
       dispatch({ type: "deleteDialogOpenChanged", open: false });
       onChanged();
@@ -3205,20 +3378,27 @@ function CategoryManagementSheet({
             onDragEnd={handleDragEnd}
           >
             <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
-              <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
-                <Button type="button" variant="outline" className="w-full" onClick={startNew}>
+              <div className="flex min-h-0 flex-col border-b p-3 lg:border-e lg:border-b-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() =>
+                    dispatch({ type: "viewSelected", view: "new", draftName: newCategoryDraft.current ?? "" })
+                  }
+                >
                   <PlusIcon data-icon="inline-start" />
                   {t("New category")}
                 </Button>
                 <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
-                  <div className="flex flex-col gap-1 pr-2">
+                  <div className="flex flex-col gap-1 pe-2">
                     <CategoryDropTarget
                       value="uncategorized"
                       name={t("Uncategorized")}
                       count={uncategorizedCount}
                       selected={selectedView === "uncategorized"}
                       disabled={movingTaskID != null}
-                      onSelect={selectUncategorized}
+                      onSelect={() => dispatch({ type: "viewSelected", view: "uncategorized", draftName: "" })}
                     />
                     {categories.map((category) => (
                       <CategoryDropTarget
@@ -3228,7 +3408,7 @@ function CategoryManagementSheet({
                         count={category.task_count}
                         selected={selectedView === category.id}
                         disabled={movingTaskID != null}
-                        onSelect={() => selectCategory(category)}
+                        onSelect={() => dispatch({ type: "viewSelected", view: category.id, draftName: category.name })}
                       />
                     ))}
                   </div>
@@ -3242,7 +3422,11 @@ function CategoryManagementSheet({
                       <Input
                         id="task-category-name"
                         value={draftName}
-                        onChange={(event) => dispatch({ type: "draftNameChanged", draftName: event.target.value })}
+                        onChange={(event) => {
+                          if (selectedView === "new")
+                            newCategoryDraft.current = event.target.value.trim() ? event.target.value : null;
+                          dispatch({ type: "draftNameChanged", draftName: event.target.value });
+                        }}
                         placeholder={t("e.g. External assessment")}
                         maxLength={80}
                         onKeyDown={(event) => {
@@ -3306,7 +3490,7 @@ function CategoryManagementSheet({
               <Button
                 type="button"
                 variant="destructive"
-                className="sm:mr-auto"
+                className="sm:me-auto"
                 disabled={saving || deleting}
                 onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
               >
@@ -3394,21 +3578,24 @@ function CreateTaskSheet({
     seedFirstIntent,
     coverageEnabled,
     taskMode,
+    workerMemoryProfile,
     coverageProfile,
     interceptRules,
     targetGateMode,
     turbo,
     credentials,
   } = form;
-  const { profiles, companies } = state.options;
+  const { profiles, companies, workerMemoryProfiles } = state.options;
+  const { standardMiB, heavyMiB } = workerMemoryProfiles;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const { pending: uploading } = state.requests.upload;
   const { count: uploadCount } = state.upload;
-  const setField = (patch: Partial<typeof form>) => dispatch({ type: "formFieldChanged", patch });
   const draftIdRef = React.useRef<string>("");
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
+  // Template controls unmount with the sheet content; keep their drafts here.
+  const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
   // load LLM profiles once for the create-task profile picker.
   React.useEffect(() => {
@@ -3421,6 +3608,32 @@ function CreateTaskSheet({
       .then((next) => dispatch({ type: "companiesLoaded", companies: next }))
       .catch(() => dispatch({ type: "companiesLoaded", companies: [] }));
   }, []);
+
+  const verifyingHeavy = workerMemoryProfile === "heavy" && !workerMemoryProfiles.heavyAvailable;
+  const capabilitySeq = React.useRef(0);
+  const heavyDraftOpen = React.useRef(false);
+  heavyDraftOpen.current = open && workerMemoryProfile === "heavy";
+
+  const refreshWorkerMemoryProfiles = React.useCallback(() => {
+    return loadWorkerMemoryProfiles(capabilitySeq, dispatch, (failed) => {
+      if (!heavyDraftOpen.current) return;
+      toast.error(
+        failed
+          ? t("Could not verify the worker memory profile. Switched to standard.")
+          : t("Heavy worker memory profile is no longer available. Switched to standard."),
+      );
+    });
+  }, []);
+
+  // Refresh capabilities each time the new-task drawer opens; ignore stale
+  // responses when the drawer closes or reopens.
+  React.useEffect(() => {
+    if (!open) return;
+    void refreshWorkerMemoryProfiles();
+    return () => {
+      capabilitySeq.current++;
+    };
+  }, [open, refreshWorkerMemoryProfiles]);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.
@@ -3447,6 +3660,8 @@ function CreateTaskSheet({
   }
 
   async function createTask() {
+    if (creating || verifyingHeavy) return;
+    const generation = capabilitySeq.current;
     if (!description.trim() || !goal.trim()) {
       toast.error(t("Please fill in the description and goal"));
       return;
@@ -3472,10 +3687,11 @@ function CreateTaskSheet({
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
-        taskMode: taskMode === "coverage" ? "coverage" : undefined,
+        taskMode: taskMode === "goal" ? undefined : taskMode,
+        workerMemoryProfile,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
-        turbo: turbo ? true : undefined, // omitted when off, so an untouched form sends the same payload as before
+        turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3489,11 +3705,23 @@ function CreateTaskSheet({
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
       toast.success(t("Task created"));
-      dispatch({ type: "taskCreated" });
+      dispatch({
+        type: "taskCreated",
+        submitted: form,
+        reopened: generation !== capabilitySeq.current,
+      });
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+      toast.error(
+        e instanceof UnconfirmedTaskCreationError
+          ? e.message
+          : t("Create failed: {error}", { error: (e as Error).message }),
+      );
+      // Reopening may have verified the draft before this failure arrived.
+      if (workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
+        void refreshWorkerMemoryProfiles();
+      }
     } finally {
       dispatch({ type: "request/finished", key: "create" });
     }
@@ -3523,12 +3751,15 @@ function CreateTaskSheet({
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
             <TaskTemplateControls
+              drafts={templateDrafts}
               description={description}
               goal={goal}
               categoryID={categoryID}
               interceptRules={interceptRules}
               selectedTemplateID={selectedTemplateID}
-              onSelectedTemplateIDChange={(id) => setField({ selectedTemplateID: id })}
+              onSelectedTemplateIDChange={(id) =>
+                dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
+              }
               onApply={(template) => {
                 dispatch({
                   type: "templateApplied",
@@ -3548,7 +3779,7 @@ function CreateTaskSheet({
                 id="name"
                 placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
                 value={name}
-                onChange={(e) => setField({ name: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />
             </div>
             <Field>
@@ -3556,7 +3787,7 @@ function CreateTaskSheet({
               <CategoryPicker
                 categories={categories}
                 value={categoryID}
-                onValueChange={(id) => setField({ categoryID: id })}
+                onValueChange={(id) => dispatch({ type: "formFieldChanged", patch: { categoryID: id } })}
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
@@ -3571,9 +3802,9 @@ function CreateTaskSheet({
               <Textarea
                 id="description"
                 className="min-h-32"
-                placeholder={t("Test target and background, e.g. test the example.com site")}
+                placeholder={t("Background and engagement notes")}
                 value={description}
-                onChange={(e) => setField({ description: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
               />
               {/* Upload files (multi-select): staged under drafts/, with absolute paths appended to the description above so the worker can open them with Read/Bash. */}
               <div className="flex flex-wrap items-center gap-2">
@@ -3589,7 +3820,7 @@ function CreateTaskSheet({
                   variant="outline"
                   size="sm"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading}
+                  disabled={creating || uploading}
                 >
                   {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
                   {t("Upload files")}
@@ -3613,9 +3844,11 @@ function CreateTaskSheet({
               <Textarea
                 id="goal"
                 className="min-h-32"
-                placeholder={t("What to achieve, e.g. gain admin panel access or server privileges")}
+                placeholder={t(
+                  "Target and desired result, e.g. find and document unauthorized access to user records on app.example.com",
+                )}
                 value={goal}
-                onChange={(e) => setField({ goal: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
             </div>
             <Field>
@@ -3623,7 +3856,7 @@ function CreateTaskSheet({
               <SourceTaskPicker
                 tasks={tasks}
                 value={sourceTaskIDs}
-                onValueChange={(ids) => setField({ sourceTaskIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { sourceTaskIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3638,7 +3871,7 @@ function CreateTaskSheet({
               <CompanyPicker
                 companies={companies}
                 value={companyIDs}
-                onValueChange={(ids) => setField({ companyIDs: ids })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
@@ -3653,7 +3886,7 @@ function CreateTaskSheet({
               </FieldLabel>
               <AssetInterceptRulesEditor
                 value={interceptRules}
-                onChange={(rules) => setField({ interceptRules: rules })}
+                onChange={(rules) => dispatch({ type: "formFieldChanged", patch: { interceptRules: rules } })}
               />
               <FieldDescription>
                 {t(
@@ -3667,8 +3900,8 @@ function CreateTaskSheet({
                 profiles={profiles}
                 value={llmProfileIDs}
                 rotate={llmRotate}
-                onRotateChange={(rotate) => setField({ llmRotate: rotate })}
-                onValueChange={(ids) => setField({ llmProfileIDs: ids })}
+                onRotateChange={(rotate) => dispatch({ type: "formFieldChanged", patch: { llmRotate: rotate } })}
+                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { llmProfileIDs: ids } })}
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />
@@ -3747,7 +3980,7 @@ function CreateTaskSheet({
               <CollapsibleTrigger className="group flex w-full items-center gap-2 border-t pt-4 font-medium text-sm">
                 <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
                 {t("Advanced settings")}
-                <span className="ml-auto font-normal text-muted-foreground text-xs">
+                <span className="ms-auto font-normal text-muted-foreground text-xs">
                   {t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
                 </span>
               </CollapsibleTrigger>
@@ -3761,7 +3994,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Empty = no limit")}
                     value={timeoutMin}
-                    onChange={(e) => setField({ timeoutMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { timeoutMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3778,7 +4011,7 @@ function CreateTaskSheet({
                     className="w-40"
                     placeholder={t("Default 10")}
                     value={heartbeatMin}
-                    onChange={(e) => setField({ heartbeatMin: e.target.value })}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { heartbeatMin: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
@@ -3791,7 +4024,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="seed-first-intent"
                       checked={seedFirstIntent}
-                      onCheckedChange={(v) => setField({ seedFirstIntent: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { seedFirstIntent: !!v } })}
                     />
                     {t("Dispatch the first intent directly (description + goal)")}
                   </label>
@@ -3806,7 +4039,7 @@ function CreateTaskSheet({
                     <Checkbox
                       id="coverage-enabled"
                       checked={coverageEnabled}
-                      onCheckedChange={(v) => setField({ coverageEnabled: !!v })}
+                      onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { coverageEnabled: !!v } })}
                     />
                     {t("Asset coverage feature")}
                   </label>
@@ -3822,19 +4055,61 @@ function CreateTaskSheet({
                     id="task-mode"
                     className="w-80"
                     value={taskMode}
-                    onChange={(e) => setField({ taskMode: e.target.value as TaskMode })}
+                    onChange={(e) =>
+                      dispatch({ type: "formFieldChanged", patch: { taskMode: e.target.value as TaskMode } })
+                    }
                   >
                     <NativeSelectOption value="goal">{t("Goal (stop once goals are proven)")}</NativeSelectOption>
                     <NativeSelectOption value="coverage">
                       {t("Coverage (exhaust surface x risk frontier)")}
                     </NativeSelectOption>
+                    <NativeSelectOption value="ctf">{t("CTF / lab (isolated benchmark)")}</NativeSelectOption>
                   </NativeSelect>
                   <p className="text-muted-foreground text-xs">
                     {t(
                       "Goal mode finishes as soon as all goals are proven. Coverage mode builds a surface x risk frontier and keeps planning until every cell is verified, vulnerable, out of scope, or waived.",
                     )}
                   </p>
+                  {taskMode === "ctf" && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      {t(
+                        "Only for isolated labs you own: the pacing rules that protect production targets are off for this task, the goal is used as typed, and no report is written automatically. Scope, network policy, credential handling and the sandbox still apply.",
+                      )}
+                    </p>
+                  )}
                 </div>
+                {workerMemoryProfiles.heavyAvailable && standardMiB != null && heavyMiB != null && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="worker-memory-profile">{t("Worker memory profile")}</Label>
+                    <NativeSelect
+                      id="worker-memory-profile"
+                      disabled={creating}
+                      aria-describedby="worker-memory-profile-help"
+                      className="w-80 max-w-full"
+                      value={workerMemoryProfile}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "formFieldChanged",
+                          patch: { workerMemoryProfile: e.target.value as "standard" | "heavy" },
+                        })
+                      }
+                    >
+                      <NativeSelectOption value="standard">
+                        {t("Standard ({memory} MiB)", { memory: standardMiB })}
+                      </NativeSelectOption>
+                      <NativeSelectOption value="heavy">
+                        {t("Heavy ({memory} MiB)", {
+                          memory: heavyMiB,
+                        })}
+                      </NativeSelectOption>
+                    </NativeSelect>
+                    <p id="worker-memory-profile-help" className="text-muted-foreground text-xs">
+                      {t(
+                        "Heavy tasks request a larger worker memory limit and may wait for a heavy task slot. Tools are unchanged. Standard is the default.",
+                      )}
+                    </p>
+                  </div>
+                )}
                 {taskMode === "coverage" && (
                   <div className="grid gap-2">
                     <Label htmlFor="coverage-profile">{t("Coverage profile")}</Label>
@@ -3842,11 +4117,17 @@ function CreateTaskSheet({
                       id="coverage-profile"
                       className="w-80"
                       value={coverageProfile}
-                      onChange={(e) => setField({ coverageProfile: e.target.value as CoverageProfile })}
+                      onChange={(e) =>
+                        dispatch({
+                          type: "formFieldChanged",
+                          patch: { coverageProfile: e.target.value as CoverageProfile },
+                        })
+                      }
                     >
                       <NativeSelectOption value="web_api">{t("Web / API")}</NativeSelectOption>
                       <NativeSelectOption value="auth_access">{t("Auth & Access")}</NativeSelectOption>
                       <NativeSelectOption value="recon_surface">{t("Recon Surface")}</NativeSelectOption>
+                      <NativeSelectOption value="android_apk">{t("Android APK")}</NativeSelectOption>
                     </NativeSelect>
                     <p className="text-muted-foreground text-xs">
                       {t("Risk classes: {classes}", {
@@ -3861,7 +4142,12 @@ function CreateTaskSheet({
                     id="target-gate-mode"
                     className="w-72"
                     value={targetGateMode}
-                    onChange={(e) => setField({ targetGateMode: e.target.value as "auto" | "on" | "off" })}
+                    onChange={(e) =>
+                      dispatch({
+                        type: "formFieldChanged",
+                        patch: { targetGateMode: e.target.value as "auto" | "on" | "off" },
+                      })
+                    }
                   >
                     <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
                     <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
@@ -3887,13 +4173,13 @@ function CreateTaskSheet({
                       id="task-turbo"
                       aria-describedby="task-turbo-note"
                       checked={turbo}
-                      onCheckedChange={(checked) => setField({ turbo: checked })}
+                      onCheckedChange={(checked) => dispatch({ type: "formFieldChanged", patch: { turbo: checked } })}
                     />
                     <Label htmlFor="task-turbo">{t("Turbo mode (accept approvals automatically)")}</Label>
                   </div>
                   <p id="task-turbo-note" className="text-muted-foreground text-xs">
                     {t(
-                      "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
+                      "On by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.",
                     )}
                   </p>
                 </div>
@@ -3906,7 +4192,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading || verifyingHeavy}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>

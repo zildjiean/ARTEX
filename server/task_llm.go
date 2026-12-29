@@ -41,7 +41,7 @@ type llmAuditProfile struct {
 }
 
 type llmTransitionAudit struct {
-	Mode     string           `json:"mode"` // automatic | manual | exhausted
+	Mode     string           `json:"mode"` // automatic | manual | exhausted | stall_escalation
 	Reason   string           `json:"reason"`
 	Previous *llmAuditProfile `json:"previous,omitempty"`
 	Next     *llmAuditProfile `json:"next,omitempty"`
@@ -55,11 +55,8 @@ type taskLLMRuntime struct {
 	s        *Server
 	taskID   string
 	agentKey string
-	// fixed, set on the goal decomposer's try after a refusal, is the one profile
-	// its calls go to, with fixedCfg. They stop with the error instead of failing
-	// over: the next profile in line may be the one that refused.
-	fixed    *taskLLMSelection
-	fixedCfg agent.Config
+	// noEscalation: the calls ignore the stall escalation found in their context.
+	noEscalation bool
 }
 
 type taskLLMError struct {
@@ -103,7 +100,7 @@ func runLogReason(err error) string {
 		return "planning made no dispatchable progress"
 	}
 	for _, own := range []error{
-		agent.ErrGoalDecompositionRefusedAfterTools, agent.ErrGoalDecompositionRefused,
+		agent.ErrGoalDecompositionRefused,
 		agent.ErrGoalDecompositionContract, agent.ErrGoalDecompositionNoProvider,
 		agent.ErrTaskBudgetExhausted, agent.ErrNoaBudget, agent.ErrPlannerEmptyContext,
 		agent.ErrPollLoopDetected, agent.ErrSweepLoopDetected, agent.ErrFailLoopDetected,
@@ -193,14 +190,11 @@ type taskLLMSelection struct {
 	// retry holds the retry parameters resolved for the profile selected this time (profile override → global policy → built-in default).
 	// Same-provider safe-window retries follow it, so switching profiles switches the retry cadence.
 	retry agent.RetryConfig
-}
-
-// noteAttempt reports that a request goes to this selection's profile. A Pool
-// reports its members itself.
-func (sel taskLLMSelection) noteAttempt(ctx context.Context) {
-	if _, pooled := sel.provider.(*llmpool.Pool); !pooled {
-		llmpool.NoteAttempt(ctx, sel.healthProfileID)
-	}
+	// sourceID is the llm_profiles row behind the selection on every path, 0 for an
+	// environment-only configuration.
+	sourceID int64
+	// escalation is set when the selection comes from the run's stall escalation.
+	escalation *stallEscalation
 }
 
 // llmProfilePin carries a per-run chain-head override through the call stack
@@ -250,6 +244,8 @@ func healthIDFor(prov llm.Provider, profileID int64) int64 {
 // Binding wins over the task chain: a role explicitly assigned a model keeps running
 // on that model; only when the binding is missing or fails to build does it fall back
 // to the task chain, and to the global configuration when the chain is empty.
+// A run under stall escalation uses that profile before any of them, but an exhausted
+// chain still stops an unbound role.
 // A pin is only a dispatch preference: the chain must still be in a ready state
 // (an exhausted chain with no active head stays exhausted) and the pinned id must
 // belong to the task's chain. The returned profile id is non-zero only on the
@@ -257,9 +253,6 @@ func healthIDFor(prov llm.Provider, profileID int64) int64 {
 // advance the task's failover state (binding/global paths leave the chain state
 // untouched, preserving existing semantics).
 func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, error) {
-	if r.fixed != nil {
-		return *r.fixed, nil
-	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return taskLLMSelection{}, err
@@ -274,13 +267,18 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		sel.provider, sel.retry = prov, cfg.Retry
+	prov, cfg, id, bound := r.s.agentBindingProvider(r.agentKey)
+	exhausted := !bound && len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID == nil
+	if !exhausted && !r.noEscalation && stallEscalationFrom(ctx).apply(&sel) {
+		return sel, nil
+	}
+	if bound {
+		sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, id
 		sel.healthProfileID = healthIDFor(prov, id)
 		return sel, nil
 	}
 	if len(pt.LLMProfileIDs) > 0 {
-		if pt.ActiveLLMProfileID == nil {
+		if exhausted {
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
 		sel.profileID = *pt.ActiveLLMProfileID
@@ -293,7 +291,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		if !ok {
 			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
 		}
-		sel.provider, sel.retry = prov, cfg.Retry
+		sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, sel.profileID
 		sel.healthProfileID = sel.profileID // chain selections never go through the Pool
 		return sel, nil
 	}
@@ -301,7 +299,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	if !ok {
 		return sel, fmt.Errorf("task %s has no available fallback LLM provider: %w", r.taskID, agent.ErrGoalDecompositionNoProvider)
 	}
-	sel.provider, sel.retry = prov, cfg.Retry
+	sel.provider, sel.retry, sel.sourceID = prov, cfg.Retry, id
 	sel.healthProfileID = healthIDFor(prov, id)
 	return sel, nil
 }
@@ -318,9 +316,6 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 // activeCfgFor is activeCfg for a run whose ctx may pin a chain profile; it
 // honors the pin under the same condition as currentFor.
 func (r *taskLLMRuntime) activeCfgFor(ctx context.Context) (agent.Config, bool) {
-	if r.fixed != nil {
-		return r.fixedCfg, true
-	}
 	taskNum, err := parseTaskID(r.taskID)
 	if err != nil {
 		return agent.Config{}, false
@@ -393,13 +388,6 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 			if pt, getErr := r.s.m.pg.GetTask(taskNum); getErr == nil && pt != nil {
 				r.s.syncTaskLLMState(pt)
 			}
-			if r.fixed != nil {
-				// Without a next profile the caller stops with the cause.
-				if transition.Advanced && !transition.Stale {
-					r.s.emitTaskLLMTransition(selection.task, transition, cause)
-				}
-				return db.TaskLLMTransition{PreviousProfileID: transition.PreviousProfileID, ChainExhausted: transition.ChainExhausted}, nil
-			}
 			return transition, nil
 		},
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
@@ -441,15 +429,38 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		)
 		// Same-provider safe-window retry: a non-streaming call either succeeds or
 		// fails as a whole — no partially delivered output — so any transient failure can be retried verbatim.
+		// selReq is this selection's request copy: a between_tools correction
+		// stays on same-provider retries but never follows a failover to the
+		// next profile, which gets the original req.
+		selReq := selection.escalation.request(req)
 		retries, backoffOf := sameProviderRetryPolicy(selection.retry)
 		for attempt := 0; ; attempt++ {
-			selection.noteAttempt(ctx)
-			msg, sr, usage, callErr = selection.provider.Complete(ctx, req)
+			msg, sr, usage, callErr = selection.provider.Complete(ctx, selReq)
 			total.Add(usage)
+			// A between_tools compatibility 400 is recoverable on the same
+			// provider with the corrected thinking mode. Retry it here, before
+			// health/failure-streak accounting: concurrent compactions could
+			// otherwise accumulate three compatibility rejections on a healthy
+			// profile and advance the failover chain before any retry succeeds.
+			// Mark a still-compatibility error so the compactor's standalone
+			// fallback does not retry a rejection the runtime already retried.
+			if callErr != nil && ctx.Err() == nil && !isQuotaExhaustedError(callErr) &&
+				selReq.Thinking != "between_tools" && !llmpolicy.IsThinkingCompatibilityRetried(callErr) &&
+				llmpolicy.IsThinkingBetweenToolsError(callErr) {
+				compatReq := selReq
+				compatReq.Thinking = "between_tools"
+				msg, sr, usage, callErr = selection.provider.Complete(ctx, compatReq)
+				total.Add(usage)
+				selReq = compatReq
+			}
+			if callErr != nil && !isQuotaExhaustedError(callErr) && selReq.Thinking == "between_tools" &&
+				llmpolicy.IsThinkingBetweenToolsError(callErr) {
+				callErr = llmpolicy.MarkThinkingCompatibilityRetried(callErr)
+			}
 			if hooks.recordHealth != nil {
 				hooks.recordHealth(ctx, selection.healthProfileID, false, false, callErr)
 			}
-			if callErr != nil && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, callErr) &&
+			if callErr != nil && ctx.Err() == nil && !llmpolicy.IsContentPolicyRefusal(callErr) &&
 				attempt < retries && isRetryableStreamError(callErr) {
 				backoff := backoffOf(attempt)
 				log.Printf("[task-llm] task %s non-streaming call failed, retrying on the same provider after %v (%d/%d): %s",
@@ -465,8 +476,10 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
 		}
-		if llmpolicy.StopsOnRefusal(ctx, callErr) {
-			return llm.Message{}, "", total, callErr // no failover: the caller decides about another profile
+		if llmpolicy.IsContentPolicyRefusal(callErr) {
+			// No failover, no fallback from the escalation profile and no failure streak:
+			// a request that one provider refused is not sent to another one.
+			return llm.Message{}, "", total, callErr
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -475,7 +488,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 				cause := fmt.Errorf("profile #%d failed %d consecutive calls (last: %w)", selection.profileID, llmFailStreakThreshold, callErr)
 				transition, markErr := hooks.exhaust(selection, cause)
 				if markErr != nil {
-					return llm.Message{}, "", total, fmt.Errorf("mark profile exhausted after %v: %w", callErr, markErr)
+					return llm.Message{}, "", total, fmt.Errorf("mark profile exhausted after %w: %w", callErr, markErr)
 				}
 				if transition.Advanced && !transition.Stale && hooks.transition != nil {
 					hooks.transition(selection, transition, callErr)
@@ -483,23 +496,30 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 				if !transition.Stale && transition.NextProfileID == nil {
 					return llm.Message{}, "", total, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
 				}
+				if ctx.Err() != nil {
+					return llm.Message{}, "", total, callErr
+				}
 				continue // replay the same logical request on the next profile
 			}
 			return llm.Message{}, "", total, callErr
 		}
 		// profileID=0: the explicit chain was cleared; non-quota error: pass through. Neither changes the task failover state.
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		// A canceled call must not persist exhaustion or advance the chain.
+		if ctx.Err() != nil || selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
 			return llm.Message{}, "", total, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
 		if markErr != nil {
-			return llm.Message{}, "", total, fmt.Errorf("mark profile quota exhausted after %v: %w", callErr, markErr)
+			return llm.Message{}, "", total, fmt.Errorf("mark profile quota exhausted after %w: %w", callErr, markErr)
 		}
 		if transition.Advanced && !transition.Stale && hooks.transition != nil {
 			hooks.transition(selection, transition, callErr)
 		}
 		if !transition.Stale && transition.NextProfileID == nil {
 			return llm.Message{}, "", total, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: callErr}
+		}
+		if ctx.Err() != nil {
+			return llm.Message{}, "", total, callErr
 		}
 		// No output has been delivered to the caller, so replaying the same logical request on the next profile is safe.
 	}
@@ -554,8 +574,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				pending = nil
 				streamErr = nil
 				attemptUsage = llm.Usage{}
-				selection.noteAttempt(ctx)
-				for event, err := range selection.provider.Stream(ctx, req) {
+				for event, err := range selection.provider.Stream(ctx, selection.escalation.request(req)) {
 					if err != nil {
 						streamErr = err
 						break
@@ -589,7 +608,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					}
 					pending = nil
 				}
-				if streamErr != nil && !committed && ctx.Err() == nil && !llmpolicy.StopsOnRefusal(ctx, streamErr) &&
+				if streamErr != nil && !committed && ctx.Err() == nil && !llmpolicy.IsContentPolicyRefusal(streamErr) &&
 					attempt < retries && isRetryableStreamError(streamErr) {
 					backoff := backoffOf(attempt)
 					log.Printf("[task-llm] task %s pre-commit stream failure, retrying on the same provider after %v (%d/%d): %s",
@@ -611,8 +630,22 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				return
 			}
-			if llmpolicy.StopsOnRefusal(ctx, streamErr) {
-				yield(llm.StreamEvent{}, streamErr) // no failover: the caller decides about another profile
+			if selection.escalation.fallBack(ctx, streamErr) {
+				if !committed {
+					continue // nothing delivered: replay the same request on the normal profile
+				}
+				if isQuotaExhaustedError(streamErr) {
+					// Output already reached the caller: classify as router-handled so
+					// the worker does not replay executed side effects, while leaving
+					// the task's profile chain untouched.
+					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: streamErr})
+					return
+				}
+				yield(llm.StreamEvent{}, streamErr)
+				return
+			}
+			if llmpolicy.IsContentPolicyRefusal(streamErr) {
+				yield(llm.StreamEvent{}, streamErr) // it goes to no other provider, see completeTaskLLM
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
@@ -634,14 +667,25 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
 						return
 					}
+					if ctx.Err() != nil {
+						yield(llm.StreamEvent{}, streamErr)
+						return
+					}
 					continue // nothing delivered — safe to replay on the next profile
 				}
 			}
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
-			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
-				yield(llm.StreamEvent{}, streamErr)
+			// A canceled call must not persist exhaustion or advance the chain.
+			if ctx.Err() != nil || selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
+				if committed && ctx.Err() != nil && (selection.profileID != 0 || selection.escalation != nil) && isQuotaExhaustedError(streamErr) {
+					// Output already reached the caller: keep the router-handled
+					// wrapping so the worker does not replay executed side effects.
+					yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, cause: streamErr})
+				} else {
+					yield(llm.StreamEvent{}, streamErr)
+				}
 				return
 			}
 			transition, markErr := hooks.exhaust(selection, streamErr)
@@ -662,6 +706,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			}
 			if committed || (!transition.Stale && transition.NextProfileID == nil) {
 				yield(llm.StreamEvent{}, &taskLLMError{taskID: taskID, chainExhausted: transition.ChainExhausted, cause: streamErr})
+				return
+			}
+			if ctx.Err() != nil {
+				yield(llm.StreamEvent{}, streamErr)
 				return
 			}
 			// No event reached the caller, so replaying the same logical request on
@@ -735,7 +783,7 @@ func isRetryableStreamError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isQuotaExhaustedError(err) {
+	if isQuotaExhaustedError(err) || llmpolicy.IsThinkingCompatibilityRetried(err) {
 		return false
 	}
 	s := strings.ToLower(err.Error())
@@ -744,10 +792,9 @@ func isRetryableStreamError(err error) bool {
 		strings.Contains(s, "status 413") {
 		return false
 	}
-	for _, code := range []string{"status 400", "status 401", "status 403", "status 404", "status 422"} {
-		if strings.Contains(s, code) {
-			return false
-		}
+	switch llmpolicy.HTTPStatus(err.Error()) {
+	case 400, 401, 402, 403, 404, 413, 422:
+		return false
 	}
 	// Everything else (transport reset/EOF/timeout, 408/429/5xx, in-stream error events
 	// such as anthropic overloaded_error, etc.) is treated as transient and retryable.
@@ -757,9 +804,6 @@ func isRetryableStreamError(err error) bool {
 // CompactionWindow mirrors current()'s precedence so the context window always
 // matches the provider the role will actually stream on.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if r.fixed != nil {
-		return r.fixedCfg.CompactionWindow()
-	}
 	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
@@ -870,6 +914,22 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+type liveWireRuntime struct{ s *Server }
+
+func (r liveWireRuntime) Recorder() agent.WireRecorder {
+	if r.s == nil || r.s.m == nil || r.s.m.traffic == nil || !r.s.m.TrafficEnabled() {
+		return nil
+	}
+	return r.s.m.traffic
+}
+
+func (r liveWireRuntime) UpstreamProxy() string {
+	if r.s == nil || r.s.m == nil {
+		return ""
+	}
+	return r.s.m.GlobalProxy()
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -883,7 +943,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
 	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
-	wk.SetFindingRecorder(s.evidenceStore())
+	wk.SetFindingRecorder(s.taskFindingRecorder())
 	wk.SetTriageClient(s.triageClient()) // advisory dedup on report_finding (nil = off)
 	s.applyTriageThreshold()             // stored suppression threshold (cheap, idempotent)
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
@@ -894,11 +954,18 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	if s.m.traffic != nil {
 		wk.SetGateTraffic(s.m.traffic)
+		if s.m.TrafficEnabled() {
+			wk.SetWireRuntime(liveWireRuntime{s: s})
+		}
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
-	pl.SetFindingRecorder(s.evidenceStore())
+	// The planner's run budget bounds one planning round the same way the worker's
+	// bounds one intent: Planner.Plan turns it into MaxDuration (plus the round
+	// context deadline), so a stalled provider cannot hang a round forever.
+	pl.SetRunTimeout(time.Duration(s.agentRunSeconds("planner")) * time.Second)
+	pl.SetFindingRecorder(s.taskFindingRecorder())
 	pl.SetTriageClient(s.triageClient()) // the planner registers findings too (wrap-up paths)
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
@@ -906,6 +973,10 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials) // hosts the sandbox proxy refused, and which are approved since
+	passiveSignals, proxyStacks := s.plannerTraffic()
+	passiveSignals = s.notePuctSignals(passiveSignals)
+	pl.SetPassiveSignals(passiveSignals) // zero-token passive leads from recorded traffic on declared scope hosts
+	pl.SetProxyStacks(proxyStacks)       // field-aware passive proxy-stack topology on declared scope assets
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
@@ -913,10 +984,12 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
+	// It outlives the planning round that starts it and does not share its escalation.
 	compactor := s.taskCompactors[t.ID]
 	if compactor == nil {
-		compactor = agent.NewCompactor(plannerRuntime, "task-router")
+		compactor = agent.NewCompactor(&taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner", noEscalation: true}, "task-router")
 		compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+		compactor.SetWindow(plannerRuntime.CompactionWindow)
 		compactor.SetConcurrency(s.compactionConcurrency)
 		if s.taskCompactors == nil {
 			s.taskCompactors = map[string]*agent.Compactor{}
@@ -928,7 +1001,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// default; shadow logs what would be shown, inject appends the block.
 	s.wireTaskLessons(t, wk, pl)
 	main := agent.NewMainAgent(mainRuntime, "task-router", s.m.dir, tx, mainRuntime.CompactionWindow(), s.agentMaxTurns("mainagent"))
-	main.SetFindingRecorder(s.evidenceStore())
+	main.SetFindingRecorder(s.taskFindingRecorder())
 	main.SetCompactionWindowResolver(mainRuntime.CompactionWindow)
 	main.SetNonStreaming(mainRuntime.nonStreaming)
 	main.SetMaxTokens(mainRuntime.maxTokens)
@@ -942,6 +1015,21 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
+}
+
+// resetTaskFrontierGate clears in-memory planner completeness-gate state for an
+// already cached task planner without constructing a bundle if none exists yet.
+func (s *Server) resetTaskFrontierGate(taskID string) {
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return
+	}
+	s.taskAgentMu.Lock()
+	bundle := s.taskAgents[taskID]
+	s.taskAgentMu.Unlock()
+	if bundle != nil && bundle.pl != nil {
+		bundle.pl.ResetFrontierGate(n)
+	}
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {

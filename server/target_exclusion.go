@@ -105,7 +105,7 @@ var (
 // "bücher.example", "my_app.example.com".
 func hostMentions(text string, hosts []string) []hostMention {
 	var all []hostMention
-	for _, c := range findTargetCandidates(text) {
+	for _, c := range findTargetCandidates(text, nil, false) {
 		m := hostMention{start: c.start, end: c.end, partial: c.partial, candidate: &c, candidateEnd: c.end}
 		host, wildcard := strings.CutPrefix(c.host, "*.")
 		m.names, m.wildcard = []string{canonicalTargetHost(host)}, wildcard

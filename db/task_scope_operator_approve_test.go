@@ -92,37 +92,6 @@ func TestOperatorApproveMarksExistingIPRow(t *testing.T) {
 	}
 }
 
-func TestCanonicalScopeNet(t *testing.T) {
-	cases := []struct {
-		in, net, kind string
-		ok            bool
-	}{
-		{"203.0.113.7/32", "203.0.113.7/32", "ip", true},
-		{" 203.0.113.7/32 ", "203.0.113.7/32", "ip", true},
-		{"192.168.1.10/24", "192.168.1.0/24", "cidr", true},
-		{"2001:0DB8::0001/128", "2001:db8::1/128", "ip", true},
-		{"2001:db8::1/64", "2001:db8::/64", "cidr", true},
-		{"::ffff:203.0.113.7/128", "203.0.113.7/32", "ip", true},
-		{"203.0.113.7", "", "", false},
-		{"203.0.113.7/", "", "", false},
-		{"203.0.113.7/33", "", "", false},
-		{"fe80::1%eth0/128", "", "", false},
-		{"", "", "", false},
-	}
-	for _, c := range cases {
-		n, k, ok := canonicalScopeNet(c.in)
-		if n != c.net || k != c.kind || ok != c.ok {
-			t.Errorf("canonicalScopeNet(%q) = %q, %q, %v; want %q, %q, %v", c.in, n, k, ok, c.net, c.kind, c.ok)
-		}
-	}
-	if got := ipToHostCIDR("::ffff:203.0.113.7"); got != "203.0.113.7/32" {
-		t.Errorf("ipToHostCIDR(::ffff:203.0.113.7) = %q, want 203.0.113.7/32", got)
-	}
-	if got := ipToHostCIDR("2001:0db8::0001"); got != "2001:db8::1/128" {
-		t.Errorf("ipToHostCIDR(2001:0db8::0001) = %q, want 2001:db8::1/128", got)
-	}
-}
-
 // egressCIDRs returns the task's egress ranges as TaskEgressGrants reports them.
 func egressCIDRs(t *testing.T, d *DB, taskID int64) map[string]bool {
 	t.Helper()

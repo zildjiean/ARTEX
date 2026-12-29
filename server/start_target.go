@@ -63,7 +63,7 @@ func restricted(text string) bool {
 		return false
 	}
 	rest := []byte(text)
-	hosts := findTargetCandidates(text)
+	hosts := findTargetCandidates(text, nil, false)
 	for _, c := range hosts {
 		end := c.end
 		if len(hosts) == 1 { // no other host that the text could mean

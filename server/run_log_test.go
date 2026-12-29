@@ -97,15 +97,15 @@ func TestProviderErrorTextStaysOutOfLog(t *testing.T) {
 				if planner == nil || worker == nil {
 					t.Fatal("no agents")
 				}
-				intent, token := s.engine.claimNext(work, "work#1")
+				intent, token, claimedAt := s.engine.claimNext(work, "work#1")
 				if intent == nil {
 					t.Fatal("no intent claimed")
 				}
 				sink, _ := captureLogSink(t)
 
 				s.startTaskEngine(goals)
-				s.engine.runFinalPlannerRound(ctx, final, false)
-				s.engine.runIntent(ctx, work, "work#1", worker, intent, token, "", "")
+				s.engine.runFinalPlannerRound(ctx, final, false, nil)
+				s.engine.runIntent(ctx, work, "work#1", worker, intent, token, claimedAt, "", "")
 				loopCtx, stop := context.WithCancel(ctx)
 				done := make(chan struct{})
 				go func() { defer close(done); s.engine.plannerLoop(loopCtx, loop) }()
@@ -201,7 +201,7 @@ func TestUnreadableTranscriptIsLogged(t *testing.T) {
 	if _, err := task.Store.AddIntent(map[string]any{"summary": "s3cret"}, 1, nil, "planner"); err != nil {
 		t.Fatal(err)
 	}
-	intent, token := f.e.claimNext(task, "work#1")
+	intent, token, claimedAt := f.e.claimNext(task, "work#1")
 	if intent == nil {
 		t.Fatal("no intent claimed")
 	}
@@ -212,7 +212,7 @@ func TestUnreadableTranscriptIsLogged(t *testing.T) {
 	}
 	prov := &goalTurnProvider{err: errors.New("must not be called")}
 	sink, _ := captureLogSink(t)
-	f.e.runIntent(context.Background(), task, "work#1", agent.NewWorker(prov, "test", t.TempDir(), store, 0, 3), intent, token, "", "")
+	f.e.runIntent(context.Background(), task, "work#1", agent.NewWorker(prov, "test", t.TempDir(), store, 0, 3), intent, token, claimedAt, "", "")
 	logged := sinkText(sink)
 	if want := fmt.Sprintf("[worker work#1] intent %d: transcript unreadable: error type *json.SyntaxError", intent.ID); !strings.Contains(logged, want) {
 		t.Errorf("no %q in the log:\n%s", want, logged)

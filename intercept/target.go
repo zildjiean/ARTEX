@@ -5,8 +5,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
-	"github.com/Autumn-27/artex/db"
+	"golang.org/x/net/idna"
 )
 
 // Kinds of target.
@@ -29,12 +30,12 @@ type Target struct {
 // with. A URL of another scheme without an explicit port has port 0.
 var schemePorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 
-// hostASCII maps a name the way a lookup does (case, width, punycode). It uses
+// hostProfile maps a name the way a lookup does (case, width, punycode). It is
 // idna.Lookup, the profile db.CanonicalInterceptDomain applies to asset rules,
 // so a target and a rule written the same way canonicalize the same way. It
 // applies the STD3 rules: a label with an underscore is refused, and
 // normalizeHost then keeps the name lower-cased as written.
-var hostASCII = db.LookupASCII
+var hostProfile = idna.Lookup
 
 // NormalizeTarget parses one target written as a URL with a scheme, or as a
 // host, host:port, [IPv6]:port, IP literal or CIDR. The name is lower-cased, its
@@ -62,6 +63,14 @@ func NormalizeTarget(raw string) (Target, bool) {
 			return Target{}, false
 		}
 		host = raw[1:end]
+		// RFC 3986 allows only an address literal between brackets. A bracketed
+		// value that does not parse as one is not a host: a regex character
+		// class in a command (`https://[0-9a-f]{32}@…`) or an identifier
+		// subscript reaches this branch, and reading it as a name raises an
+		// approval for a target nothing can connect to.
+		if _, err := netip.ParseAddr(host); err != nil {
+			return Target{}, false
+		}
 		if rest := raw[end+1:]; rest != "" {
 			if rest[0] != ':' {
 				return Target{}, false
@@ -160,10 +169,8 @@ func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
 		return TargetDomain, h, true
 	}
 	// A name the profile refuses is kept as written: it then fails to resolve and
-	// the call is blocked, instead of passing as a call without a target. Block
-	// rules match it label by label (db.BlockDomain); grants, pins and exemptions
-	// compare the name as kept here.
-	if name, err := hostASCII(h); err == nil && name != "" {
+	// the call is blocked, instead of passing as a call without a target.
+	if name, err := hostProfile.ToASCII(h); err == nil && name != "" {
 		h = name
 	}
 	return TargetDomain, h, true
@@ -240,4 +247,72 @@ func validHostname(h string) bool {
 		}
 	}
 	return true
+}
+
+// urlHostDotReplacer normalizes Unicode IDNA label separators to ASCII ".".
+var urlHostDotReplacer = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
+// extractableURLHostname reports whether h (the normalized domain host of a
+// URL parsed out of a command) should be kept as a declared target for the
+// target gate and block rules. In addition to plain ASCII/punycode hostnames
+// accepted by validHostname, it accepts multi-label names where whole-name
+// IDNA failed due to a refused label (such as an underscore, leading hyphen,
+// "--" at positions 3-4, or invalid punycode) alongside valid DNS/IDNA labels,
+// while still rejecting shell metacharacters, wildcards, and template syntax.
+// Exemptions, pins, and scope grants keep strict validHostname checks.
+func extractableURLHostname(h string) bool {
+	if validHostname(h) {
+		return true
+	}
+	h = strings.TrimRight(urlHostDotReplacer.Replace(h), ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	// Require the final label (TLD) to be a valid DNS/IDNA label so fragments
+	// like "https://--flag" or punctuation junk are not treated as hosts.
+	last := labels[len(labels)-1]
+	if last == "" {
+		return false
+	}
+	if ascii, err := hostProfile.ToASCII(last); err == nil && ascii != "" {
+		last = ascii
+	}
+	if !validHostname(last) {
+		return false
+	}
+	totalLen := 0
+	for i, label := range labels {
+		if label == "" {
+			return false
+		}
+		if i > 0 {
+			totalLen++
+		}
+		if ascii, err := hostProfile.ToASCII(label); err == nil && ascii != "" && validHostname(ascii) {
+			totalLen += len(ascii)
+			continue
+		}
+		if len(label) > 63 {
+			return false
+		}
+		hasAlnum := false
+		for _, r := range label {
+			switch {
+			case unicode.IsLetter(r) || unicode.IsDigit(r):
+				hasAlnum = true
+			case unicode.IsMark(r) || r == '-' || r == '_':
+			default:
+				return false
+			}
+		}
+		if !hasAlnum {
+			return false
+		}
+		totalLen += len(label)
+	}
+	return totalLen <= 253
 }
