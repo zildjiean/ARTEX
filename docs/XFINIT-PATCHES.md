@@ -193,6 +193,8 @@ Deploy notes:
     since this was recorded (table `company_scope_operator`). None of the older rules counts, whoever wrote it: append
     those that matter again (the message counts the confirmed ones too), or give the task a scope of its own. The edit dialog changes only the rows that were
     changed in it, and leaves approval for egress as it was too: to approve a rule of an agent, append it.
+  - **What a running agent adds.** A scope row or an asset that a running agent adds counts only with the next plan. It
+    does not stop the batch that is being deleted; what people decide does.
   - **Runs that give up.** When people or evidence change something again and again (5 plans in a row for one
     deletion, or 100 in one run), the run ends as "stopped early", what is listed stays listed, and it is tried again
     after 15 minutes.
