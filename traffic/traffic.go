@@ -576,7 +576,7 @@ func Open(dir, addr string) (*Traffic, error) {
 			return true
 		}
 		if t.tunneling(req.Host) || t.tunneling(hostOnly(req.Host)) {
-			slog.Warn("[traffic] bypassing MITM recording for explicitly marked passthrough host", "host", req.Host)
+			slog.Warn("[traffic] bypassing MITM recording for explicitly marked passthrough host")
 			return false
 		}
 		return true

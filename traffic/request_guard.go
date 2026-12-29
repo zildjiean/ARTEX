@@ -117,13 +117,11 @@ func normalHost(h string) string {
 // credentialRefusal answers a misdirected request to which rule would add a
 // credential.
 func credentialRefusal(f *mproxy.Flow, rule int64) *mproxy.Response {
-	host, address := f.Request.URL.Hostname(), f.Request.URL.Host
+	host := f.Request.URL.Hostname()
 	if override := hostOverride(f.Request.Raw()); override != "" {
 		host = hostOnly(override)
-	} else {
-		address = f.ConnContext.ServerConn.Address
 	}
-	slog.Warn("[traffic] request refused: a rewrite rule would send its credential to another host", "host", host, "connection", address, "rule", rule)
+	slog.Warn("[traffic] request refused: a rewrite rule would send its credential to another host", "rule", rule)
 	return refusal(http.StatusMisdirectedRequest, fmt.Sprintf(
 		"rewrite rule %d adds a credential for %s, but this connection was opened to another host or TLS name; nothing was sent. Disable the rule to test this virtual host, or connect to %s itself", rule, host, host))
 }

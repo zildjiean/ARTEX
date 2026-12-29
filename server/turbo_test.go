@@ -19,7 +19,7 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 )
 
-// M. POST /api/tasks takes turbo; omitted means on. It never changes the gate.
+// M. POST /api/tasks takes turbo; omitted means off. It never changes the gate.
 func TestCreateTaskAcceptsTurbo(t *testing.T) {
 	g := newGateServer(t)
 	for _, tc := range []struct {
@@ -28,7 +28,7 @@ func TestCreateTaskAcceptsTurbo(t *testing.T) {
 	}{
 		{`,"turbo":true`, true},
 		{`,"turbo":false`, false},
-		{``, true},
+		{``, false},
 	} {
 		code, body := g.do(t, "POST", "/api/tasks", `{"description":"turbo create","goal":"`+gateTestGoal+`"`+tc.field+`}`)
 		id, _ := body["id"].(string)
@@ -381,14 +381,13 @@ func TestNonTurboStillRequiresOperatorScopeApproval(t *testing.T) {
 	}
 }
 
-// O. Conversation Turbo API (POST/GET/PATCH) and spawn_task inheritance from
-// tasks and conversations.
-func TestConversationTurboHTTPAndSpawnInheritance(t *testing.T) {
+// O. Conversation Turbo API (POST/GET/PATCH); spawn_task never copies Turbo.
+func TestConversationTurboHTTPAndSpawn(t *testing.T) {
 	g := newGateServer(t)
 
-	// POST /api/conversations defaults turbo=true when omitted, honours explicit false.
+	// POST /api/conversations defaults turbo=false when omitted, honours an explicit value.
 	code, body := g.do(t, "POST", "/api/conversations", `{"agent_key":"auto","title":"default turbo"}`)
-	if code != 200 || body["turbo"] != true {
+	if code != 200 || body["turbo"] != false {
 		t.Fatalf("POST conversation default: %d %v", code, body)
 	}
 	convID := int64(body["id"].(float64))
@@ -400,6 +399,13 @@ func TestConversationTurboHTTPAndSpawnInheritance(t *testing.T) {
 	}
 	convOffID := int64(body["id"].(float64))
 	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(convOffID) })
+
+	code, body = g.do(t, "POST", "/api/conversations", `{"agent_key":"auto","title":"turbo on","turbo":true}`)
+	if code != 200 || body["turbo"] != true {
+		t.Fatalf("POST conversation turbo=true: %d %v", code, body)
+	}
+	convOnID := int64(body["id"].(float64))
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(convOnID) })
 
 	// PATCH /api/conversations/{id} toggles turbo live.
 	code, body = g.do(t, "PATCH", fmt.Sprintf("/api/conversations/%d", convID), `{"turbo":false}`)
@@ -417,23 +423,23 @@ func TestConversationTurboHTTPAndSpawnInheritance(t *testing.T) {
 		t.Fatal("ConversationTurbo still false after PATCH true")
 	}
 
-	// spawn_task inherits caller Turbo setting (defaulting to true when unspecified).
+	// A task of an agent starts without Turbo, whatever the caller has: only an
+	// operator switches it on.
 	turboOnTask := g.newTask(t, db.TaskCreateOptions{Turbo: true})
 	turboOffTask := g.newTask(t, db.TaskCreateOptions{Turbo: false})
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
-		want bool
 	}{
-		{"turbo-on task", intercept.WithTargetScope(context.Background(), turboOnTask.targetScope(0)), true},
-		{"turbo-off task", intercept.WithTargetScope(context.Background(), turboOffTask.targetScope(0)), false},
+		{"turbo-on task", intercept.WithTargetScope(context.Background(), turboOnTask.targetScope(0))},
+		{"turbo-off task", intercept.WithTargetScope(context.Background(), turboOffTask.targetScope(0))},
 		{"turbo-on conversation", intercept.WithTargetScope(context.Background(), intercept.TargetScope{
 			ConversationID: convID, Turbo: func() bool { return g.m.pg.ConversationTurbo(convID) },
-		}), true},
+		})},
 		{"turbo-off conversation", intercept.WithTargetScope(context.Background(), intercept.TargetScope{
 			ConversationID: convOffID, Turbo: func() bool { return g.m.pg.ConversationTurbo(convOffID) },
-		}), false},
-		{"no scope defaults true", context.Background(), true},
+		})},
+		{"no scope", context.Background()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, _ := json.Marshal(map[string]any{"description": "spawn " + tc.name, "goal": gateTestGoal})
@@ -447,8 +453,8 @@ func TestConversationTurboHTTPAndSpawnInheritance(t *testing.T) {
 			}
 			g.cleanupTask(t, childID)
 			child, found := g.m.Task(childID)
-			if !found || child.targetScope(0).Turbo() != tc.want {
-				t.Fatalf("spawned task turbo=%v, want %v", child.targetScope(0).Turbo(), tc.want)
+			if !found || child.targetScope(0).Turbo() {
+				t.Fatalf("spawned task: found %v, want it with Turbo off", found)
 			}
 		})
 	}

@@ -114,11 +114,7 @@ func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	}
 	st.mu.Unlock()
 	if shouldClose {
-		host := ""
-		if f.Request != nil && f.Request.URL != nil {
-			host = f.Request.URL.Hostname()
-		}
-		slog.Warn("[traffic] WebSocket stream exceeded byte budget, closing stream", "host", host, "limit", limit)
+		slog.Warn("[traffic] WebSocket stream exceeded byte budget, closing stream", "limit", limit)
 		if f.ConnContext != nil {
 			if f.ConnContext.ServerConn != nil && f.ConnContext.ServerConn.Conn != nil {
 				_ = f.ConnContext.ServerConn.Conn.Close()
@@ -265,11 +261,7 @@ func (b *sseBudgetReader) abort(reason string) {
 		return
 	}
 	b.aborted = true
-	host := ""
-	if b.f != nil && b.f.Request != nil && b.f.Request.URL != nil {
-		host = b.f.Request.URL.Hostname()
-	}
-	slog.Warn("[traffic] SSE stream exceeded byte budget, stopping stream", "host", host, "reason", reason)
+	slog.Warn("[traffic] SSE stream exceeded byte budget, stopping stream", "reason", reason)
 	if b.s != nil && b.f != nil {
 		b.s.SSEEnd(b.f)
 	}

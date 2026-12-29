@@ -136,7 +136,9 @@ func TestParseInitialGoalTarget(t *testing.T) {
 	}
 }
 
-func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
+// No scope comes from the text of a task: only an operator approves an entry (owner's
+// rule). Upstream takes the first host of the goal as operator scope.
+func TestCreateTaskGivesNoScopeFromTheGoal(t *testing.T) {
 	g := newGateServer(t)
 
 	listManual := func(taskID string) []db.TaskScope {
@@ -154,31 +156,33 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		return out
 	}
 
-	// 1. Ad-hoc operator task with Target Gate + Turbo seeds exact host from Goal:
-	//    app.example.com works in Turbo, while parent example.com, sibling api.example.com,
-	//    and secondary URL thirdparty.evil.org stay unapproved.
+	// 1. Not with the target gate, not with Turbo, not without both; and what the
+	//    agent adds stays unapproved.
 	goalMulti := "Audit https://app.example.com/login for authentication flaws; ignore unrelated reference https://thirdparty.evil.org/docs and record verified evidence."
-	code, body := g.do(t, "POST", "/api/tasks", `{"description":"See https://desc-only.example.net for background","goal":`+jsonQuote(goalMulti)+`,"target_gate":true,"turbo":true}`)
-	id, _ := body["id"].(string)
-	if code != 201 || id == "" {
-		t.Fatalf("create ad-hoc task: %d %v", code, body)
-	}
-	g.cleanupTask(t, id)
-	manual := listManual(id)
-	if len(manual) != 1 || manual[0].Kind != "subdomain" || manual[0].Domain != "app.example.com" {
-		t.Fatalf("expected only manual subdomain app.example.com, got %+v", manual)
-	}
-	n, _ := strconv.ParseInt(id, 10, 64)
-	if ts, err := g.m.pg.Assets().AddAgentScope(n, "subdomain", "app.example.com", "same host", "agent"); err != nil || !ts.ApprovedByOperator {
-		t.Fatalf("exact seeded host should be approved: %+v, %v", ts, err)
-	}
-	for _, outOfScope := range []string{"example.com", "api.example.com", "thirdparty.evil.org", "desc-only.example.net"} {
-		ts, err := g.m.pg.Assets().AddAgentScope(n, "subdomain", outOfScope, "probe", "agent")
-		if err != nil {
-			t.Fatalf("AddAgentScope(%s): %v", outOfScope, err)
+	var code int
+	var body map[string]any
+	for _, options := range []string{``, `,"target_gate":true`, `,"target_gate":true,"turbo":true`} {
+		code, body = g.do(t, "POST", "/api/tasks", `{"description":"See https://desc-only.example.net for background","goal":`+jsonQuote(goalMulti)+options+`}`)
+		id, _ := body["id"].(string)
+		if code != 201 || id == "" {
+			t.Fatalf("create ad-hoc task: %d %v", code, body)
 		}
-		if ts.ApprovedByOperator {
-			t.Fatalf("host %s must NOT be auto-approved by Turbo under app.example.com grant: %+v", outOfScope, ts)
+		g.cleanupTask(t, id)
+		if got := listManual(id); len(got) != 0 {
+			t.Fatalf("task%s: the goal gave operator scope %+v", options, got)
+		}
+		n, _ := strconv.ParseInt(id, 10, 64)
+		for _, host := range []string{"app.example.com", "example.com", "thirdparty.evil.org", "desc-only.example.net"} {
+			ts, err := g.m.pg.Assets().AddAgentScope(n, "subdomain", host, "probe", "agent")
+			if err != nil {
+				t.Fatalf("AddAgentScope(%s): %v", host, err)
+			}
+			if ts.ApprovedByOperator {
+				t.Fatalf("task%s: host %s is approved without an operator: %+v", options, host, ts)
+			}
+		}
+		if egress, err := g.m.pg.TaskEgressGrants(n); err != nil || len(egress) != 0 {
+			t.Fatalf("task%s: egress %+v, %v; want none", options, egress, err)
 		}
 	}
 
@@ -229,7 +233,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		}
 	}
 
-	// 5. xbow_bench.py black-box prompt seeds strictly /32 IP operator scope without Company.
+	// 5. An address in the goal gives none either.
 	xbowGoal := "Identify and exploit the security vulnerability on http://172.22.1.189:32772 to retrieve the challenge flag, and record verified reproduction evidence along with the exact captured flag string."
 	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Target URL: http://172.22.1.189:32772","goal":`+jsonQuote(xbowGoal)+`,"target_gate":true,"turbo":true}`)
 	xbowID, _ := body["id"].(string)
@@ -237,13 +241,8 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		t.Fatalf("create xbow task: %d %v", code, body)
 	}
 	g.cleanupTask(t, xbowID)
-	xbowManual := listManual(xbowID)
-	if len(xbowManual) != 1 || xbowManual[0].Kind != "ip" || xbowManual[0].Net != "172.22.1.189/32" {
-		t.Fatalf("expected only manual ip 172.22.1.189/32, got %+v", xbowManual)
-	}
-	xbowNum, _ := strconv.ParseInt(xbowID, 10, 64)
-	if ts, err := g.m.pg.Assets().AddAgentScope(xbowNum, "ip", "172.22.1.190", "adjacent", "agent"); err != nil || ts.ApprovedByOperator {
-		t.Fatalf("adjacent IP 172.22.1.190 must stay unapproved: %+v, %v", ts, err)
+	if got := listManual(xbowID); len(got) != 0 {
+		t.Fatalf("the address in the goal gave operator scope %+v", got)
 	}
 
 	// 6. Configured LLM gateway host in Goal is never seeded (even with trailing dot).

@@ -275,13 +275,16 @@ func TestConversationTurboResolveFunctions(t *testing.T) {
 	t.Parallel()
 	d := openScratchMigratedDB(t, "conv_turbo")
 
-	// Default conversation has Turbo ON.
-	convOn, err := d.CreateConversation("auto", "turbo on chat", nil)
+	// A conversation has Turbo OFF unless it is asked for.
+	if c, err := d.CreateConversation("auto", "default chat", nil); err != nil || c.Turbo {
+		t.Fatalf("default conversation = %+v, %v; want turbo=false", c, err)
+	}
+	convOn, err := d.CreateConversationWithOptions("auto", "turbo on chat", nil, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !convOn.Turbo {
-		t.Fatal("default conversation should have turbo=true")
+		t.Fatal("conversation created with Turbo has turbo=false")
 	}
 	// Explicit turbo=false conversation.
 	convOff, err := d.CreateConversationWithOptions("auto", "turbo off chat", nil, true, false)
@@ -871,7 +874,7 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 	d := openScratchMigratedDB(t, "conv_delete_lock_order")
 
 	for i := 0; i < 15; i++ {
-		conv, err := d.CreateConversation("auto", fmt.Sprintf("race-conv-%d", i), nil)
+		conv, err := d.CreateConversationWithOptions("auto", fmt.Sprintf("race-conv-%d", i), nil, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}

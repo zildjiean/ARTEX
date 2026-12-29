@@ -114,7 +114,7 @@ func (l *stagnationLink) handleBan(ev traffic.TargetHealthEvent) {
 // banLifted wakes the planner. The text is not stored: the graph keeps the hint of
 // the ban, and host_cooldowns shows what still holds.
 func (l *stagnationLink) banLifted(ev traffic.TargetHealthEvent) {
-	log.Printf("[target-health] task %s: %s no longer refuses this client", ev.TaskID, oneLineBounded(ev.Host, 120))
+	log.Printf("[target-health] task %s: a host no longer refuses this client", ev.TaskID)
 	if t, ok := l.m.Task(ev.TaskID); ok && t != nil {
 		t.NotifyHint("target_health", []string{banText(ev)})
 	}
@@ -475,7 +475,7 @@ func (s *Server) checkTargetBan(ev traffic.TargetHealthEvent) {
 		s.m.stagnation.banLifted(out)
 		return
 	}
-	log.Printf("[target-health] task %s: %s still refuses this client, next check at %s", ev.TaskID, oneLineBounded(ev.Host, 120), out.Until.UTC().Format(time.RFC3339))
+	log.Printf("[target-health] task %s: a host still refuses this client, next check at %s", ev.TaskID, out.Until.UTC().Format(time.RFC3339))
 }
 
 // sendBanCheck sends one GET / without credentials to a host whose cooldown is over.

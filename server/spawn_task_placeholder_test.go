@@ -277,6 +277,9 @@ func TestSpawnTaskRejectsUnapprovedRFC2606PlaceholderDomain(t *testing.T) {
 		t.Fatalf("could not parse spawned task id from %q", okRes.Flatten())
 	}
 	g.cleanupTask(t, strings.TrimSpace(childID))
+	if child, ok := g.m.Task(strings.TrimSpace(childID)); !ok || child.turbo.Load() {
+		t.Fatalf("child of a Turbo task: found %v, Turbo must stay off until an operator switches it on", ok)
+	}
 
 	// Caller whose approved scope explicitly covers example.com is allowed.
 	labParent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})

@@ -51,7 +51,7 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   pause_reason?: string; // why a paused task paused and what to do; task detail only, absent when the pause recorded none
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
-  turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.

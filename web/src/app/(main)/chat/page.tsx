@@ -556,7 +556,7 @@ function ChatView({
   const loadingMoreRef = React.useRef(false); // guard: one scroll-up load at a time
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
-  const turboOn = conv.turbo ?? true;
+  const turboOn = conv.turbo ?? false;
   const [turboBusy, setTurboBusy] = React.useState(false);
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
 

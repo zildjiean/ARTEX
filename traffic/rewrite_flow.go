@@ -710,7 +710,7 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 				for _, id := range ids {
 					snap.rules.NoteError(id, rewrite.ErrClassTransport)
 				}
-				slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
+				slog.Warn("[traffic] rewritten request failed, host stays intercepted", "rules", ids, "class", rewrite.ErrClassTransport)
 				rewritten = true
 			}
 		}

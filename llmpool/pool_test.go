@@ -225,15 +225,13 @@ func TestRequestErrorsAreLoggedWithoutTheirBody(t *testing.T) {
 			p := New([]*Member{
 				member(1, "a", 10, reject(413)),
 				member(2, "b", 5, reject(400)),
-				member(3, "c", 3, &fakeProv{errs: []error{fmt.Errorf("openai: status 400: content_policy_violation: %q", marker)}}),
 				member(4, "d", 1, reject(413)),
 			}, NewRegistry(nil, nil))
 			if err := tc.call(p); !compaction.IsOverflow(err) || !strings.Contains(err.Error(), marker) {
 				t.Errorf("err = %v, want the full 413", err)
 			}
 			if got := logs.String(); strings.Contains(got, marker) ||
-				!strings.Contains(got, "status 413: request too large") || !strings.Contains(got, "status 400: request rejected") ||
-				!strings.Contains(got, "content refused by the provider") {
+				!strings.Contains(got, "status 413 Request Entity Too Large") || !strings.Contains(got, "status 400 Bad Request") {
 				t.Errorf("logs = %s\nwant the status of each error and not its body", got)
 			}
 		})
@@ -611,9 +609,8 @@ func TestWindowFilterChargesMaxTokens(t *testing.T) {
 	}
 }
 
-// A provider content/safety refusal (HTTP 400 with a known refusal code) fails
-// over, because a different model may accept the same request; a malformed 400
-// or a request-shape 400 that merely contains "safety" does not.
+// A provider content/safety refusal (HTTP 400 with a known refusal code) never fails
+// over: a request that one provider refused goes to no other (owner's rule).
 func TestShouldFailoverContentPolicy(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -621,10 +618,10 @@ func TestShouldFailoverContentPolicy(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"openai cyber_policy", fmt.Errorf(`openai: status 400: {"error":{"code":"cyber_policy"}}`), true},
-		{"openai moderation", fmt.Errorf("openai: status 400: content_policy_violation"), true},
-		{"openai invalid_prompt", fmt.Errorf(`openai: status 400: {"code":"invalid_prompt"}`), true},
-		{"azure content_filter", fmt.Errorf(`azure: status 400: {"code":"content_filter"}`), true},
+		{"openai cyber_policy", fmt.Errorf(`openai: status 400: {"error":{"code":"cyber_policy"}}`), false},
+		{"openai moderation", fmt.Errorf("openai: status 400: content_policy_violation"), false},
+		{"openai invalid_prompt", fmt.Errorf(`openai: status 400: {"code":"invalid_prompt"}`), false},
+		{"azure content_filter", fmt.Errorf(`azure: status 400: {"code":"content_filter"}`), false},
 		{"openai safety_identifier param", fmt.Errorf("openai: status 400: Unknown parameter: 'safety_identifier'"), false},
 		{"gemini safety_settings param", fmt.Errorf("gemini: status 400: invalid safety_settings"), false},
 		{"plain malformed 400", fmt.Errorf("openai: status 400: bad request"), false},

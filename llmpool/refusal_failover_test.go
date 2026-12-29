@@ -2,6 +2,7 @@ package llmpool
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -128,11 +129,12 @@ func openAIJSONReply(w http.ResponseWriter, text, finish string) {
 		`},"finish_reason":"` + finish + `"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`))
 }
 
-// A provider that answers HTTP 200 but ends with a refusal stop reason must be
-// retried on the next profile in the chain, for both Anthropic ("refusal") and
-// OpenAI-compatible ("content_filter") wire formats and both call paths. The
-// refused attempt stays recorded and does not change the profile's breaker.
-func TestRefusalStopFailsOverOnHTTP200(t *testing.T) {
+// A provider that answers HTTP 200 but ends with a refusal stop reason ends the
+// call with that reason: no other profile of the chain gets the request (owner's
+// rule), for both Anthropic ("refusal") and OpenAI-compatible ("content_filter")
+// wire formats and both call paths. The refused attempt stays recorded and does
+// not change the profile's breaker.
+func TestRefusalStopNeverReachesAnotherProfile(t *testing.T) {
 	formats := []struct {
 		format      string
 		refusalStop string
@@ -202,34 +204,25 @@ func TestRefusalStopFailsOverOnHTTP200(t *testing.T) {
 					msg, gotStop, gotUsage, streamErr = p.Complete(ctx, req)
 					gotText = msg.Text()
 				}
-				if streamErr != nil {
-					t.Fatalf("%s %s: err = %v, want failover to backup", tc.format, api, streamErr)
+				if streamErr != nil || gotText != "" {
+					t.Fatalf("%s %s = %q, %v; want the empty refusal and no error", tc.format, api, gotText, streamErr)
 				}
-				if gotText != "backup-answer" {
-					t.Fatalf("text = %q, want %q", gotText, "backup-answer")
+				if api == "complete" && gotStop != tc.refusalStop {
+					t.Fatalf("Complete stop reason = %q, want %s", gotStop, tc.refusalStop)
 				}
-				if api == "complete" && gotStop != "end_turn" {
-					t.Fatalf("Complete stop reason = %q, want end_turn", gotStop)
-				}
-				if hitsPrimary.Load() != 1 || hitsBackup.Load() != 1 {
-					t.Fatalf("HTTP hits: primary=%d backup=%d, want 1/1", hitsPrimary.Load(), hitsBackup.Load())
+				if hitsPrimary.Load() != 1 || hitsBackup.Load() != 0 {
+					t.Fatalf("HTTP hits: primary=%d backup=%d, want 1/0", hitsPrimary.Load(), hitsBackup.Load())
 				}
 
 				stops, usages := sink.snapshot()
-				if len(stops) != 2 || stops[0] != tc.refusalStop || stops[1] != "end_turn" {
-					t.Fatalf("recorded stop reasons = %v, want [%s end_turn]", stops, tc.refusalStop)
+				if len(stops) != 1 || stops[0] != tc.refusalStop {
+					t.Fatalf("recorded stop reasons = %v, want [%s]", stops, tc.refusalStop)
 				}
-				if len(usages) != 2 {
-					t.Fatalf("recorded usage rows = %d, want one per attempt", len(usages))
+				if len(usages) != 1 {
+					t.Fatalf("recorded usage rows = %d, want one", len(usages))
 				}
-				if api == "complete" {
-					var want llm.Usage
-					for _, u := range usages {
-						want.Add(u)
-					}
-					if gotUsage.InputTokens != want.InputTokens || gotUsage.OutputTokens != want.OutputTokens {
-						t.Fatalf("Complete usage = %+v, want sum of both attempts %+v", gotUsage, want)
-					}
+				if api == "complete" && (gotUsage.InputTokens != usages[0].InputTokens || gotUsage.OutputTokens != usages[0].OutputTokens) {
+					t.Fatalf("Complete usage = %+v, want %+v", gotUsage, usages[0])
 				}
 
 				st := reg.Get(1)
@@ -241,9 +234,9 @@ func TestRefusalStopFailsOverOnHTTP200(t *testing.T) {
 	}
 }
 
-// A single-member chain, or a chain whose last member also refuses, surfaces
-// the refusal unchanged and leaves breaker health alone.
-func TestRefusalStopSurfacedWhenNoFallback(t *testing.T) {
+// The refusal is surfaced unchanged and leaves breaker health alone, also when the
+// chain has more members.
+func TestRefusalStopSurfaced(t *testing.T) {
 	req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText("ping")}}
 	refusalEvents := [][]llm.StreamEvent{{{Type: llm.SEMessageDelta, StopReason: "refusal"}}}
 
@@ -269,7 +262,7 @@ func TestRefusalStopSurfacedWhenNoFallback(t *testing.T) {
 		}
 	})
 
-	t.Run("every member refuses", func(t *testing.T) {
+	t.Run("two members", func(t *testing.T) {
 		reg := NewRegistry(nil, nil)
 		a := &fakeProv{name: "a", events: refusalEvents}
 		b := &fakeProv{name: "b", events: refusalEvents}
@@ -283,8 +276,8 @@ func TestRefusalStopSurfacedWhenNoFallback(t *testing.T) {
 		if err != nil || msg.Text() != "" || sr != "refusal" {
 			t.Fatalf("Complete = %q, %q, %v, want empty refusal with no error", msg.Text(), sr, err)
 		}
-		if a.calls != 2 || b.calls != 2 {
-			t.Fatalf("provider calls: a=%d b=%d, want 2/2 (both attempted per call)", a.calls, b.calls)
+		if a.calls != 2 || b.calls != 0 {
+			t.Fatalf("provider calls: a=%d b=%d, want 2/0", a.calls, b.calls)
 		}
 		if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 || st.Open() {
 			t.Fatalf("first refused profile state = %+v, want neutral", st)
@@ -327,15 +320,34 @@ func TestRefusalStopNeverTripsBreaker(t *testing.T) {
 	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
 
 	for i := range softTripAfter + 2 {
-		if got, err := drain(p.Stream(context.Background(), req)); err != nil || got != "ok" {
-			t.Fatalf("stream %d = %q, %v, want backup answer", i+1, got, err)
+		if got, err := drain(p.Stream(context.Background(), req)); err != nil || got != "" {
+			t.Fatalf("stream %d = %q, %v, want the refusal", i+1, got, err)
 		}
-		if msg, _, _, err := p.Complete(context.Background(), req); err != nil || msg.Text() != "ok" {
-			t.Fatalf("complete %d = %q, %v, want backup answer", i+1, msg.Text(), err)
+		if _, stop, _, err := p.Complete(context.Background(), req); err != nil || stop != "refusal" {
+			t.Fatalf("complete %d: stop %q, %v, want the refusal", i+1, stop, err)
 		}
 	}
 	if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 || st.Open() {
 		t.Fatalf("state after repeated refusals = %+v, want neutral", st)
+	}
+	if b.calls != 0 {
+		t.Fatalf("another profile got a refused request %d times", b.calls)
+	}
+}
+
+// A refusal that comes as an error (HTTP 400 with a refusal code) ends the call too.
+func TestRefusalErrorNeverReachesAnotherProfile(t *testing.T) {
+	refusal := errors.New(`openai: status 400: {"error":{"code":"content_policy_violation"}}`)
+	a, b := &fakeProv{name: "a", errs: []error{refusal, refusal}}, okProv("b", "ok")
+	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+	if _, err := drain(p.Stream(context.Background(), llm.CompletionRequest{})); !errors.Is(err, refusal) {
+		t.Fatalf("Stream err = %v, want the refusal", err)
+	}
+	if _, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{}); !errors.Is(err, refusal) {
+		t.Fatalf("Complete err = %v, want the refusal", err)
+	}
+	if a.calls != 2 || b.calls != 0 {
+		t.Fatalf("calls: a=%d b=%d, want 2/0", a.calls, b.calls)
 	}
 }
 

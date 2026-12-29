@@ -17,11 +17,16 @@ import (
 const (
 	// DefaultLLMResponseHeaderTimeout bounds how long an LLM HTTP request waits
 	// for response headers before failing as a pre-header stall.
-	DefaultLLMResponseHeaderTimeout = 5 * time.Minute
+	//
+	// Both defaults are longer than upstream's 5 and 3 minutes: calls of this fork
+	// that ended well took up to 1,880 seconds, and it is not known how much of that
+	// was silence before the headers or in the body. A limit above the whole call
+	// cannot end any of them, and a dead connection still ends.
+	DefaultLLMResponseHeaderTimeout = 40 * time.Minute
 	// DefaultLLMStreamIdleTimeout bounds how long an open LLM response body may
 	// stay silent between reads before failing as a stalled stream. Active
 	// streaming resets this timer on every Read call.
-	DefaultLLMStreamIdleTimeout = 3 * time.Minute
+	DefaultLLMStreamIdleTimeout = 40 * time.Minute
 
 	defaultLLMDialTimeout         = 30 * time.Second
 	defaultLLMTLSHandshakeTimeout = 10 * time.Second

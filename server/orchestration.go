@@ -812,15 +812,12 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			// The caller id is read whether or not the gate is on (#841, review
 			// 6154399166): it is the trust boundary for company-grant inheritance,
 			// and a chat session (ConversationID, no TaskID) leaves it 0 so nothing
-			// is auto-approved for the child.
+			// is auto-approved for the child. Turbo is never copied: only an operator
+			// switches it on, for each task.
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
-			turbo := true
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
-				if scope.Turbo != nil {
-					turbo = scope.Turbo()
-				}
 				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
 					callerID = id
 				}
@@ -853,8 +850,6 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
-				Turbo:                turbo,
-				TurboChangedBy:       "system",
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -1111,7 +1106,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
-	s.refreshPlannerPrompt()          // planner prompt: replaces an unchanged earlier default (fork, see prompt_refresh.go)
+	s.refreshPrompts()                // planner, worker, reporter, retester: replaces an unchanged earlier default (fork, see prompt_refresh.go)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)

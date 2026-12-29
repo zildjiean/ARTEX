@@ -313,10 +313,8 @@ Worker auf den Intent beschränkt bleibt, den er beansprucht hat.
   Ziele ablehnen, die nicht freigegeben wurden. Es regelt die Ziele, die ein Tool-Aufruf erklärt, nicht die Sockets eines
   gesandboxten Workers – darüber entscheidet die Sandbox-Egress-Liste. Jede Umschaltung wird im Aktivitätsverlauf der Aufgabe
   mit dem Bediener, der Client-Adresse sowie der alten und neuen Einstellung festgehalten.
-- **Turbo-Modus**: Ein Schalter pro Aufgabe, gesetzt bei der Erstellung oder in der Aufgabenübersicht. Er ist standardmäßig an
-  für eine Aufgabe, die in der Web-UI oder mit `POST /api/tasks` erstellt wurde; um Anfragen selbst zu prüfen, schalte ihn
-  im Formular aus oder sende `"turbo": false`. Der gebündelte MCP-Server ist die Ausnahme:
-  `artex_create_task` lässt ihn aus, sofern der Aufruf nicht `turbo: true` übergibt.
+- **Turbo-Modus**: Ein Schalter pro Aufgabe und pro Chat, standardmäßig aus, gesetzt bei der Erstellung, in der
+  Aufgabenübersicht oder im Chat. Eine Aufgabe, die ein Agent mit `spawn_task` erstellt, beginnt nie damit.
   Solange er an ist, werden die Freigabeanfragen dieser Aufgabe (Zielfreigaben und Interception-Freigaben)
   automatisch angenommen, statt auf einen Bediener zu warten. Jede davon durchläuft dieselbe Entscheidung
   wie ein Klick eines Bedieners und wird mit `decided_by: turbo` festgehalten; eine Zielfreigabe pinnt die

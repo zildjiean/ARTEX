@@ -1552,3 +1552,55 @@ func TestScratchSlotLimiter(t *testing.T) {
 		}
 	})
 }
+
+// The upgrade of a panel from version 31 leaves Turbo off for the chats it has:
+// schema.sql adds the column before 0040 runs. A task keeps its own setting.
+func TestOpenKeepsTurboOffForExistingChats(t *testing.T) {
+	t.Parallel()
+	dsn := scratchDSN(t, "conv_turbo_upgrade")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := d.CreateTaskWithOptions("turbo task", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := d.CreateTaskWithOptions("plain task", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE conversations DROP COLUMN turbo`,
+		`DELETE FROM schema_migrations WHERE version >= 32`,
+		`INSERT INTO conversations(agent_key, title) VALUES ('auto', 'old chat'), ('mainagent', 'other old chat')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	d.Close()
+	for start := 1; start <= 2; start++ {
+		d, err = Open(dsn)
+		if err != nil {
+			t.Fatalf("start %d: %v", start, err)
+		}
+		var chats, turbo int
+		if err := d.QueryRow(`SELECT count(*), count(*) FILTER (WHERE turbo) FROM conversations`).Scan(&chats, &turbo); err != nil {
+			t.Fatal(err)
+		}
+		if chats != 1+start || turbo != 0 {
+			t.Fatalf("start %d: %d of %d chats have Turbo on, want none of %d", start, turbo, chats, 1+start)
+		}
+		for id, want := range map[int64]bool{on.ID: true, off.ID: false} {
+			if task, err := d.GetTask(id); err != nil || task == nil || task.Turbo != want {
+				t.Fatalf("start %d: task %d = %+v, %v; want turbo=%v", start, id, task, err, want)
+			}
+		}
+		// A row written without the column takes the default too.
+		if _, err := d.Exec(`INSERT INTO conversations(agent_key, title) VALUES ('auto', 'new chat')`); err != nil {
+			t.Fatal(err)
+		}
+		d.Close()
+	}
+}
