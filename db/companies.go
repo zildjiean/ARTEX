@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -463,8 +464,8 @@ func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason
 
 // insertScopeRuleTx inserts a scope rule. inserted=false means a duplicate was
 // ignored by ON CONFLICT, not an error. An operator write of a rule an agent
-// already stored approves the existing row and counts as inserted; an agent
-// write never clears an operator approval.
+// already stored, or one from before company_scope_operator, confirms the existing
+// row and counts as inserted; an agent write never clears an operator approval.
 func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string, approved bool) (inserted bool, err error) {
 	onConflict := "DO NOTHING"
 	if approved {
@@ -496,18 +497,21 @@ ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') `+onConfli
 	if err != nil {
 		return false, err
 	}
+	n, _ := res.RowsAffected()
 	if approved {
 		// Also when the rule was there: a person has entered it now.
-		if _, err := tx.Exec(`
+		marked, err := tx.Exec(`
 INSERT INTO company_scope_operator(scope_id) SELECT id FROM company_scope WHERE company_id=$1 AND CASE
     WHEN kind='domain' THEN domain=$2
     WHEN kind IN ('ip','cidr') THEN net=NULLIF($3,'')::cidr
     ELSE kind=$4 AND value=$5 END
-ON CONFLICT DO NOTHING`, companyID, rule.Domain, rule.Net, rule.Kind, rule.Value); err != nil {
+ON CONFLICT DO NOTHING`, companyID, rule.Domain, rule.Net, rule.Kind, rule.Value)
+		if err != nil {
 			return false, err
 		}
+		confirmed, _ := marked.RowsAffected()
+		n += confirmed
 	}
-	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
 
@@ -760,6 +764,10 @@ func replaceScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reaso
 	key := func(kind, domain, net, value string) string {
 		if kind == "ip" {
 			kind = "cidr"
+		}
+		// PostgreSQL writes ::5.6.7.8 for what Go writes as ::506:708.
+		if p, err := netip.ParsePrefix(net); err == nil {
+			net = p.String()
 		}
 		return strings.Join([]string{kind, domain, net, value}, "\x00")
 	}

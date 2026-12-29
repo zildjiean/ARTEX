@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -593,6 +594,11 @@ func (s *Server) insertAssets(w http.ResponseWriter, r *http.Request) {
 			_ = as.SetTaskAssetSource(req.TaskID, id, "api", "registered via the asset API", nil)
 		}
 		results = append(results, result{Index: i, ID: id, Type: a.Type})
+	}
+	if len(results) > 0 {
+		if err := s.m.pg.AssetsEntered(); err != nil {
+			log.Printf("[assets] a running traffic deletion may not see the new assets at once: %v", err)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"results": results, "errors": errs})
 }

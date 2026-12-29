@@ -105,3 +105,51 @@ FROM company_scope c LEFT JOIN company_scope_operator o ON o.scope_id=c.id WHERE
 		t.Fatalf("%+v", now)
 	}
 }
+
+// PostgreSQL and Go write such networks in different ways, and a rule from before
+// company_scope_operator is approved but not entered.
+func TestScopeRulesAreRecognized(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	cs := d.Companies()
+	id, _, err := cs.UpsertCompany(fmt.Sprintf("same-%d", time.Now().UnixNano()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM companies WHERE id=$1`, id) })
+	raws := []string{"::5.6.7.8", "::5.6.7.0/120", "::1.2.0.0/112", "2001:db8::/48", "198.51.100.7"}
+	if n, _, _, errs := cs.AddScope(id, raws, "", false); n != len(raws) {
+		t.Fatal(n, errs)
+	}
+	state := func() (s string) {
+		t.Helper()
+		if err := d.QueryRow(`SELECT string_agg(c.id||' '||(o.scope_id IS NOT NULL),',' ORDER BY c.id)
+FROM company_scope c LEFT JOIN company_scope_operator o ON o.scope_id=c.id WHERE c.company_id=$1`, id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	inputs := make([]ScopeInput, len(raws))
+	for i, raw := range raws {
+		inputs[i] = ScopeInput{Value: raw}
+	}
+	if n, _, errs, err := cs.ReplaceScope(id, inputs, "", nil, true); err != nil || n != len(raws) {
+		t.Fatal(n, errs, err)
+	}
+	if now := state(); now != before {
+		t.Errorf("saved unchanged: %s, was %s", now, before)
+	}
+
+	if _, err := d.Exec(`UPDATE company_scope SET approved_by_operator=true WHERE company_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{len(raws), 0} { // confirmed, then nothing to do
+		if n, skipped, _, errs := cs.AddScope(id, raws, "", true); n != want || skipped != len(raws)-want {
+			t.Errorf("%d confirmed, %d skipped, want %d: %v", n, skipped, want, errs)
+		}
+	}
+}

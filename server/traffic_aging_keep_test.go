@@ -192,6 +192,13 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 		"goal": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload) SELECT exploration_id,'goal','open','{"text":"old.example.com"}' FROM tasks WHERE name='open'`)
 		}, false},
+		"asset entered for a task": {"delete", func(f *agingFixture, _, _ int64) {
+			f.call((&Server{m: &Manager{pg: f.pg}}).insertAssets, "POST", fmt.Sprintf(`{"task_id":%d,"assets":[{"type":"subdomain","domain":"old.example.com"}]}`, f.id(`SELECT id FROM tasks WHERE name='open'`)), 200)
+		}, false},
+		"asset entered for a company": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO company_scope(company_id,kind,value,raw) SELECT id,'icp','icp1','ICP1' FROM companies`)
+			f.call((&Server{m: &Manager{pg: f.pg}}).insertAssets, "POST", `{"assets":[{"type":"subdomain","domain":"old.example.com","icp":"ICP1"}]}`, 200)
+		}, false},
 		"plan of an agent": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload) SELECT exploration_id,'intent','open','{"text":"old.example.com"}' FROM tasks WHERE name='open'`)
 		}, true},
@@ -202,7 +209,7 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 			f.exec(`INSERT INTO conversations(agent_key,title) VALUES('assistant','about old.example.com')`)
 		}, false},
 		"held request approved": {"delete", func(f *agingFixture, _, _ int64) {
-			f.exec(`INSERT INTO intercept_pending(task_id,tool_name,tool_input,status) SELECT id::text,'http','{"url":"https://old.example.com/"}','allowed' FROM tasks WHERE name='open'`)
+			f.exec(`INSERT INTO intercept_pending(task_id,tool_name,tool_input,status,decided_by) SELECT id::text,'http','{"url":"https://old.example.com/"}','allowed','human' FROM tasks WHERE name='open'`)
 		}, false},
 		"message": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','old.example.com' FROM tasks WHERE name='open'`)
@@ -211,8 +218,28 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 			f.exec(`INSERT INTO task_scope_egress(task_id,kind,value) SELECT id,'domain','example.com' FROM tasks WHERE name='open'`)
 		}, false},
 		"company scope": {"delete", func(f *agingFixture, _, _ int64) {
-			f.exec(`INSERT INTO company_scope(company_id,kind,domain,raw) SELECT id,'domain','example.com','x' FROM companies`)
+			if _, _, _, _, err := f.pg.Companies().AddScopeInputsChecked(f.id(`SELECT id FROM companies`), []db.ScopeInput{{Value: "example.com"}}, "", true); err != nil {
+				f.t.Error(err)
+			}
 		}, false},
+		"company scope of an agent": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO company_scope(company_id,kind,domain,raw) SELECT id,'domain','example.com','x' FROM companies`)
+		}, true},
+		"goal of an agent": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,origin,payload) SELECT exploration_id,'goal','open','goals','{"text":"old.example.com"}' FROM tasks WHERE name='open'`)
+		}, true},
+		"goal of an agent, edited": {"delete", func(f *agingFixture, _, _ int64) {
+			exp := f.id(`SELECT exploration_id FROM tasks WHERE name='open'`)
+			id := f.id(`INSERT INTO exploration_nodes(exploration_id,kind,state,origin,payload) VALUES($1,'goal','open','goals','{"text":"x"}') RETURNING id`, exp)
+			if err := f.pg.Exploration(exp).UpdateGoalPayload(id, "old.example.com", ""); err != nil {
+				f.t.Error(err)
+			}
+		}, false},
+		"approved call of an agent": {"delete", func(f *agingFixture, _, _ int64) {
+			if _, err := f.pg.CreateDecidedIntercept(0, 0, fmt.Sprint(f.id(`SELECT id FROM tasks WHERE name='open'`)), "worker", "bash", []byte(`{"command":"curl https://old.example.com/"}`), "allowed", "x"); err != nil {
+				f.t.Error(err)
+			}
+		}, true},
 		"HAR import": {"delete", func(f *agingFixture, _, _ int64) { f.importHAR("old.example.com", 60) }, false},
 		"clock": {"delete", func(f *agingFixture, _, _ int64) {
 			f.s.aging.now = func() time.Time { return time.Now().Round(0).AddDate(0, 0, 40) }
@@ -314,38 +341,148 @@ func TestTrafficAgingWindowDuringARun(t *testing.T) {
 // Nor may it cost a plan for every batch.
 func TestTrafficAgingBesideABusyTask(t *testing.T) {
 	for name, reuse := range map[string]int{"as shipped": 1, "one plan": 1 << 20} {
-		t.Run(name, func(t *testing.T) { t.Parallel(); besideABusyTask(t, reuse) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 200)
+			if f.s.aging.reuse != 1 || f.s.aging.maxPlans != agingMaxPlans {
+				t.Fatal(f.s.aging.reuse, f.s.aging.maxPlans)
+			}
+			f.s.aging.reuse = reuse
+			task := f.id(`SELECT id FROM tasks WHERE name='open'`)
+			exp := f.pg.Exploration(f.id(`SELECT exploration_id FROM tasks WHERE id=$1`, task))
+			company := f.id(`INSERT INTO companies(name,nkey) VALUES('c','c') RETURNING id`)
+			call := []byte(`{"command":"curl https://www.example.net/"}`)
+			// All that agents, rules, the model and the target gate write by themselves.
+			writes := []func(i int) error{
+				func(int) error {
+					_, err := f.pg.CreateDecidedIntercept(0, 0, fmt.Sprint(task), "worker", "bash", call, "allowed", "[model] fine")
+					return err
+				},
+				func(int) error {
+					_, err := f.pg.LogTargetDecision(db.TargetDecision{Scope: db.TargetScopeRef{TaskID: task}, AgentName: "worker", ToolName: "bash", ToolInput: call, Status: "allowed", Reason: "pinned"})
+					return err
+				},
+				func(int) error {
+					_, err := exp.AddNode("intent", map[string]any{"text": "look"}, 0, "open", "planner", nil)
+					return err
+				},
+				func(int) error { _, err := exp.AddGoal(map[string]any{"text": "find more"}, "goals"); return err },
+				func(int) error {
+					_, err := exp.AddNode("hint", map[string]any{"text": "look there"}, 0, "active", "worker", nil)
+					return err
+				},
+				func(int) error { _, err := exp.AddConstraint("allow", "slowly", "goals"); return err },
+				func(i int) error {
+					_, err := f.pg.Exec(`INSERT INTO task_credentials(task_id,domain,username,source) VALUES($1,'www.example.net',$2,'agent')`, task, fmt.Sprint("u", i))
+					return err
+				},
+				func(i int) error {
+					_, err := f.pg.Exec(`INSERT INTO task_scope(task_id,kind,domain,source) VALUES($1,'root_domain',$2,'agent')`, task, fmt.Sprintf("n%d.example.net", i))
+					return err
+				},
+				func(i int) error {
+					_, _, _, _, err := f.pg.Companies().AddScopeInputsChecked(company, []db.ScopeInput{{Value: fmt.Sprintf("n%d.example.net", i)}}, "", false)
+					return err
+				},
+			}
+			mark := func() string {
+				m, err := f.pg.TrafficAgingMark(context.Background(), nil, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m.Rules
+			}
+			before := mark()
+			for i, w := range writes {
+				if err := w(-1); err != nil {
+					t.Fatal(i, err)
+				}
+				if now := mark(); now != before {
+					t.Errorf("write %d counts as a decision of a person", i)
+					before = now
+				}
+			}
+			last := f.beside(func(i int) error { return writes[i%len(writes)](i) })
+			if last.Deleted != 200 || !last.Complete || reuse > 1 && f.s.aging.plans != 1 {
+				t.Fatalf("%d plans, %+v", f.s.aging.plans, last)
+			}
+		})
 	}
 }
 
-func besideABusyTask(t *testing.T, reuse int) {
+// busyFixture has a due host with n requests, listed long enough, and an unfinished task that
+// works elsewhere.
+func busyFixture(t *testing.T, n int) *agingFixture {
 	f := newAgingFixture(t)
-	if f.s.aging.reuse != 1 {
-		t.Fatal(f.s.aging.reuse)
-	}
-	f.s.aging.reuse = reuse
 	f.subdomain("old.example.com", f.task("old", 60))
 	f.task("open", -1)
 	f.exec(`INSERT INTO task_scope(task_id,kind,domain,source) SELECT id,'root_domain','example.net','manual' FROM tasks WHERE name='open'`)
-	f.capture("old.example.com", 200, 60)
+	f.capture("old.example.com", n, 60)
 	f.on()
-	stop, stopped := make(chan struct{}), make(chan struct{})
+	return f
+}
+
+// beside makes a run while write is called all the time.
+func (f *agingFixture) beside(write func(i int) error) agingLastRun {
+	f.t.Helper()
+	stop, stopped := make(chan struct{}), make(chan error, 1)
 	go func() {
-		defer close(stopped)
-		for {
+		for i := 0; ; i++ {
 			select {
 			case <-stop:
+				stopped <- nil
 				return
 			default:
-				_, _ = f.pg.Exec(`INSERT INTO exploration_nodes(exploration_id,kind,state) SELECT exploration_id,'intent','open' FROM tasks WHERE name='open'`)
+				if err := write(i); err != nil {
+					stopped <- err
+					<-stop
+					return
+				}
 			}
 		}
 	}()
 	last := f.run()
 	close(stop)
-	<-stopped
-	if last.Deleted != 200 || reuse > 1 && f.s.aging.plans != 1 {
-		t.Fatalf("%d plans, %+v", f.s.aging.plans, last)
+	if err := <-stopped; err != nil {
+		f.t.Fatal(err)
+	}
+	return last
+}
+
+// When people or evidence change something all the time the run gives up: after a few plans,
+// not as complete, and what was listed stays listed, so that the next run deletes it at once.
+func TestTrafficAgingGivesUp(t *testing.T) {
+	message := `INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','go on' FROM tasks WHERE name='open'`
+	for name, c := range map[string]struct {
+		phase string
+		plans int // at most
+	}{"before a deletion": {"delete", 6}, "while compressing": {"compress", 4}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 2000)
+			f.s.aging.wait = agingWait
+			if c.phase == "delete" {
+				f.run()
+				f.running(21 * time.Hour)
+				f.later(21 * time.Hour)
+			} else {
+				f.s.aging.maxPlans = 3
+			}
+			listed := len(f.listed())
+			last := f.beside(func(int) error { _, err := f.pg.Exec(message); return err })
+			if last.Complete || last.Stopped != agingStopChanges || last.Deleted != 0 || f.s.aging.plans > c.plans {
+				t.Fatalf("%d plans, %+v", f.s.aging.plans, last)
+			}
+			if c.phase == "compress" {
+				return
+			}
+			if listed != 1 || len(f.listed()) != 1 {
+				t.Fatalf("%d listed, then %v", listed, f.listed())
+			}
+			if last = f.run(); !last.Complete || last.Deleted != 2000 || len(f.listed()) != 0 {
+				t.Fatalf("%+v", last)
+			}
+		})
 	}
 }
 

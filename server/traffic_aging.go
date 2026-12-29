@@ -57,6 +57,8 @@ const (
 	agingClockNote = 10 * time.Minute // how often the time is written down
 	// agingPatience: after a longer wait for the lock of the evidence everything is read again.
 	agingPatience = 2 * time.Second
+	// agingMaxPlans is how many plans of one run may be made because something changed.
+	agingMaxPlans = 100
 )
 
 // Reasons the server ends a run early, beside those of the store.
@@ -64,6 +66,7 @@ const (
 	agingStopOff     = "off"
 	agingStopWindow  = "window"
 	agingStopArchive = "archive"
+	agingStopChanges = "changes" // the plan was out of date again and again
 )
 
 type agingConfig struct {
@@ -292,6 +295,8 @@ type trafficAging struct {
 	plans  int // of the present run
 	listed int
 	wait   time.Duration // agingWait
+	// maxPlans is agingMaxPlans.
+	maxPlans int
 	// patience is agingPatience.
 	patience time.Duration
 
@@ -309,7 +314,7 @@ type trafficAging struct {
 }
 
 func newTrafficAging(pg *db.DB, store func() *traffic.Traffic) *trafficAging {
-	return &trafficAging{pg: pg, store: store, now: func() time.Time { return time.Now().Round(0) }, grace: traffic.AgingGrace, reuse: 1, wait: agingWait, patience: agingPatience, awakeAt: time.Now(), ctx: context.Background()}
+	return &trafficAging{pg: pg, store: store, now: func() time.Time { return time.Now().Round(0) }, grace: traffic.AgingGrace, reuse: 1, wait: agingWait, patience: agingPatience, maxPlans: agingMaxPlans, awakeAt: time.Now(), ctx: context.Background()}
 }
 
 func (a *trafficAging) load(key string, into any) (bool, error) {
@@ -648,6 +653,16 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 		return why
 	}
 	var planErr error
+	// changed makes a new plan because people or evidence changed something. Too many of them end the
+	// run, which would do little but plan.
+	forced := 0
+	changed := func() error {
+		if forced++; forced > a.maxPlans {
+			why = agingStopChanges
+			return nil
+		}
+		return refresh()
+	}
 	old := func() bool { return a.now().Sub(plan.At).Abs() > agingReplan }
 	// allowed is asked before each batch of the compression: a task may have been resumed.
 	allowed := func(t traffic.AgingTarget) bool {
@@ -655,11 +670,13 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			a.batchHook()
 		}
 		mark, err := a.pg.TrafficAgingMark(ctx, nil, false)
-		if err == nil && (old() || mark.Rules != plan.Mark.Rules) {
+		if err == nil && old() {
 			err = refresh()
+		} else if err == nil && mark.Rules != plan.Mark.Rules {
+			err = changed()
 		}
 		planErr = err
-		return err == nil && plan.allows(t)
+		return err == nil && why == "" && plan.allows(t)
 	}
 	remove := func(t traffic.AgingTarget, _ []string, do func(keep map[string]bool) error) error {
 		if a.batchHook != nil {
@@ -676,6 +693,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				return nil
 			}
 			stale, held, late := false, false, false
+			remake := refresh
 			// Read before the lock, which running tasks need too, and it reads large tables.
 			work, err := a.pg.TrafficAgingMark(ctx, nil, true)
 			if err != nil {
@@ -694,7 +712,10 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				// What people decide counts at once. Running tasks write all the time: what they
 				// change counts with the next plan, which is due as soon as this one was used for
 				// as long as it took. One made for this batch is good in any case.
-				stale = mark.Rules != plan.Mark.Rules || !fresh && work.Work != plan.Mark.Work && time.Now().After(goodFor)
+				stale = !fresh && work.Work != plan.Mark.Work && time.Now().After(goodFor)
+				if mark.Rules != plan.Mark.Rules {
+					stale, remake = true, changed
+				}
 				if held = !stale && !plan.allows(t); stale || held {
 					return nil
 				}
@@ -714,18 +735,23 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			if err != nil || !stale {
 				return err
 			}
-			if err := refresh(); err != nil {
+			if err := remake(); err != nil {
 				return err
 			}
 			fresh = true
 		}
-		return nil // something changes all the time; the host waits for the next run
+		// Something changes all the time. The hosts stay listed and wait for the next run.
+		why = agingStopChanges
+		return nil
 	}
 	res, err = tr.RunAging(ctx, traffic.AgingOptions{
 		Targets: targets, Stop: stop, Allowed: allowed, Delete: remove, MinFree: agingMinFree, Grace: a.grace, Progress: a.setProgress,
 	})
 	if err == nil {
 		err = planErr
+	}
+	if err == nil && res.Stopped == "" {
+		res.Stopped = why // also when it was the last target that could not be finished
 	}
 	if err == nil && res.Stopped == "" && len(ripe) > 0 {
 		err = a.pg.UnlistTrafficAging(ctx, slices.Collect(maps.Keys(ripe))...) // done

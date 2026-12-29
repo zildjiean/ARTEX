@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"maps"
 	"net/netip"
 	"net/url"
@@ -249,6 +250,9 @@ func (n *agingNames) value(h *agingHits, kind, value string) {
 	if v == "" {
 		return
 	}
+	if strings.Contains(v, `\`) { // a share, or a pattern with escapes
+		n.text(h, v)
+	}
 	switch kind {
 	case "keyword": // the name of an organisation or a product, seldom of a host
 		if k := foldNames(v); utf8.RuneCountInString(k) >= 3 {
@@ -344,8 +348,18 @@ func (n *agingNames) containing(h *agingHits, part string) {
 //
 // It looks for the recorded names in the text and not the other way round: Thai or Chinese
 // words stand right beside a name, so a text cannot be cut into names safely.
+//
+// A text with a backslash can be read in more than one way. What any reading names counts.
 func (n *agingNames) text(h *agingHits, s string) (own map[string]bool, folded string) {
-	s = foldNames(s)
+	own = map[string]bool{}
+	readings := agingReadings(s)
+	for _, r := range readings {
+		n.reading(h, r, own)
+	}
+	return own, strings.Join(readings, "\n")
+}
+
+func (n *agingNames) reading(h *agingHits, s string, own map[string]bool) {
 	for i := range len(s) {
 		for at, j := n.root[s[i]], i; at != 0; {
 			if name := n.trie[at].name; name != "" {
@@ -354,7 +368,7 @@ func (n *agingNames) text(h *agingHits, s string) (own map[string]bool, folded s
 					n.name(h, name)
 				}
 				if free && startsName(s, i) {
-					put(&own, name)
+					own[name] = true
 				}
 			}
 			if j++; j == len(s) {
@@ -364,15 +378,14 @@ func (n *agingNames) text(h *agingHits, s string) (own map[string]bool, folded s
 		}
 	}
 	if len(n.first) == 0 {
-		return own, s // no address is recorded
+		return // no address is recorded
 	}
-	n.addresses(h, s, func(host string) { put(&own, host) })
+	n.addresses(h, s, func(host string) { own[host] = true })
 	for _, x := range n.short {
 		if strings.Contains(s, n.hosts[x]) {
 			put(&h.hosts, x)
 		}
 	}
-	return own, s
 }
 
 // startsName reports whether a name begins at i. After "-" or "." it is mostly the end of a
@@ -412,15 +425,39 @@ func (n *agingNames) addresses(h *agingHits, s string, own func(string)) {
 		}
 		number := s[from:i] // of "a10.1" the 10
 		number = number[strings.LastIndexAny(number, "abcdef")+1:]
-		if x, ok := smallNumber(number); ok {
-			n.address4(h, s, i-len(number), i, x, own)
+		if x, err := strconv.ParseUint(number, 10, 8); err == nil {
+			n.address4(h, s, i-len(number), i, int(x), own)
 		}
-		if i+1 < len(s) && s[i] == ':' && (hexByte(s[i+1]) || s[i+1] == ':') && (from == 0 || s[from-1] != ':') {
+		if i+1 < len(s) && s[i] == ':' && (hexByte(s[i+1]) || s[i+1] == ':') {
 			if x, err := strconv.ParseUint(s[from:i], 16, 16); err == nil {
-				n.address6(h, s, from, x, own)
+				// Every group counts: "ip:2001:db8::5", "a:2001:db8::5".
+				n.firsts(h, true, int(x), int(x))
+				if beginsAddress6(s, from) {
+					n.address6(h, s, from, x, own)
+				}
 			}
 		}
 	}
+}
+
+// beginsAddress6 reports whether the group at s[from] can be the first of an address, and not
+// one in the middle. What stands before its colon may be a word or the number of a list.
+func beginsAddress6(s string, from int) bool {
+	if from == 0 || s[from-1] != ':' {
+		return true
+	}
+	at := from - 1
+	for at > 0 && hexByte(s[at-1]) {
+		at--
+	}
+	before := s[at : from-1]
+	if before == "" { // "::5", or the "::" after a word
+		return from < 3 || s[from-2] != ':' || !hexByte(s[from-3])
+	}
+	if at > 0 && nameByte(s[at-1]) {
+		return true
+	}
+	return (at == 0 || s[at-1] != ':') && (len(before) < 3 || strings.Trim(before, "abcdef") == "")
 }
 
 // smallNumber reads a number of an IPv4 address.
@@ -571,7 +608,6 @@ func (n *agingNames) shortList(net, first, rest string, own func(string)) {
 
 // address6 reads what begins at s[from] with the number x and a colon.
 func (n *agingNames) address6(h *agingHits, s string, from int, x uint64, own func(string)) {
-	n.firsts(h, true, int(x), int(x))
 	rest := s[from:min(len(s), from+120)]
 	if m := agingMask6.FindStringSubmatch(rest); m != nil {
 		if bits, _ := strconv.Atoi(m[1]); bits < 16 {
@@ -608,12 +644,83 @@ func nameByte(c byte) bool {
 
 var (
 	agingEscape   = regexp.MustCompile(`(?i)\\+u([0-9a-f]{4})`)
-	agingControl  = regexp.MustCompile(`\\+([nrt])([\p{L}\p{N}\p{M}._-]*)`)
-	agingShare    = regexp.MustCompile(`\\+([\p{L}\p{N}])`)
+	agingControl  = regexp.MustCompile(`\\+[nrt]`)
+	agingSlashes  = regexp.MustCompile(`\\+`)
 	agingPercent  = regexp.MustCompile(`(?:%[0-9A-Fa-f]{2})+`)
 	agingDefanged = regexp.MustCompile(`\s?[\[({]\s?(?:\.|dot)\s?[\])}]\s?`)
 	agingPunycode = regexp.MustCompile(`xn--[a-z0-9-]+`)
 )
+
+// agingReadings are the ways to read a text, folded. JSON is decoded. In the rest a
+// backslash can begin an escape (the end of a line before "as01") or belong to a share
+// (\\nas01): nobody can tell, so both. The first reading is always the plain one, in which
+// escapes are only resolved by their pattern.
+func agingReadings(s string) []string {
+	out := []string{foldNames(s)}
+	if !strings.Contains(s, `\`) {
+		return out
+	}
+	add := func(r string) {
+		if !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	if d := decodedJSON(s); d != s {
+		add(foldNames(d))
+		s = d
+	}
+	if strings.Contains(s, `\`) {
+		add(foldNames(agingSlashes.ReplaceAllString(s, " ")))
+	}
+	return out
+}
+
+// decodedJSON replaces JSON by the strings and numbers in it, one a line: the whole text, or
+// each line of it that is JSON, as PostgreSQL writes it.
+func decodedJSON(s string) string {
+	if d, ok := jsonStrings(s); ok {
+		return d
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if d, ok := jsonStrings(l); ok {
+			lines[i] = d
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func jsonStrings(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.IndexByte(`{["`, s[0]) < 0 || !json.Valid([]byte(s)) {
+		return "", false
+	}
+	var out strings.Builder
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return out.String(), true // the end, it is valid
+		}
+		var x string
+		switch t := t.(type) {
+		case string:
+			x = t
+			if strings.Contains(x, `\`) { // JSON in JSON, for example the body of a request
+				if inner := decodedJSON(x); inner != x {
+					x += "\n" + inner
+				}
+			}
+		case json.Number:
+			x = t.String()
+		default:
+			continue
+		}
+		out.WriteString(x)
+		out.WriteByte('\n')
+	}
+}
 
 // foldNames brings a text into the form in which the trie holds the names: escapes of
 // JSON and URLs resolved, lower case, one kind of dot, and punycode labels readable.
@@ -627,9 +734,7 @@ func foldNames(s string) string {
 			}
 			return string(rune(c))
 		})
-		// The end of a line before "as01", or the share \\nas01: nobody can tell, so both.
-		s = agingControl.ReplaceAllString(s, " $2 $1$2 ")
-		s = strings.ReplaceAll(agingShare.ReplaceAllString(s, " $1"), `\`, "")
+		s = strings.ReplaceAll(agingControl.ReplaceAllString(s, " "), `\`, "")
 	}
 	if strings.Contains(s, "%") {
 		s = agingPercent.ReplaceAllStringFunc(s, func(m string) string {

@@ -41,6 +41,7 @@ const stops: Record<string, string> = {
   off: t("it was switched off"),
   window: t("the time window ended"),
   archive: t("a task is being archived or restored"),
+  changes: t("findings or unfinished work changed all the time"),
   disk: t("the disk is nearly full"),
   index_disk: t("the disk is too small for a new full-text index"),
   shutdown: t("ARTEX was stopped"),

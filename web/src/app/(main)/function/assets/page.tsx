@@ -956,9 +956,12 @@ function showScopeWarnings(warnings?: string[]) {
 }
 
 function savedScopeRules(company: Company): CompanyScopeRule[] {
-  return (company.scope ?? [])
-    .map((scope) => ({ kind: scope.kind, value: scope.raw.trim() }))
-    .filter((scope) => scope.value);
+  return (
+    (company.scope ?? [])
+      // One rule is one line of the editor, whatever an agent stored.
+      .map((scope) => ({ kind: scope.kind, value: scope.raw.replace(/[\r\n]+/g, " ").trim() }))
+      .filter((scope) => scope.value)
+  );
 }
 
 function savedScopeText(company: Company): string {
@@ -1182,7 +1185,8 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
       const res = await api.addCompanyScope(company.id, parsedScope.rules, reason);
       const errCount = res.invalid ?? 0;
       if (errCount > 0) toast.warning(t("Saved; {count} invalid lines", { count: errCount }));
-      else toast.success(t("Appended {count} scopes", { count: res.added }));
+      else if (res.added === 0) toast.success(t("Nothing to append: these scopes are already there and confirmed"));
+      else toast.success(t("Appended or confirmed {count} scopes", { count: res.added }));
       showScopeWarnings(res.warnings);
       setOpen(false);
       onSaved();
