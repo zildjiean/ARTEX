@@ -836,7 +836,7 @@ func (st *leadState) parse(ctx context.Context, ids []int64) ([]*signalRow, erro
 	}
 	rows, err := t.db.QueryContext(ctx, `SELECT `+signalRowColumns+`
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN `+BodiesSQL+` b ON b.id = e.id
 WHERE e.rowid IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
 	if err != nil {
 		return nil, err

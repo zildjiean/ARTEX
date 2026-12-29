@@ -635,7 +635,8 @@ func shareWithExecGroup(root string, gid int) error {
 		return err
 	}
 	defer f.Close()
-	return shareOpenedExecEntry(f, gid)
+	// No watch: root is a run directory, or in a directory only root can change.
+	return shareOpenedExecEntry(f, gid, nil)
 }
 
 // specialExecType reports whether an entry of type t (fs.FileMode.Type()) is left
@@ -660,7 +661,9 @@ func logSkippedExecEntry(path string, err error) {
 	}
 }
 
-func shareOpenedExecEntry(f *os.File, gid int) error {
+// shareOpenedExecEntry shares f and what is below it. entry watches the name f was opened
+// through; a name that is gone can have been the second link of a file outside the tree.
+func shareOpenedExecEntry(f *os.File, gid int, entry *wsEntryWatch) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
@@ -682,6 +685,14 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 			// hard-linked file no longer aborts the whole migration.
 			return errExecPermissionHardLinkSkipped
 		}
+		if int(st.Gid) == gid && info.Mode() == info.Mode().Perm()|0o060 {
+			return nil // shared already
+		}
+		// After the link count was read: a count of one while the name exists means that
+		// it is the only name.
+		if entry != nil && !entry.exists(f) {
+			return errExecPermissionTreeChanged
+		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
 		return err
@@ -700,16 +711,31 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
+	if len(entries) == 0 {
+		return nil
+	}
+	dir, err := openedDirRoot(f)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	changed, skipped := false, false
 	for _, entry := range entries {
 		name := entry.Name() // one component, relative to the open directory
 		if specialExecType(entry.Type()) {
 			continue // a socket, FIFO or device: never opened, left as it is
 		}
+		watch, err := wsWatchEntry(dir, name)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			watch.close()
+		}
 		if errors.Is(err, syscall.ELOOP) {
-			if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, syscall.ENOENT) {
-				changed = true // removed after the open: do not cache this walk
+			if err := shareSymlink(int(f.Fd()), name, gid); errors.Is(err, syscall.ENOENT) {
+				changed = true // removed or replaced after the open: do not cache this walk
 			} else if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
@@ -724,7 +750,8 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		child := os.NewFile(uintptr(fd), name)
-		childErr := shareOpenedExecEntry(child, gid)
+		childErr := shareOpenedExecEntry(child, gid, watch)
+		watch.close()
 		closeErr := child.Close()
 		if errors.Is(childErr, errExecPermissionTreeChanged) || errors.Is(childErr, errExecPermissionHardLinkSkipped) {
 			// Finish the other entries, but do not cache this walk. Keep the

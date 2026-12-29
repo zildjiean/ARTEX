@@ -66,7 +66,7 @@ func TestDeletesAndImportsCommitSynced(t *testing.T) {
 	src, _ := openTraffic(t)
 	src.record(newFlow("archived.example", "GET", "/", nil, []byte("archived")))
 	pkg := t.TempDir()
-	if _, err := src.ExportHosts([]string{"archived.example"}, pkg); err != nil {
+	if _, _, err := src.ExportHosts([]string{"archived.example"}, pkg); err != nil {
 		t.Fatal(err)
 	}
 	tr, _ := openTraffic(t)

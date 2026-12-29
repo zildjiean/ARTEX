@@ -142,6 +142,7 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	}
 	durMs := max(ended.Sub(started).Milliseconds(), 0)
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 

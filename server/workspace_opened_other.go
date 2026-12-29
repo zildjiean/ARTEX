@@ -4,5 +4,11 @@ package server
 
 import "os"
 
-// wsOpenedNameExists needs /proc; elsewhere the link count alone decides.
-func wsOpenedNameExists(*os.Root, string, *os.File) bool { return true }
+// wsEntryWatch needs /proc; elsewhere the link count alone decides.
+type wsEntryWatch struct{}
+
+func wsWatchEntry(*os.Root, string) (*wsEntryWatch, error) { return &wsEntryWatch{}, nil }
+
+func (*wsEntryWatch) exists(*os.File) bool { return true }
+
+func (*wsEntryWatch) close() {}

@@ -49,6 +49,7 @@ import {
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
+import { TrafficAgingCard } from "./traffic-aging-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -500,6 +501,7 @@ export default function SystemSettingsPage() {
             </div>
           </CardContent>
         </Card>
+        <TrafficAgingCard />
 
         <NoiseProfileCard />
         <DNSLogCard />

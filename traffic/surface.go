@@ -87,7 +87,7 @@ func (t *Traffic) surface(ctx context.Context, host string, limit int, taskIDs [
 	q := `SELECT e.id, COALESCE(e.task_id, ''), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + BodiesSQL + ` b ON b.id = e.id
 WHERE lower(e.host) = ?`
 	// Read at most surfaceMaxBodyParse+1 bytes in SQL so oversized inline bodies
 	// are not transferred across the driver and still trip the <= limit check.

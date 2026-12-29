@@ -244,13 +244,17 @@ func openAskOperatorImage(root *os.Root, rel string, lst os.FileInfo) (*os.File,
 	if wsFileHasMultipleLinks(lst) {
 		return nil, fmt.Errorf("image_path must not have several hard links")
 	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|openNoBlock, 0)
+	dir, err := openRootRealDir(root, filepath.Dir(rel), false, 0)
 	if err != nil {
 		return nil, fmt.Errorf("image not readable")
 	}
-	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) || wsFileHasMultipleLinks(st) || !wsOpenedNameExists(root, rel, f) {
-		f.Close()
+	defer dir.Close()
+	f, _, err := wsOpenExisting(dir, filepath.Base(rel), os.O_RDONLY, lst)
+	if errors.Is(err, errWorkspaceTargetChanged) || errors.Is(err, errWorkspaceNotRegular) || errors.Is(err, errWorkspaceMultipleLinks) {
 		return nil, fmt.Errorf("image changed while it was read")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("image not readable")
 	}
 	return f, nil
 }

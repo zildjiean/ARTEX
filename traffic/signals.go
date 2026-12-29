@@ -210,7 +210,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 
 	q := `SELECT ` + signalRowColumns + `
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + BodiesSQL + ` b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
@@ -535,7 +535,7 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 		src = f
 	} else {
 		if len(inline) == signalMaxBodyParse { // cut by the query of the scan
-			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&inline); err != nil {
+			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&inline); err != nil {
 				return ""
 			}
 		}

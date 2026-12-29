@@ -62,6 +62,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	reqCT := externalContentType(e.RequestHeaders)
 	respCT := externalContentType(e.ResponseHeaders)
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 
