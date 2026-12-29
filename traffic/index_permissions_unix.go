@@ -88,6 +88,28 @@ func narrowStagingDir(root *os.Root) error {
 	return nil
 }
 
+// ownDeleteJournal reports whether the journal of stage is the server's own: the
+// staging directory, the stage and the journal belong to its uid and nobody else
+// has any right on them, which is how stageTreesForArchive creates them. A missing
+// journal, or one that is not a regular file, is left to readDeleteJournal.
+func ownDeleteJournal(parent, stage *os.Root) bool {
+	fi, err := stage.Lstat(hostDeleteStageJournalName)
+	if err != nil || !fi.Mode().IsRegular() {
+		return true
+	}
+	for _, dir := range []*os.Root{parent, stage} {
+		if di, err := dir.Stat("."); err != nil || !ownPrivate(di) {
+			return false
+		}
+	}
+	return ownPrivate(fi)
+}
+
+func ownPrivate(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Geteuid() && fi.Mode().Perm()&0o077 == 0
+}
+
 // narrowIndexEntry limits name to the allowed mode bits. A root server takes over
 // an entry another uid owns, as it does for the keys (ownByRoot); any other
 // server refuses it.

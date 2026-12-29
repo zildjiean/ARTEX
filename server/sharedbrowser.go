@@ -475,16 +475,26 @@ func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	}
 }
 
+// readDevToolsPortFile reads the port file of a profile. The browser's user owns the
+// profile directory, so a link that leaves it is not followed.
+func readDevToolsPortFile(profileDir string) ([]byte, error) {
+	root, err := os.OpenRoot(profileDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.ReadFile("DevToolsActivePort")
+}
+
 // waitDevToolsPort waits for Chromium to write DevToolsActivePort: the port on the
 // first line, the browser websocket path on the second.
 func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan struct{}) (string, string, error) {
-	file := filepath.Join(profileDir, "DevToolsActivePort")
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if raw, err := os.ReadFile(file); err == nil {
+		if raw, err := readDevToolsPortFile(profileDir); err == nil {
 			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 			if len(lines) >= 2 {
 				return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil
