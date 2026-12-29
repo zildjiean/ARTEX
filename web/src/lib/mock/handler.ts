@@ -19,6 +19,8 @@ import type {
   Conversation,
   EvidenceBodyPreview,
   FindingRetest,
+  FindingStepInput,
+  FindingSteps,
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
@@ -133,6 +135,31 @@ const mockEvidenceBodies: Record<string, { req: string; resp: string }> = {
 };
 
 // Runtime state: finding id → binding list (add/remove/reorder, in-memory in the demo). Initialized from the seed on first access.
+// Preset reproduction steps per finding, in the demo only.
+const mockFindingSteps: Record<string, Pick<FindingSteps, "version" | "updated_by" | "steps">> = {
+  "f-2": {
+    version: 1,
+    updated_by: "agent",
+    steps: [
+      {
+        action: "Sign in as the test account and open its own order",
+        url: "https://api.acme.com/v1/orders?id=1001",
+        expected: "The order of the test account",
+        seen: "200, the order of the test account",
+        traffic_id: "x-8",
+      },
+      {
+        action: "Change the order number to 1002",
+        url: "https://api.acme.com/v1/orders?id=1002",
+        expected: "403 or 404",
+        seen: "200, the order of another customer with address and phone number",
+        detail: "GET /v1/orders?id=1002\n\nHTTP/1.1 200 OK",
+        traffic_id: "x-9",
+      },
+    ],
+  },
+};
+
 const mockFindingTraffic: Record<string, FindingTrafficBinding[]> = {};
 const mockFindingTrafficVersion: Record<string, number> = {};
 let mockBindingSeq = 900;
@@ -2213,6 +2240,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     // List: GET /traffic
     return mockTrafficSummary(findingID);
+  }
+  // Reproduction steps: GET / PUT the whole list. A finding without a preset has none, and its page shows no card.
+  if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "steps") {
+    const findingID = seg[2];
+    const stored = mockFindingSteps[findingID] ?? { version: 0, steps: [] };
+    if (m === "PUT") {
+      if (b.version !== stored.version) throw new Error("the steps have changed, please refresh and retry");
+      mockFindingSteps[findingID] = {
+        version: stored.version + 1,
+        updated_by: "operator",
+        steps: b.steps as FindingStepInput[],
+      };
+    }
+    const current = mockFindingSteps[findingID] ?? stored;
+    const bindings = mockTrafficBindings(findingID);
+    return {
+      ...current,
+      finding_id: findingID,
+      steps: current.steps.map((step) => {
+        const binding = bindings.find((item) => item.snapshot.source_traffic_id === step.traffic_id);
+        return binding ? { ...step, evidence: { id: binding.id, role: binding.role } } : step;
+      }),
+    } satisfies FindingSteps;
   }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).
   if (seg[0] === "exploration" && seg[1] === "findings" && seg.length === 3 && seg[2] !== "stats") {

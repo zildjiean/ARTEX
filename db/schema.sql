@@ -1683,3 +1683,18 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     UNIQUE (task_id, surface, risk_area, actor)
 );
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+
+-- =====================================================================
+-- X. Fork only (docs/XFINIT-PATCHES.md, patch AB)
+-- =====================================================================
+-- Structured reproduction steps, one row per finding. Kept here and not in a
+-- numbered migration: any number of ours stops the panel after the next upstream
+-- merge. steps is the ordered list (db.FindingStep). version counts the writes of
+-- this row and is not findings.evidence_version. updated_by is agent or operator.
+CREATE TABLE IF NOT EXISTS xfinit_finding_steps (
+    finding_id BIGINT PRIMARY KEY REFERENCES findings(id) ON DELETE CASCADE,
+    steps      JSONB NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(steps) = 'array'),
+    version    BIGINT NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT 'agent',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
