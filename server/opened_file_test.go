@@ -264,8 +264,9 @@ func TestHardLinkRace(t *testing.T) {
 	}
 }
 
-// A program that saves by renaming a new file over the old one does not make the
-// file routes refuse the file.
+// A program that saves by renaming a new file over the old one, right before or right
+// after the open, does not make the file routes refuse the file. One that never stops
+// does, with the true reason.
 func TestFileRoutesFollowReplacedFile(t *testing.T) {
 	for name, call := range map[string]func(*testing.T, *Server) *httptest.ResponseRecorder{
 		"read": func(t *testing.T, s *Server) *httptest.ResponseRecorder {
@@ -281,24 +282,44 @@ func TestFileRoutesFollowReplacedFile(t *testing.T) {
 			return doUploadReq(t, s, "sub", "note", "x")
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			note, next := filepath.Join(dir, "sub", "note"), filepath.Join(dir, "next")
-			mustWriteFile(t, note, "note")
-			alternate(t, func() {
-				_ = os.WriteFile(next, []byte("note"), 0o644)
-				_ = os.Rename(next, note)
-				time.Sleep(300 * time.Microsecond)
-			})
-			s := newTestWorkspaceServer(dir)
-			calls := 0
-			for end := time.Now().Add(2 * time.Second); time.Now().Before(end); calls++ {
-				if rec := call(t, s); rec.Code != http.StatusOK {
-					t.Fatalf("call %d: %d %s", calls, rec.Code, rec.Body.String())
+		for when, opened := range map[string]bool{"before the open": false, "after the open": true} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				if opened && runtime.GOOS != "linux" {
+					t.Skip("needs /proc, see wsEntryWatch")
 				}
-			}
-			t.Logf("%d calls", calls)
-		})
+				dir := t.TempDir()
+				note, next := filepath.Join(dir, "sub", "note"), filepath.Join(dir, "next")
+				mustWriteFile(t, note, "note")
+				s := newTestWorkspaceServer(dir)
+				tries, replace := 0, 0
+				wsOpenHook = func(now bool) {
+					if now != opened {
+						return
+					}
+					if tries++; tries <= replace {
+						mustWriteFile(t, next, "note")
+						if err := os.Rename(next, note); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				t.Cleanup(func() { wsOpenHook = nil })
+				for _, replace = range []int{0, 1, wsOpenTries - 1} {
+					tries = 0
+					if rec := call(t, s); rec.Code != http.StatusOK || tries != replace+1 {
+						t.Errorf("replaced %d times: %d %s after %d tries", replace, rec.Code, rec.Body.String(), tries)
+					}
+				}
+				tries, replace = 0, wsOpenTries+1
+				rec := call(t, s)
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "changed during access") || tries != wsOpenTries {
+					t.Errorf("always replaced: %d %s after %d tries", rec.Code, rec.Body.String(), tries)
+				}
+				if got, err := os.ReadFile(note); err != nil || string(got) != "note" {
+					t.Errorf("a refused call changed the file: %q, err=%v", got, err)
+				}
+			})
+		}
 	}
 }
 

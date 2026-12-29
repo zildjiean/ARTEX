@@ -14,6 +14,10 @@ var errWorkspaceNotRegular = errors.New("not a regular file")
 // wsOpenTries bounds how often a file that is replaced while it is opened is tried.
 const wsOpenTries = 6
 
+// wsOpenHook is an optional test hook that wsOpenExisting calls right before and right
+// after the open, so that tests can replace the file there (always nil in production).
+var wsOpenHook func(opened bool)
+
 // wsRetryChanged repeats open while it reports errWorkspaceTargetChanged: a program
 // that saves by renaming a new file over the old one can do so between the check and
 // the open. Every try makes all checks again, and every other error is final.
@@ -51,12 +55,18 @@ func wsOpenExisting(dir *os.Root, name string, flags int, want os.FileInfo) (*os
 		return nil, nil, err
 	}
 	defer entry.close()
+	if wsOpenHook != nil {
+		wsOpenHook(false)
+	}
 	f, err := dir.OpenFile(name, flags|openNoBlock, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, fmt.Errorf("%w: %w", errWorkspaceTargetChanged, err)
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if wsOpenHook != nil {
+		wsOpenHook(true)
 	}
 	fi, err := f.Stat()
 	switch {
