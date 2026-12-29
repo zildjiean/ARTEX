@@ -79,7 +79,16 @@ func ErrKind(err error) string {
 			return plain.Error()
 		}
 	}
-	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+	for {
+		next := errors.Unwrap(err)
+		if joined, ok := err.(interface{ Unwrap() []error }); ok { // the last one is the cause
+			if all := joined.Unwrap(); len(all) > 0 {
+				next = all[len(all)-1]
+			}
+		}
+		if next == nil {
+			break
+		}
 		err = next
 	}
 	return fmt.Sprintf("error type %T", err)

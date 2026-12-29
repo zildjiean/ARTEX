@@ -481,6 +481,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			// a request that one provider refused is not sent to another one.
 			return llm.Message{}, "", total, callErr
 		}
+		if selection.escalation.fallBack(ctx, callErr) {
+			continue // replay the same logical request on the normal profile
+		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
 		if selection.profileID != 0 && !isQuotaExhaustedError(callErr) && ctx.Err() == nil {
@@ -630,6 +633,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 				}
 				return
 			}
+			if llmpolicy.IsContentPolicyRefusal(streamErr) {
+				yield(llm.StreamEvent{}, streamErr) // it goes to no other provider, see completeTaskLLM
+				return
+			}
 			if selection.escalation.fallBack(ctx, streamErr) {
 				if !committed {
 					continue // nothing delivered: replay the same request on the normal profile
@@ -642,10 +649,6 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 					return
 				}
 				yield(llm.StreamEvent{}, streamErr)
-				return
-			}
-			if llmpolicy.IsContentPolicyRefusal(streamErr) {
-				yield(llm.StreamEvent{}, streamErr) // it goes to no other provider, see completeTaskLLM
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive

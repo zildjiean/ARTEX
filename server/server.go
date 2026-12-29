@@ -2680,7 +2680,7 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
+	reURL               = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
 	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
 	reIPv4PrefixedHost  = regexp.MustCompile(`\b(?:\d{1,3}\.){4}(?:[a-zA-Z0-9-]+\.)*(?:(?i:xn--)[a-zA-Z0-9-]+|[a-zA-Z]{2,})(?::\d{1,5})?(?:[/?#][^\s'"]*)?`)
 	reNameContinues     = regexp.MustCompile(`^\.?[a-zA-Z0-9_-]`)

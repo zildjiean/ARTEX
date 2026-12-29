@@ -95,7 +95,7 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 		})
 	}
 	t.Notify()
-	log.Printf("[retarget] task %s retargeted (stale_intents=%d)", taskID, staleCount)
+	log.Printf("[retarget] task %s: retargeted (stale_intents=%d)", taskID, staleCount)
 	if staleErr != nil {
 		log.Printf("[retarget] task %s: stop stale intents: %s", taskID, llmpool.ErrKind(staleErr))
 		return res, staleCount, &retargetCommittedError{err: staleErr}

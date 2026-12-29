@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -597,6 +598,24 @@ func TestStallEscalationFallsBack(t *testing.T) {
 				t.Errorf("the chain moved: %+v, then %+v", before, after)
 			}
 		})
+	}
+}
+
+// A request that the escalation profile refuses is not sent to the normal one: a refusal
+// stops with its reason, whichever profile gave it and however it reports it.
+func TestStallEscalationRefusalReachesNoOtherProfile(t *testing.T) {
+	refusal := stallHTTPError(400, `{"error":{"message":"blocked","type":"invalid_request_error","code":"content_policy_violation"}}`)
+	l := newStallLab(t, nil)
+	l.esc.failWith(refusal)
+	ctx := l.escalated(t)
+	if _, _, _, err := l.worker().Complete(ctx, stallRequest()); !llmpolicy.IsContentPolicyRefusal(err) {
+		t.Errorf("Complete = %v, want the refusal", err)
+	}
+	if _, err := drainStream(l.worker(), ctx); !llmpolicy.IsContentPolicyRefusal(err) {
+		t.Errorf("Stream = %v, want the refusal", err)
+	}
+	if normal, esc := len(l.normal.take()), len(l.esc.take()); normal != 0 || esc != 2 {
+		t.Errorf("normal model called %d times, escalation model %d; want 0 and 2", normal, esc)
 	}
 }
 
