@@ -226,14 +226,22 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					ts = filterSharedBrowserTools(ts)
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				if shared && browser.cfg.CaptureTool != nil {
+					ts = append(ts, browser.cfg.CaptureTool(browserRunInfo, browserHolder, browserLabel))
+				}
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
 					tool := t
-					if shared {
+					if shared && t.Name() == captureEvidenceTool {
+						desc = t.Description() // a tool of the server, with its own gate
+					} else if shared {
 						desc += sharedBrowserToolNote
+						if browser.cfg.CaptureTool != nil && strings.HasSuffix(t.Name(), "browser_navigate") {
+							desc += captureEvidenceNote
+						}
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel, task: browserRunInfo.TaskID}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))

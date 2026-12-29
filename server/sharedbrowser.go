@@ -24,6 +24,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/traffic"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // The shared browser.
@@ -93,6 +94,8 @@ type sharedBrowserConfig struct {
 	// Task tells whether a task may use the browser (sharedbrowser_tasks.go).
 	// Nil allows every run (tests).
 	Task func(taskID int64) (sharedBrowserTask, bool)
+	// CaptureTool gives a run capture_evidence along with the browser tools.
+	CaptureTool func(ri agent.RunInfo, holder, label string) actool.CoreTool
 }
 
 // sbPage is one open tab as the server tracks it.

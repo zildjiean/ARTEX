@@ -56,6 +56,7 @@ import type {
   FindingAssetTree,
   FindingDeepenResponse,
   FindingGroupsPage,
+  FindingPicture,
   FindingQuery,
   FindingReportState,
   FindingRetest,
@@ -986,6 +987,37 @@ export const api = {
     put<FindingSteps>(
       `/exploration/findings/${id}/steps${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
       { version, steps },
+    ),
+  // The type comes from the caller, never from the file, as for workspaceImage.
+  findingPicture: async (
+    id: string,
+    pictureId: string,
+    type: FindingPicture["mime"],
+    contextTask?: string,
+    signal?: AbortSignal,
+  ) => {
+    if (MOCK) throw new Error(t("The demo has no pictures."));
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { signal },
+    );
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    return new Blob([await r.arrayBuffer()], { type });
+  },
+  addFindingPicture: async (id: string, file: File, contextTask?: string) => {
+    if (MOCK) throw new Error(t("The demo has no pictures."));
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "POST", body: fd },
+    );
+    if (!r.ok) throw new Error(await errorMessage(r, t("Upload failed: {error}", { error: r.status })));
+    return r.json() as Promise<FindingSteps>;
+  },
+  deleteFindingPicture: (id: string, pictureId: string, contextTask?: string) =>
+    del<FindingSteps>(
+      `/exploration/findings/${id}/pictures/${pictureId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
   findingTrafficDetail: (id: string, bindingId: string, contextTask?: string) =>
     get<FindingTrafficDetail>(

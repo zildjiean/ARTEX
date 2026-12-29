@@ -26,9 +26,13 @@ func FindingStepsSchema(extra string) map[string]any {
 			"seen":       str("what happened"),
 			"detail":     str("request or command, and the key response lines"),
 			"traffic_id": str("real traffic ID, if known"),
+			"picture_id": StepPictureSchema(),
 		}, "required": []string{"action"}},
 	}
 }
+
+// StepPictureSchema is the step's reference to a picture of capture_evidence.
+func StepPictureSchema() map[string]any { return str("from capture_evidence") }
 
 // stripStepTrafficID removes the traffic reference from the steps while
 // automatic traffic binding is off, like the other traffic parameters.

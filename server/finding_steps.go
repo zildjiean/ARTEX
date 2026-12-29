@@ -20,6 +20,7 @@ func (s *Server) registerFindingSteps(mux *apiMux) {
 	path := "/api/exploration/findings/{id}/steps"
 	s.handle(mux, "GET "+path, perm.Authenticated, s.getFindingSteps)
 	s.handle(mux, "PUT "+path, perm.Authenticated, s.putFindingSteps)
+	s.registerFindingPictures(mux)
 }
 
 // findingStepEvidence is the linked traffic a step's traffic_id really points to.
@@ -35,7 +36,10 @@ type findingStepDTO struct {
 
 type findingStepsDTO struct {
 	db.FindingSteps
-	Steps []findingStepDTO `json:"steps"`
+	Steps    []findingStepDTO    `json:"steps"`
+	Pictures []findingPictureDTO `json:"pictures"`
+	// NoPictureReason is set when Pictures is empty.
+	NoPictureReason string `json:"no_picture_reason,omitempty"`
 }
 
 func (s *Server) findingStepsDTO(ctx context.Context, id int64) (*findingStepsDTO, error) {
@@ -43,18 +47,19 @@ func (s *Server) findingStepsDTO(ctx context.Context, id int64) (*findingStepsDT
 	if err != nil {
 		return nil, err
 	}
-	out := &findingStepsDTO{FindingSteps: *stored, Steps: []findingStepDTO{}}
+	out := &findingStepsDTO{FindingSteps: *stored, Steps: []findingStepDTO{}, Pictures: []findingPictureDTO{}}
 	linked := map[string]*findingStepEvidence{}
-	if len(stored.Steps) > 0 {
-		list, err := s.m.pg.GetFindingTraffic(ctx, id)
-		if err != nil {
-			return nil, err
+	list, err := s.m.pg.GetFindingTraffic(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range list.Bindings {
+		if source := b.Snapshot.SourceTrafficID; source != "" && linked[source] == nil {
+			linked[source] = &findingStepEvidence{ID: b.ID, Role: b.Role}
 		}
-		for _, b := range list.Bindings {
-			if source := b.Snapshot.SourceTrafficID; linked[source] == nil {
-				linked[source] = &findingStepEvidence{ID: b.ID, Role: b.Role}
-			}
-		}
+	}
+	if err := s.addPictures(ctx, out, list.Bindings, linked); err != nil {
+		return nil, err
 	}
 	for _, step := range stored.Steps {
 		out.Steps = append(out.Steps, findingStepDTO{FindingStep: step, Evidence: linked[step.TrafficID]})
@@ -148,4 +153,5 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'st
 			log.Printf("[steps] upgrade %s: %v", key, err)
 		}
 	}
+	s.seedPictureSchema()
 }

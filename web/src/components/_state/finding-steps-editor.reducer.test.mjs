@@ -12,7 +12,11 @@ const reduce = (actions, state = initialFindingStepsEditorState) => actions.redu
 const opened = {
   type: "opened",
   version: 3,
-  steps: [{ action: "a", traffic_id: "t-1", evidence: { id: "4", role: "proof" } }, { action: "b" }, { action: "c" }],
+  steps: [
+    { action: "a", traffic_id: "t-1", picture_id: "12", evidence: { id: "4", role: "proof" } },
+    { action: "b" },
+    { action: "c" },
+  ],
 };
 const actions = (state) => state.steps.map((step) => step.action).join("");
 
@@ -27,8 +31,8 @@ test("rows keep their text while they move, and only text is saved", () => {
   assert.equal(actions(s), "aC");
   assert.equal(s.version, 3);
   assert.deepEqual(stepsToSave(s), [
-    { action: "a", url: "", expected: "", seen: "", detail: "", traffic_id: "t-1" },
-    { action: "C", url: "", expected: "", seen: "200", detail: "", traffic_id: "" },
+    { action: "a", url: "", expected: "", seen: "", detail: "", traffic_id: "t-1", picture_id: "12", no_picture: "" },
+    { action: "C", url: "", expected: "", seen: "200", detail: "", traffic_id: "", picture_id: "", no_picture: "" },
   ]);
 });
 

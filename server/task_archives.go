@@ -240,6 +240,13 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if err = s.evidenceStore().CopySnapshots(s.ctx, evidenceSnapshots, filepath.Join(fileStage.payload, "evidence")); err != nil {
 		return err
 	}
+	pictures, err := pgdb.ArchivePictures(snapshot)
+	if err != nil {
+		return err
+	}
+	if err = s.evidenceStore().CopyPictures(pictures, filepath.Join(fileStage.payload, "evidence")); err != nil {
+		return err
+	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compress", 50)
 	originalSize, compressedSize, checksum, err := writeTaskArchivePackage(archivePath, fileStage.payload, snapshot)
 	if err != nil {
@@ -385,7 +392,14 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err != nil {
 		return err
 	}
+	pictures, err := pgdb.ArchivePictures(&snapshot)
+	if err != nil {
+		return err
+	}
 	return s.evidenceStore().WithInstalledSnapshots(s.ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
+		if err := s.evidenceStore().InstallPictures(pictures, filepath.Join(extracted, "evidence")); err != nil {
+			return err
+		}
 		return s.restoreTaskArchivePayload(job, &snapshot, extracted)
 	})
 }

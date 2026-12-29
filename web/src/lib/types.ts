@@ -1925,6 +1925,10 @@ export interface FindingStepInput {
   seen: string;
   detail: string;
   traffic_id: string;
+  /** A picture of this finding. */
+  picture_id: string;
+  /** Why the step has no picture. */
+  no_picture: string;
 }
 export type FindingStep = Pick<FindingStepInput, "action"> &
   Partial<FindingStepInput> & {
@@ -1937,6 +1941,33 @@ export interface FindingSteps {
   updated_by?: "agent" | "operator";
   updated_at?: string;
   steps: FindingStep[];
+  /** All pictures of the finding, oldest first, also those no step names. */
+  pictures: FindingPicture[];
+  /** Set when there are no pictures. */
+  no_picture_reason?: NoPictureReason;
+}
+export type NoPictureReason = "changes_data" | "browser_off" | "not_taken";
+/** Picture evidence. url, title and role are untrusted plain text. */
+export interface FindingPicture {
+  id: string;
+  source: "server" | "operator";
+  sha256: string;
+  mime: "image/png" | "image/jpeg";
+  size: number;
+  width: number;
+  height: number;
+  url: string;
+  title: string;
+  http_status: number;
+  role: string;
+  /** Codes, see WARNINGS in finding-pictures.tsx. */
+  warnings: string[];
+  traffic_id: string;
+  captured_at: string;
+  checked_at: string | null;
+  original_deleted_at: string | null;
+  /** The linked traffic that traffic_id points to. */
+  evidence?: { id: string; role: TrafficEvidenceRole };
 }
 export interface EvidenceBodyPreview {
   content: string;

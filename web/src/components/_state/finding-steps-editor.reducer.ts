@@ -9,6 +9,8 @@ export const STEP_LIMITS: Record<keyof FindingStepInput, number> = {
   seen: 500,
   detail: 2000,
   traffic_id: 200,
+  picture_id: 20,
+  no_picture: 200,
 };
 
 /** One row of the edit window; `key` stays with it while rows move. */
@@ -31,7 +33,16 @@ export type FindingStepsEditorAction =
 
 export const initialFindingStepsEditorState: FindingStepsEditorState = { version: null, nextKey: 0, steps: [] };
 
-const EMPTY: FindingStepInput = { action: "", url: "", expected: "", seen: "", detail: "", traffic_id: "" };
+const EMPTY: FindingStepInput = {
+  action: "",
+  url: "",
+  expected: "",
+  seen: "",
+  detail: "",
+  traffic_id: "",
+  picture_id: "",
+  no_picture: "",
+};
 
 export function findingStepsEditorReducer(
   state: FindingStepsEditorState,

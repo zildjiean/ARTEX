@@ -24,6 +24,9 @@ type FindingStep struct {
 	Seen      string `json:"seen,omitempty"`
 	Detail    string `json:"detail,omitempty"`
 	TrafficID string `json:"traffic_id,omitempty"`
+	// PictureID is a picture of this finding; NoPicture says why the step has none.
+	PictureID string `json:"picture_id,omitempty"`
+	NoPicture string `json:"no_picture,omitempty"`
 }
 
 // MaxFindingSteps and the limits in findingStepFields bound one finding's steps
@@ -44,6 +47,8 @@ var findingStepFields = []findingStepField{
 	{"seen", 500, true, func(s *FindingStep) *string { return &s.Seen }},
 	{"detail", 2000, true, func(s *FindingStep) *string { return &s.Detail }},
 	{"traffic_id", 200, false, func(s *FindingStep) *string { return &s.TrafficID }},
+	{"picture_id", 20, false, func(s *FindingStep) *string { return &s.PictureID }},
+	{"no_picture", 200, false, func(s *FindingStep) *string { return &s.NoPicture }},
 }
 
 const (
@@ -233,10 +238,6 @@ func (d *DB) writeFindingSteps(ctx context.Context, findingID int64, by string, 
 	if steps == nil {
 		steps = []FindingStep{}
 	}
-	raw, err := json.Marshal(steps)
-	if err != nil {
-		return err
-	}
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -250,6 +251,13 @@ func (d *DB) writeFindingSteps(ctx context.Context, findingID int64, by string, 
 		return err
 	}
 	if err := check(current); err != nil {
+		return err
+	}
+	if err := linkStepPicturesTx(ctx, tx, findingID, by, current.Steps, steps); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(steps)
+	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_steps(finding_id,steps,updated_by) VALUES($1,$2::jsonb,$3)

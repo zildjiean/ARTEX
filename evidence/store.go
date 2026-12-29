@@ -613,7 +613,7 @@ AND NOT EXISTS(SELECT 1 FROM finding_traffic_bindings b WHERE b.snapshot_id=s.id
 				return err
 			}
 		}
-		return nil
+		return s.collectPictures(ctx, tx, now)
 	})
 }
 

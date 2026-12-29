@@ -2290,6 +2290,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         const binding = bindings.find((item) => item.snapshot.source_traffic_id === step.traffic_id);
         return binding ? { ...step, evidence: { id: binding.id, role: binding.role } } : step;
       }),
+      pictures: [],
+      no_picture_reason: "not_taken",
     } satisfies FindingSteps;
   }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).
