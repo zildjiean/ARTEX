@@ -30,7 +30,7 @@ var shippedPrompts = map[string]map[string]bool{
 		"02c7f98440e1815fdaa959c74046eafc6cbfe4421d6d556f9642e5468c79ed02": true, // fork images up to c2318b3
 	},
 	"retester": {
-		"12a8ea8c72ebf4d205f520c5b712df72629d439bfc0e94f1eb9ca679db222efd": true, // databases made before 0.6.0
+		"12a8ea8c72ebf4d205f520c5b712df72629d439bfc0e94f1eb9ca679db222efd": true, // databases made by 0.7.1 or earlier
 		"79d131348c6f4a34e2236a704d9dc000361102e59349d4593224c5af1de0297c": true, // databases made by fork images up to c2318b3
 	},
 }
