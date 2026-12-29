@@ -274,7 +274,7 @@ func planTrafficAging(facts db.AgingFacts, recorded []traffic.AgingHost, packAft
 // With bound traffic it holds the hosts it names and has no request of: an asset, or a
 // domain or network in its text, is settled by a bound request on any host it covers.
 func agingHolders(findings []db.AgingFinding, lookup *agingNames, tasks *agingMatcher, hostsOf map[int64][]int32, plan *agingPlan) [][]int64 {
-	out := make([][]int64, len(lookup.hosts))
+	out := newAgingLists[int64](len(lookup.hosts))
 	set := func() agingSet { return agingSet{has: make([]bool, len(lookup.hosts))} }
 	named, held := set(), set()
 	for _, f := range findings {
@@ -341,15 +341,66 @@ func agingHolders(findings []db.AgingFinding, lookup *agingNames, tasks *agingMa
 		if unknown && !released[""] {
 			plan.Unplaced = append(plan.Unplaced, f.ID)
 		}
-		for _, x := range held.list {
-			if len(released) == 0 || !released[lookup.hosts[x]] {
-				out[x] = append(out[x], f.ID)
-			}
-		}
+		out.add(f.ID, held.list, func(x int32) bool { return !released[lookup.hosts[x]] })
 		held.clear()
 	}
-	for _, ids := range out {
-		slices.Sort(ids)
+	return out.all(cmp.Compare[int64])
+}
+
+// agingLists collects a list for each host. Thousands of hosts below one domain can be held
+// by the same thousands of findings, so hosts with the same list share one: each points at
+// its last entry, and the entries of equal lists are the same.
+type agingLists[T comparable] struct {
+	last  []int32 // of each host, 0 = empty
+	nodes []agingListNode[T]
+	moved map[int32]int32
+}
+
+type agingListNode[T comparable] struct {
+	before int32
+	value  T
+}
+
+func newAgingLists[T comparable](hosts int) *agingLists[T] {
+	return &agingLists[T]{last: make([]int32, hosts), nodes: make([]agingListNode[T], 1), moved: map[int32]int32{}}
+}
+
+// add puts v at the end of the lists of the given hosts, each named once, that want it.
+func (l *agingLists[T]) add(v T, hosts []int32, want func(int32) bool) {
+	clear(l.moved)
+	for _, x := range hosts {
+		if want != nil && !want(x) {
+			continue
+		}
+		to, ok := l.moved[l.last[x]]
+		if !ok {
+			to = int32(len(l.nodes))
+			l.nodes = append(l.nodes, agingListNode[T]{l.last[x], v})
+			l.moved[l.last[x]] = to
+		}
+		l.last[x] = to
+	}
+}
+
+// all returns the sorted list of each host. They are shared: never change one.
+func (l *agingLists[T]) all(compare func(a, b T) int) [][]T {
+	made := map[int32][]T{0: nil}
+	out := make([][]T, len(l.last))
+	for x, last := range l.last {
+		list, ok := made[last]
+		if !ok {
+			n := 0
+			for at := last; at != 0; at = l.nodes[at].before {
+				n++
+			}
+			list = make([]T, 0, n)
+			for at := last; at != 0; at = l.nodes[at].before {
+				list = append(list, l.nodes[at].value)
+			}
+			slices.SortFunc(list, compare)
+			made[last] = list
+		}
+		out[x] = list
 	}
 	return out
 }
@@ -380,7 +431,6 @@ func agingReadable(r db.AgingHostRule) bool {
 	return err == nil || readableHost(normalAgingHost(r.Value))
 }
 
-// targets are the hosts a run works on, those that free the most work first: oldest.
 // targets are the hosts a run works on. Only those of ripe are deleted.
 func (p agingPlan) targets(ripe map[string]bool) []traffic.AgingTarget {
 	var due []agingHostPlan

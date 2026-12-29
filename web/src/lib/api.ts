@@ -742,9 +742,11 @@ export const api = {
       scope,
       reason,
     }),
-  updateCompanyScope: (id: number, scope: CompanyScopeRule[], reason = "") =>
+  // seen are the ids of the rules that the form showed: 409 when others are there by now.
+  updateCompanyScope: (id: number, scope: CompanyScopeRule[], seen: number[], reason = "") =>
     post<CompanyScopeMutation>(`/companies/${id}/scope`, {
       scope,
+      seen,
       reason,
       reset: true,
     }),

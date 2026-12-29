@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -70,7 +71,7 @@ func TestTrafficAgingRootDomainMadeByTheProduct(t *testing.T) {
 
 func TestAgingFindingWithBoundTraffic(t *testing.T) {
 	thai := ace(t, "ร้านค้า.example.com")
-	hosts := []string{"own.example.com", "login.example.com", thai, "cdn.example.net", "192.0.2.7", "192.0.2.8", "192.0.9.9"}
+	hosts := []string{"own.example.com", "login.example.com", thai, "cdn.example.net", "192.0.2.7", "192.0.2.8", "192.0.9.9", "2001:db8::7", "2001:db8::8"}
 	asset := func(id int64, kind, v string) db.AgingHostRule {
 		return db.AgingHostRule{Asset: id, Kind: kind, Value: v}
 	}
@@ -92,11 +93,22 @@ func TestAgingFindingWithBoundTraffic(t *testing.T) {
 		"text in another domain":         {db.AgingFinding{Text: "XSS on www.example.net", Bound: []string{"login.example.com"}}, "cdn.example.net"},
 		"address beside a bound request": {db.AgingFinding{Text: "open port on 192.0.2.99", Bound: []string{"192.0.2.7"}}, "192.0.9.9"},
 		"address in full":                {db.AgingFinding{Text: "open port on 192[.]0[.]2[.]8", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"list with bullets":              {db.AgingFinding{Text: "-login.example.com\n-own.example.com", Bound: []string{"login.example.com"}}, "own.example.com"},
+		"numbered list":                  {db.AgingFinding{Text: "1.login.example.com 2.own.example.com", Bound: []string{"login.example.com"}}, "own.example.com"},
+		"list with letters":              {db.AgingFinding{Text: "a.login.example.com\nb.own.example.com", Bound: []string{"login.example.com"}}, "own.example.com"},
+		"part of a longer name":          {db.AgingFinding{Text: "my-own.example.com", Bound: []string{"login.example.com"}}, ""},
+		"short list of addresses":        {db.AgingFinding{Text: "open on 192.0.2.7, 8", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"short list with dots":           {db.AgingFinding{Text: "open on 192.0.2.7/.8", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"short list with a word":         {db.AgingFinding{Text: "open on 192.0.2.7 และ 8", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"range of addresses":             {db.AgingFinding{Text: "open on 192.0.2.1-20", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"choice of addresses":            {db.AgingFinding{Text: "open on 192.0.2.{7,8}", Bound: []string{"192.0.2.7"}}, "192.0.2.8 192.0.9.9"},
+		"network of a bound address":     {db.AgingFinding{Text: "open in 192.0.2.0/24", Bound: []string{"192.0.2.7"}}, "192.0.9.9"},
+		"long address":                   {db.AgingFinding{Text: "open on 2001:0DB8:0000:0000:0000:0000:0000:0008", Bound: []string{"2001:db8::7"}}, "2001:db8::8"},
 		"names nothing recorded":         {db.AgingFinding{Text: "XSS", Bound: []string{"own.example.com"}}, ""},
 		"confirmed":                      {db.AgingFinding{Text: "XSS on own.example.com", Bound: []string{"login.example.com"}, Released: []string{"own.example.com"}}, ""},
 	} {
 		c.f.ID, c.f.TaskID = 5, 1
-		facts := db.AgingFacts{Tasks: []db.AgingTask{done(1, 90)}, Rules: []db.AgingHostRule{domainOf(1, "example.com"), domainOf(1, "example.net"), {TaskID: 1, Kind: "cidr", Value: "192.0.0.0/16"}}, Findings: []db.AgingFinding{c.f}}
+		facts := db.AgingFacts{Tasks: []db.AgingTask{done(1, 90)}, Rules: []db.AgingHostRule{domainOf(1, "example.com"), domainOf(1, "example.net"), {TaskID: 1, Kind: "cidr", Value: "192.0.0.0/16"}, {TaskID: 1, Kind: "cidr", Value: "2001:db8::/32"}}, Findings: []db.AgingFinding{c.f}}
 		var held []string
 		p := planTrafficAging(facts, agingHosts(90, hosts...), 0, 0, agingNow)
 		for h, x := range p.Hosts {
@@ -179,7 +191,19 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 		}, false},
 		"goal": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload) SELECT exploration_id,'goal','open','{"text":"old.example.com"}' FROM tasks WHERE name='open'`)
+		}, false},
+		"plan of an agent": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload) SELECT exploration_id,'intent','open','{"text":"old.example.com"}' FROM tasks WHERE name='open'`)
 		}, true},
+		"login": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO task_credentials(task_id,domain,username) SELECT id,'old.example.com','qa' FROM tasks WHERE name='open'`)
+		}, false},
+		"chat renamed": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO conversations(agent_key,title) VALUES('assistant','about old.example.com')`)
+		}, false},
+		"held request approved": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO intercept_pending(task_id,tool_name,tool_input,status) SELECT id::text,'http','{"url":"https://old.example.com/"}','allowed' FROM tasks WHERE name='open'`)
+		}, false},
 		"message": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','old.example.com' FROM tasks WHERE name='open'`)
 		}, false},
@@ -225,6 +249,64 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 				t.Fatalf("%d deleted when it changed: %+v, %d left", deleted, last, left)
 			}
 		})
+	}
+}
+
+// The wait for the lock of the evidence has no limit, so what running work wrote meanwhile
+// counts after it.
+func TestTrafficAgingAfterALongWait(t *testing.T) {
+	f := newAgingFixture(t)
+	asset := f.subdomain("old.example.com", f.task("old", 60))
+	f.task("open", -1)
+	f.exec(`INSERT INTO task_scope(task_id,kind,domain,source) SELECT id,'root_domain','example.net','manual' FROM tasks WHERE name='open'`)
+	f.capture("old.example.com", 160, 60)
+	f.on()
+	f.s.aging.reuse, f.s.aging.patience = 0, 200*time.Millisecond
+	locked, release := make(chan struct{}), make(chan struct{})
+	at := f.after("delete", 3, func() {
+		go func() {
+			_ = f.pg.WithEvidenceTx(context.Background(), func(*sql.Tx) error { close(locked); <-release; return nil })
+		}()
+		<-locked
+		go func() {
+			time.Sleep(time.Second) // the run has read what it reads before the lock
+			_, _ = f.pg.Exec(`INSERT INTO task_asset_links(task_id,asset_id) SELECT id,$1 FROM tasks WHERE name='open'`, asset)
+			close(release)
+		}()
+	})
+	last := f.run()
+	if _, deleted := at(); deleted == 0 || last.Deleted != deleted {
+		t.Fatalf("%d deleted before the wait, %+v", deleted, last)
+	}
+}
+
+// Off and on again is a new decision, also when a run never saw the switch off.
+func TestTrafficAgingOffAndOnDuringARun(t *testing.T) {
+	f := newAgingFixture(t)
+	f.subdomain("old.example.com", f.task("old", 60))
+	f.capture("old.example.com", 160, 60)
+	f.on()
+	id := f.preview().ID
+	at := f.after("delete", 3, func() {
+		f.call(f.s.putTrafficAging, "PUT", `{"enabled":false}`, 200)
+		f.put(fmt.Sprintf(`"enabled":true,"report_id":%q`, id), 200)
+	})
+	last := f.run()
+	if _, deleted := at(); deleted == 0 || last.Deleted != deleted || last.Stopped != agingStopOff {
+		t.Fatalf("%d deleted before, %+v", deleted, last)
+	}
+}
+
+// Another time window is no reason to stop.
+func TestTrafficAgingWindowDuringARun(t *testing.T) {
+	f := newAgingFixture(t)
+	f.subdomain("old.example.com", f.task("old", 60))
+	f.capture("old.example.com", 160, 60)
+	f.on()
+	at := f.after("delete", 3, func() { f.put(`"enabled":true,"to":"05:00"`, 200) })
+	last := f.run()
+	if at(); last.Deleted != 160 || !last.Complete {
+		t.Fatalf("%+v", last)
 	}
 }
 

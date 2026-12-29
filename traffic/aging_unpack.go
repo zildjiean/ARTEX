@@ -19,8 +19,14 @@ const unpackMargin = 8 << 20
 // Unpack turns every compressed exchange back into a plain row (artex
 // -traffic-unpack), for a return to a version that cannot read them. ARTEX must be
 // stopped. It may be interrupted and started again. Unpacked exchanges do not return
-// to the full-text index.
+// to the full-text index. When a run was replacing that index, it is completed first, which
+// can take hours: the other version knows only the new one.
 func Unpack(ctx context.Context, dir string, out io.Writer) error {
+	return unpack(ctx, dir, out, nil)
+}
+
+// unpack is Unpack with another diskFree for tests.
+func unpack(ctx context.Context, dir string, out io.Writer, free func() (int64, bool)) error {
 	index := filepath.Join(dir, "_index", "index.sqlite")
 	if _, err := os.Stat(index); err != nil {
 		return fmt.Errorf("no traffic index: %w", err)
@@ -33,20 +39,19 @@ func Unpack(ctx context.Context, dir string, out io.Writer) error {
 		return err
 	}
 	defer t.Close()
-	if t.aging.oldFTS.Load() {
-		fmt.Fprintln(out, "Completing the full-text index that was being replaced.")
-	}
-	if _, err := t.RunAging(ctx, AgingOptions{finish: true}); err != nil {
-		return err
-	}
-	rows, need, err := t.unpackNeed(ctx)
+	t.aging.free = free
+	replacing, rows, err := t.unpackRoom(ctx, out)
 	if err != nil {
 		return err
 	}
-	free, known := diskFree(dir)
-	fmt.Fprintf(out, "%d compressed exchanges. The index file grows by up to %d MB; %d MB are free.\n", rows, need>>20, free>>20)
-	if known && free < need+unpackReserve {
-		return fmt.Errorf("not enough free disk: %d MB needed, %d MB free", (need+unpackReserve)>>20, free>>20)
+	if replacing {
+		if err := t.completeIndex(ctx, out); err != nil {
+			return err
+		}
+		// What the index really took is known now.
+		if _, rows, err = t.unpackRoom(ctx, out); err != nil {
+			return err
+		}
 	}
 	var done, damaged int64
 	last, shown := "", time.Now()
@@ -75,6 +80,66 @@ func Unpack(ctx context.Context, dir string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "%d exchanges unpacked and checked.\n", done)
+	return nil
+}
+
+// unpackRoom says how much larger the file gets and fails when the disk has no room for that.
+// replacing is true when a replacement of the full-text index has to be completed first.
+func (t *Traffic) unpackRoom(ctx context.Context, out io.Writer) (replacing bool, rows int64, err error) {
+	phase, err := agingGet(ctx, t.db, agingPhase)
+	if err != nil {
+		return false, 0, err
+	}
+	index, old, err := agingLeft(ctx, t.db)
+	if err != nil {
+		return false, 0, err
+	}
+	rows, need, err := t.unpackNeed(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	var inFile int64
+	if err := t.db.QueryRowContext(ctx, `SELECT freelist_count*page_size FROM pragma_freelist_count, pragma_page_size`).Scan(&inFile); err != nil {
+		return false, 0, err
+	}
+	// The index comes first and uses what is free in the file. Then the old one goes, and its
+	// pages are free for the exchanges.
+	grows := max(0, index-inFile)
+	grows += max(0, need-max(0, inFile-index)-old)
+	free, known := t.agingFree()
+	fmt.Fprintf(out, "%d compressed exchanges. The index file grows by up to %d MB; %d MB are free.\n", rows, grows>>20, free>>20)
+	if known && free < grows+unpackReserve {
+		return false, 0, fmt.Errorf("not enough free disk: %d MB needed, %d MB free. Nothing was changed", (grows+unpackReserve)>>20, free>>20)
+	}
+	return phase != phaseIdle, rows, nil
+}
+
+// completeIndex goes on with a replacement of the full-text index where a run left it.
+func (t *Traffic) completeIndex(ctx context.Context, out io.Writer) error {
+	fmt.Fprintln(out, "Completing the full-text index that was being replaced. With much traffic this takes hours. It may be interrupted and goes on from there.")
+	step, shown := "", time.Time{}
+	res, err := t.RunAging(ctx, AgingOptions{finish: true, MinFree: unpackReserve, Progress: func(p AgingProgress) {
+		if p.Step == step && time.Since(shown) < 10*time.Second {
+			return
+		}
+		step, shown = p.Step, time.Now()
+		left := time.Duration(p.Seconds) * time.Second
+		if p.Step == agingStepNames[agingDrop] {
+			fmt.Fprintf(out, "old index: %d of %d MB removed, about %s left\n", p.Done>>20, p.Total>>20, left)
+			return
+		}
+		fmt.Fprintf(out, "new index: %d of %d exchanges, about %s left\n", p.Done, p.Total, left)
+	}})
+	switch {
+	case err != nil:
+		return err
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case res.IndexNeeds > 0:
+		return fmt.Errorf("not enough free disk for the rest of the full-text index: %d MB needed, %d MB free", (res.IndexNeeds+res.Reserve)>>20, res.DiskFree>>20)
+	case res.Stopped != "":
+		return fmt.Errorf("the full-text index is not complete (%s); what was done so far is kept", res.Stopped)
+	}
 	return nil
 }
 
@@ -122,7 +187,7 @@ func (t *Traffic) unpackNeed(ctx context.Context) (n, need int64, err error) {
 func (t *Traffic) unpackBatch(ctx context.Context, after string) (n, damaged int64, last string, err error) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
-	if free, ok := diskFree(t.dir); ok && free < unpackReserve/2 {
+	if free, ok := t.agingFree(); ok && free < unpackReserve/2 {
 		return 0, 0, "", errors.New("the disk is nearly full; what was unpacked so far is kept")
 	}
 	tx, err := t.db.BeginTx(ctx, nil)

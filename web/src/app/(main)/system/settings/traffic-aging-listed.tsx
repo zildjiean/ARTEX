@@ -13,7 +13,15 @@ import type { TrafficAgingListed } from "@/lib/types";
 const PAGE = 100;
 
 // TrafficAgingListedDialog shows what a later run will delete.
-export function TrafficAgingListedDialog({ hours, onClose }: { hours: number; onClose: () => void }) {
+export function TrafficAgingListedDialog({
+  hours,
+  noRoom,
+  onClose,
+}: {
+  hours: number;
+  noRoom: boolean;
+  onClose: () => void;
+}) {
   const [rows, setRows] = React.useState<TrafficAgingListed[] | null>(null);
   const [error, setError] = React.useState("");
   const [shown, setShown] = React.useState(PAGE);
@@ -33,6 +41,8 @@ export function TrafficAgingListedDialog({ hours, onClose }: { hours: number; on
               "The first run at least {hours} hours after the listing deletes these, unless something needs them by then. The hours count only while ARTEX runs.",
               { hours },
             )}
+            {noRoom &&
+              ` ${t("The disk has too little room for the new full-text index. Until there is more, a run deletes none of them that is still in the old one.")}`}
           </DialogDescription>
         </DialogHeader>
         {error && (
@@ -52,9 +62,11 @@ export function TrafficAgingListedDialog({ hours, onClose }: { hours: number; on
             <TableBody>
               {(rows ?? []).slice(0, shown).map((r) => (
                 <TableRow key={r.host}>
-                  <TableCell className="min-w-48 whitespace-normal break-all font-mono text-xs">{r.host}</TableCell>
+                  <TableCell className="min-w-32 whitespace-normal break-all font-mono text-xs">{r.host}</TableCell>
                   <TableCell className="text-right text-xs tabular-nums">{r.requests.toLocaleString()}</TableCell>
-                  <TableCell className="text-xs">{formatShortDateTime(r.listed_at, { seconds: false })}</TableCell>
+                  <TableCell className="whitespace-normal text-xs">
+                    {formatShortDateTime(r.listed_at, { seconds: false })}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>

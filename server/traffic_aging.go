@@ -37,7 +37,7 @@ const (
 
 	// agingRules is the version of the rules for deletion. A dry run of other rules does not
 	// count: raise it with every change after which more or other traffic may be deleted.
-	agingRules = 6
+	agingRules = 7
 
 	// agingMinFree ends a run on a filesystem with less free space.
 	agingMinFree = 5 << 30
@@ -55,6 +55,8 @@ const (
 	// ARTEX was off for long. Nothing tells the two apart, so a person has to look.
 	agingClockGap  = 24 * time.Hour
 	agingClockNote = 10 * time.Minute // how often the time is written down
+	// agingPatience: after a longer wait for the lock of the evidence everything is read again.
+	agingPatience = 2 * time.Second
 )
 
 // Reasons the server ends a run early, beside those of the store.
@@ -72,6 +74,9 @@ type agingConfig struct {
 	To         string `json:"to"`
 	// Version goes up with every change. A save needs the present one.
 	Version int64 `json:"version"`
+	// Since is the version with which it was last switched on, or got other days. A run ends
+	// when that is no longer the one it began with.
+	Since int64 `json:"since"`
 }
 
 func defaultAgingConfig() agingConfig {
@@ -139,11 +144,11 @@ type agingRow struct {
 	BytesAfter int64            `json:"bytes_after"`
 	Action     string           `json:"action"`
 	Reason     string           `json:"reason"`
-	Findings   []int64          `json:"findings"` // that hold it
-	Holders    []db.AgingHolder `json:"holders"`  // unfinished or recent work that names it
-	Next       int64            `json:"next"`     // unix seconds, 0 = none
-	Blocked    bool             `json:"blocked"`  // only what holds back every deletion keeps it
-	Listed     int64            `json:"listed"`   // when a run listed it for deletion, unix seconds, 0 = not yet
+	Findings   []int64          `json:"-"`       // that hold it, see agingReport.MarshalJSON
+	Holders    []db.AgingHolder `json:"-"`       // unfinished or recent work that names it
+	Next       int64            `json:"next"`    // unix seconds, 0 = none
+	Blocked    bool             `json:"blocked"` // only what holds back every deletion keeps it
+	Listed     int64            `json:"listed"`  // when a run listed it for deletion, unix seconds, 0 = not yet
 }
 
 const agingRowRefs = 5
@@ -176,6 +181,65 @@ type agingReport struct {
 	// Clock says that the server's clock, PostgreSQL's and the traffic contradict each other.
 	Clock bool        `json:"clock"`
 	Jump  *agingClock `json:"jump"`
+}
+
+// In JSON the rows give the number of their list, counted from 1: with thousands of hosts and
+// findings the lists would else make it hundreds of megabytes, and most are the same.
+type agingReportJSON struct {
+	agingReportFields
+	Rows         []agingRowJSON     `json:"rows"`
+	FindingLists [][]int64          `json:"finding_lists"`
+	HolderLists  [][]db.AgingHolder `json:"holder_lists"`
+}
+
+type agingReportFields agingReport
+
+type agingRowJSON struct {
+	agingRow
+	FindingList int `json:"finding_list"` // 0 = none
+	HolderList  int `json:"holder_list"`
+}
+
+func (r agingReport) MarshalJSON() ([]byte, error) {
+	out := agingReportJSON{agingReportFields: agingReportFields(r)}
+	findings, holders := map[*int64]int{}, map[*db.AgingHolder]int{}
+	for _, row := range r.Rows {
+		out.Rows = append(out.Rows, agingRowJSON{row, numberOf(row.Findings, findings, &out.FindingLists), numberOf(row.Holders, holders, &out.HolderLists)})
+	}
+	return json.Marshal(out)
+}
+
+// numberOf finds a list by where it is in memory, see agingLists.
+func numberOf[T any](list []T, known map[*T]int, all *[][]T) int {
+	if len(list) == 0 {
+		return 0
+	}
+	n, ok := known[&list[0]]
+	if !ok || len((*all)[n-1]) != len(list) {
+		*all = append(*all, list)
+		n = len(*all)
+		known[&list[0]] = n
+	}
+	return n
+}
+
+func (r *agingReport) UnmarshalJSON(raw []byte) error {
+	in := agingReportJSON{agingReportFields: agingReportFields(*r)}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return err
+	}
+	*r = agingReport(in.agingReportFields)
+	r.Rows = nil
+	for _, row := range in.Rows {
+		if n := row.FindingList; n > 0 && n <= len(in.FindingLists) {
+			row.Findings = in.FindingLists[n-1]
+		}
+		if n := row.HolderList; n > 0 && n <= len(in.HolderLists) {
+			row.Holders = in.HolderLists[n-1]
+		}
+		r.Rows = append(r.Rows, row.agingRow)
+	}
+	return nil
 }
 
 // agingChecked is what a person has seen a dry run of.
@@ -228,6 +292,8 @@ type trafficAging struct {
 	plans  int // of the present run
 	listed int
 	wait   time.Duration // agingWait
+	// patience is agingPatience.
+	patience time.Duration
 
 	awakeMu sync.Mutex
 	awakeAt time.Time  // up to when awake has counted
@@ -235,6 +301,7 @@ type trafficAging struct {
 
 	mu      sync.Mutex
 	busy    string // "", "preview" or "run"
+	manual  bool   // the run does not end with the daily window
 	at      traffic.AgingProgress
 	failed  string // why the last dry run failed
 	waitTil time.Time
@@ -242,7 +309,7 @@ type trafficAging struct {
 }
 
 func newTrafficAging(pg *db.DB, store func() *traffic.Traffic) *trafficAging {
-	return &trafficAging{pg: pg, store: store, now: func() time.Time { return time.Now().Round(0) }, grace: traffic.AgingGrace, reuse: 1, wait: agingWait, awakeAt: time.Now(), ctx: context.Background()}
+	return &trafficAging{pg: pg, store: store, now: func() time.Time { return time.Now().Round(0) }, grace: traffic.AgingGrace, reuse: 1, wait: agingWait, patience: agingPatience, awakeAt: time.Now(), ctx: context.Background()}
 }
 
 func (a *trafficAging) load(key string, into any) (bool, error) {
@@ -503,6 +570,9 @@ func (a *trafficAging) run(ctx context.Context, manual bool) {
 		return
 	}
 	started := a.now()
+	a.mu.Lock()
+	a.manual = manual
+	a.mu.Unlock()
 	a.plans, a.listed = 0, 0
 	res, hosts, unchecked, err := a.work(ctx, tr, manual)
 	last := agingLastRun{Started: started.Unix(), Finished: a.now().Unix(), Hosts: hosts, Unchecked: unchecked, Listed: a.listed, AgingResult: res, Error: err != nil, Complete: err == nil && res.Stopped == ""}
@@ -539,6 +609,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 	// refresh replaces the plan; until it succeeds nothing is allowed.
 	refresh := func() error {
 		start := time.Now()
+		plan = agingPlan{} // a plan for many hosts is large, so there is never room for two
 		next, _, err := a.plan(ctx, tr, cfg)
 		if err != nil {
 			return err
@@ -568,7 +639,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			checked = now
 			now, err := a.config()
 			switch {
-			case err != nil || !now.Enabled || now.PackDays != cfg.PackDays || now.DeleteDays != cfg.DeleteDays:
+			case err != nil || !now.Enabled || now.Since != cfg.Since || now.PackDays != cfg.PackDays || now.DeleteDays != cfg.DeleteDays:
 				why = agingStopOff
 			case !manual && !now.open(a.now()):
 				why = agingStopWindow
@@ -594,23 +665,28 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 		if a.batchHook != nil {
 			a.batchHook()
 		}
-		if old() {
+		fresh := old()
+		if fresh {
 			if err := refresh(); err != nil {
 				return err
 			}
 		}
-		for try := range 5 {
+		for range 5 {
 			if checked = (time.Time{}); stop() != "" {
 				return nil
 			}
-			stale, held := false, false
+			stale, held, late := false, false, false
 			// Read before the lock, which running tasks need too, and it reads large tables.
 			work, err := a.pg.TrafficAgingMark(ctx, nil, true)
 			if err != nil {
 				return err
 			}
+			asked := time.Now()
 			// The lock keeps findings, bindings and evidence as they are meanwhile.
 			err = a.pg.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+				if late = time.Since(asked) > a.patience; late {
+					return nil
+				}
 				mark, err := a.pg.TrafficAgingMark(ctx, tx, false)
 				if err != nil {
 					return err
@@ -618,7 +694,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				// What people decide counts at once. Running tasks write all the time: what they
 				// change counts with the next plan, which is due as soon as this one was used for
 				// as long as it took. One made for this batch is good in any case.
-				stale = mark.Rules != plan.Mark.Rules || try == 0 && work.Work != plan.Mark.Work && time.Now().After(goodFor)
+				stale = mark.Rules != plan.Mark.Rules || !fresh && work.Work != plan.Mark.Work && time.Now().After(goodFor)
 				if held = !stale && !plan.allows(t); stale || held {
 					return nil
 				}
@@ -631,12 +707,17 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			if err == nil && held {
 				return a.pg.UnlistTrafficAging(ctx, t.Host) // it waits anew
 			}
+			if err == nil && late {
+				fresh = false // much may have happened during the wait
+				continue
+			}
 			if err != nil || !stale {
 				return err
 			}
 			if err := refresh(); err != nil {
 				return err
 			}
+			fresh = true
 		}
 		return nil // something changes all the time; the host waits for the next run
 	}
@@ -738,7 +819,7 @@ func (a *trafficAging) preview(ctx context.Context, cfg agingConfig) (rep agingR
 	slices.SortFunc(rep.Rows, func(x, y agingRow) int {
 		return cmp.Or(cmp.Compare(y.BytesNow, x.BytesNow), cmp.Compare(x.Host, y.Host))
 	})
-	rep.FileAfter = max(0, est.File.Bytes-saved)
+	rep.FileAfter = max(0, est.File.Bytes+est.File.Pending-saved)
 	if len(targets) > 0 {
 		rep.TempBytes = max(0, est.IndexNeeds-est.File.Free)
 		rep.NoRoom = est.File.DiskFree >= 0 && est.File.DiskFree-rep.TempBytes < agingMinFree
@@ -803,7 +884,11 @@ func (a *trafficAging) write(w http.ResponseWriter, code int, have string) {
 	now := a.now()
 	zone, _ := now.Zone()
 	a.mu.Lock()
-	out := map[string]any{"available": true, "config": cfg, "busy": a.busy, "progress": a.at, "nights": cfg.nights(a.at.Seconds), "preview_error": a.failed,
+	nights := cfg.nights(a.at.Seconds)
+	if a.manual {
+		nights = 0 // no window ends it
+	}
+	out := map[string]any{"available": true, "config": cfg, "busy": a.busy, "progress": a.at, "nights": nights, "preview_error": a.failed,
 		"server_time": now.Format("15:04"), "zone": zone, "file_bytes": a.store().IndexBytes(), "report": nil, "same_report": false, "last_run": nil, "listed": listed,
 		"needs_dry_run": cfg.Enabled && !checked}
 	a.mu.Unlock()
@@ -831,8 +916,9 @@ func decodeSmall(w http.ResponseWriter, r *http.Request, into any) bool {
 
 // putTrafficAging stores the settings. Switching on needs the id of the dry run the
 // person has seen, made with the same days. A save needs the version of the settings it
-// was made from. Switching off changes only the switch and always works, whatever else the
-// request says and however old its page is.
+// was made from: an old page may not change what it did not show, which includes the switch.
+// To switch off is a request without a version. It changes only the switch and always works,
+// whatever else it says and however old its page is.
 func (s *Server) putTrafficAging(w http.ResponseWriter, r *http.Request) {
 	a := s.trafficAging(w)
 	if a == nil {
@@ -854,7 +940,7 @@ func (s *Server) putTrafficAging(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if !req.Enabled && (old.Enabled || req.Version == nil) {
+	if !req.Enabled && (req.Version == nil || old.Enabled && *req.Version == old.Version) {
 		next := old
 		next.Enabled = false
 		next.Version++
@@ -903,7 +989,10 @@ func (s *Server) putTrafficAging(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req.agingConfig.Version = old.Version + 1
+	req.agingConfig.Version, req.Since = old.Version+1, old.Since
+	if !(old.Enabled && sameDays) {
+		req.Since = req.agingConfig.Version
+	}
 	if err := a.save(settingAging, req.agingConfig); err != nil {
 		writeErr(w, 500, err.Error())
 		return

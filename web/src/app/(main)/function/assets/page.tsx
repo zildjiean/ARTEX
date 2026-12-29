@@ -61,6 +61,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import type { ApiError } from "@/lib/api-fetch";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
 import { httpStatusTone } from "@/lib/status";
@@ -1055,6 +1056,7 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
   const [open, setOpen] = React.useState(false);
   const [scopeText, setScopeText] = React.useState("");
+  const [seen, setSeen] = React.useState<number[]>([]);
   const [reason, setReason] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const preservedScopeRules = React.useMemo(() => savedScopeRules(company), [company]);
@@ -1063,9 +1065,14 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
     [preservedScopeRules, scopeText],
   );
 
+  const unconfirmed = (company.scope ?? [])
+    .filter((rule) => !rule.by_person && ["domain", "ip", "cidr"].includes(rule.kind))
+    .map((rule) => rule.raw);
+
   React.useEffect(() => {
     if (!open) return;
     setScopeText(savedScopeText(company));
+    setSeen((company.scope ?? []).map((rule) => rule.id));
     setReason("");
   }, [open, company]);
 
@@ -1076,7 +1083,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
     }
     setBusy(true);
     try {
-      const res = await api.updateCompanyScope(company.id, parsedScope.rules, reason);
+      const res = await api.updateCompanyScope(company.id, parsedScope.rules, seen, reason);
       const errCount = res.invalid ?? 0;
       if (errCount > 0) toast.warning(t("Saved; {count} invalid lines", { count: errCount }));
       else toast.success(t("Scope updated, {count} entries in total", { count: res.added }));
@@ -1084,6 +1091,15 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
       setOpen(false);
       onSaved();
     } catch (e) {
+      if ((e as Partial<ApiError>).status === 409) {
+        toast.error(
+          t(
+            "Not saved: the scope was changed elsewhere in the meantime, for example by an agent. The present rules are shown now. Please make your change again.",
+          ),
+        );
+        onSaved();
+        return;
+      }
       toast.error(t("Save failed: {error}", { error: String((e as Error)?.message ?? e) }));
     } finally {
       setBusy(false);
@@ -1104,6 +1120,8 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
             {t(
               "Saving replaces all existing scopes. ICP matches assets exactly; company keywords only serve as agent hints.",
             )}
+            {unconfirmed.length > 0 &&
+              ` ${t("Saving does not make the rules of others yours. These were entered by an agent or a sync, or before this was recorded: {rules}. To confirm one, enter it under Append.", { rules: unconfirmed.slice(0, 5).join(", ") + (unconfirmed.length > 5 ? ` +${unconfirmed.length - 5}` : "") })}`}
           </DialogDescription>
         </DialogHeader>
         <FieldGroup className="py-2">

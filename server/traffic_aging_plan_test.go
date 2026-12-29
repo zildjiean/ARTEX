@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -205,5 +206,57 @@ func TestAgingReportRelease(t *testing.T) {
 	r.release("", []int64{9})
 	if r.Rows[0].Action != agingDelete || r.Rows[0].BytesAfter != 10 || r.FileAfter != 910 || r.Hosts[agingDelete] != 1 || r.Rows[1].Action != agingCompress || r.BlockedHosts != 0 || r.BlockedRequests != 0 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Thousands of hosts below one domain, held by the same thousands of findings: one list for
+// all of them, in memory and in the stored dry run.
+func TestAgingPlanSharesLists(t *testing.T) {
+	const hosts, findings = 3000, 1000
+	var names []string
+	for i := range hosts {
+		names = append(names, fmt.Sprintf("h%d.example.com", i))
+	}
+	names = append(names, "other.example.net", "free.example.org")
+	facts := db.AgingFacts{Tasks: []db.AgingTask{done(1, 90)}, Rules: []db.AgingHostRule{domainOf(1, "example.com"), domainOf(1, "example.net"), domainOf(1, "example.org")}}
+	for i := range int64(findings) {
+		f := db.AgingFinding{ID: findings - i, TaskID: 1, Text: "XSS on www.example.com", Rules: []db.AgingHostRule{{Asset: 1, Kind: "derived", Value: "example.com"}}}
+		if i%2 == 0 {
+			f.Text += " and other.example.net"
+		}
+		if i == 7 {
+			f.Released = []string{"h5.example.com"}
+		}
+		facts.Findings = append(facts.Findings, f)
+		facts.Names = append(facts.Names, db.AgingName{Holder: db.AgingHolder{Kind: "chat", ID: i + 1}, Kind: "text", Value: "look at example.com"})
+	}
+	p := planTrafficAging(facts, agingHosts(90, names...), 0, 0, agingNow)
+	one, two := p.Hosts["h1.example.com"], p.Hosts["h2.example.com"]
+	if len(one.Findings) != findings || len(one.Holders) != findings || !slices.IsSorted(one.Findings) {
+		t.Fatal(len(one.Findings), len(one.Holders))
+	}
+	if &one.Findings[0] != &two.Findings[0] || &one.Holders[0] != &two.Holders[0] {
+		t.Error("two hosts with the same list have two")
+	}
+	if n := len(p.Hosts["h5.example.com"].Findings); n != findings-1 {
+		t.Errorf("a released host is held by %d", n)
+	}
+	if n := len(p.Hosts["other.example.net"].Findings); n != findings/2 {
+		t.Errorf("other.example.net is held by %d", n)
+	}
+	if h := p.Hosts["free.example.org"]; len(h.Findings)+len(h.Holders) != 0 || h.Action != agingDelete {
+		t.Errorf("%+v", h)
+	}
+	var rep agingReport
+	for _, h := range p.Hosts {
+		rep.Rows = append(rep.Rows, agingRow{Host: h.Host, Reason: h.Reason, Findings: h.Findings, Holders: h.Holders})
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil || len(raw) > 2<<20 {
+		t.Fatalf("%d bytes, %v", len(raw), err)
+	}
+	var back agingReport
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(back.Rows, rep.Rows) {
+		t.Fatal("the rows are not the same", err)
 	}
 }

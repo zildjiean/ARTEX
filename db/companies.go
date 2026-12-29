@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -41,6 +42,9 @@ type ScopeRule struct {
 	Value     string `json:"value,omitempty"`
 	Raw       string `json:"raw"`
 	Reason    string `json:"reason,omitempty"`
+	// ByPerson: a person entered it, not an agent or a sync. False too for a rule from before
+	// that was recorded.
+	ByPerson bool `json:"by_person"`
 }
 
 // CompanyStore operates on the companies + company_scope tables.
@@ -49,6 +53,8 @@ type CompanyStore struct{ db *DB }
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
 	ErrCompanyNotFound     = errors.New("company not found")
+	// ErrCompanyScopeChanged: the rules are no longer those that the person has seen.
+	ErrCompanyScopeChanged = errors.New("the asset scope was changed in the meantime")
 )
 
 const (
@@ -300,7 +306,8 @@ ORDER BY c.name`)
 func (s *CompanyStore) GetScope(companyID int64) ([]ScopeRule, error) {
 	rows, err := s.db.Query(`
 SELECT id, company_id, kind,
-       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
+       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,''),
+       EXISTS(SELECT 1 FROM company_scope_operator o WHERE o.scope_id=company_scope.id)
 FROM company_scope
 WHERE company_id = $1
 ORDER BY id`, companyID)
@@ -311,7 +318,7 @@ ORDER BY id`, companyID)
 	out := make([]ScopeRule, 0)
 	for rows.Next() {
 		var r ScopeRule
-		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason); err != nil {
+		if err := rows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason, &r.ByPerson); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -488,6 +495,17 @@ ON CONFLICT (company_id, kind, value) WHERE kind IN ('icp','keyword') `+onConfli
 	}
 	if err != nil {
 		return false, err
+	}
+	if approved {
+		// Also when the rule was there: a person has entered it now.
+		if _, err := tx.Exec(`
+INSERT INTO company_scope_operator(scope_id) SELECT id FROM company_scope WHERE company_id=$1 AND CASE
+    WHEN kind='domain' THEN domain=$2
+    WHEN kind IN ('ip','cidr') THEN net=NULLIF($3,'')::cidr
+    ELSE kind=$4 AND value=$5 END
+ON CONFLICT DO NOTHING`, companyID, rule.Domain, rule.Net, rule.Kind, rule.Value); err != nil {
+			return false, err
+		}
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
@@ -685,6 +703,18 @@ func (s *CompanyStore) UpdateScopeInputs(companyID int64, inputs []ScopeInput, r
 func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeInput, reason string, approved bool) (
 	added, invalid int, validationErrors []string, err error,
 ) {
+	return s.ReplaceScope(companyID, inputs, reason, nil, approved)
+}
+
+// ReplaceScope makes inputs the rules of a company and returns how many there are then.
+// A rule that is there already stays as it is, with who entered it and whether an operator
+// approved it: a form that sends back all rules it shows decides nothing about those that
+// nobody changed. seen are the ids of the rules that the form showed; when others are there
+// by now, nothing is written (ErrCompanyScopeChanged). nil skips that check. A reason goes to
+// the new rules, or to all when none is new.
+func (s *CompanyStore) ReplaceScope(companyID int64, inputs []ScopeInput, reason string, seen []int64, approved bool) (
+	total, invalid int, validationErrors []string, err error,
+) {
 	if err := ValidateCompanyScopeInputBounds(inputs); err != nil {
 		return 0, 0, nil, err
 	}
@@ -708,10 +738,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if err := ensureCompanyExistsTx(tx, companyID); err != nil {
 		return 0, invalid, errs, err
 	}
-	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {
-		return 0, invalid, errs, err
-	}
-	added, _, _, err = insertScopeRulesTx(tx, companyID, rules, reason, approved)
+	total, err = replaceScopeRulesTx(tx, companyID, rules, reason, seen, approved)
 	if err != nil {
 		return 0, invalid, errs, err
 	}
@@ -725,7 +752,85 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if err := tx.Commit(); err != nil {
 		return 0, invalid, errs, err
 	}
-	return added, invalid, errs, nil
+	return total, invalid, errs, nil
+}
+
+func replaceScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason string, seen []int64, approved bool) (int, error) {
+	// What makes two rules the same, as in the unique constraints.
+	key := func(kind, domain, net, value string) string {
+		if kind == "ip" {
+			kind = "cidr"
+		}
+		return strings.Join([]string{kind, domain, net, value}, "\x00")
+	}
+	type stored struct {
+		id  int64
+		raw string
+	}
+	present := map[string]stored{}
+	rows, err := tx.Query(`SELECT id,kind,COALESCE(domain,''),COALESCE(net::text,''),COALESCE(value,''),raw FROM company_scope WHERE company_id=$1`, companyID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var x stored
+		var kind, domain, net, value string
+		if err := rows.Scan(&x.id, &kind, &domain, &net, &value, &x.raw); err != nil {
+			return 0, err
+		}
+		present[key(kind, domain, net, value)] = x
+		ids = append(ids, x.id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	rows.Close()
+	if seen != nil {
+		seen = slices.Clone(seen)
+		slices.Sort(seen)
+		slices.Sort(ids)
+		if !slices.Equal(slices.Compact(seen), ids) {
+			return 0, ErrCompanyScopeChanged
+		}
+	}
+	var fresh []ParsedScope
+	keep := map[int64]bool{}
+	for _, rule := range rules {
+		x, there := present[key(rule.Kind, rule.Domain, rule.Net, rule.Value)]
+		if !there {
+			fresh = append(fresh, rule)
+			continue
+		}
+		keep[x.id] = true
+		if x.raw != rule.Raw { // another spelling of the same
+			if _, err := tx.Exec(`UPDATE company_scope SET raw=$2 WHERE id=$1`, x.id, rule.Raw); err != nil {
+				return 0, err
+			}
+		}
+	}
+	var gone []int64
+	for _, id := range ids {
+		if !keep[id] {
+			gone = append(gone, id)
+		}
+	}
+	if len(gone) > 0 {
+		if _, err := tx.Exec(`DELETE FROM company_scope WHERE id=ANY($1)`, gone); err != nil {
+			return 0, err
+		}
+	}
+	added, _, _, err := insertScopeRulesTx(tx, companyID, fresh, reason, approved)
+	if err != nil {
+		return 0, err
+	}
+	if len(fresh) == 0 && reason != "" {
+		if _, err := tx.Exec(`UPDATE company_scope SET reason=$2 WHERE company_id=$1`, companyID, reason); err != nil {
+			return 0, err
+		}
+	}
+	return len(keep) + added, nil
 }
 
 // ResolveCompany returns the company_id for a given root_domain and/or ip, or nil

@@ -240,17 +240,17 @@ var agingScopeWriters = map[string]string{
 	"insertTaskCompanies":                   "source agent when an agent starts the task",
 	"RetargetTask":                          "a person moves the task to another host",
 	"restoreTaskScopes":                     "as archived",
-	"insertScopeRuleTx":                     "approved_by_operator only from a handler, an agent never changes a row",
-	"UpdateScopeInputsChecked":              "replaces the rules, only from a handler",
+	"insertScopeRuleTx":                     "approved_by_operator and company_scope_operator only from a handler, an agent never changes a row",
+	"replaceScopeRulesTx":                   "changes no rule but its spelling and reason, new ones go through insertScopeRuleTx",
 	"CompleteTaskArchive":                   "only deletes",
 	"DeleteTaskScope":                       "only deletes",
 	"0023_task_scope_operator_approval.sql": "approves rows with source manual only",
-	"0025_company_scope_approved.sql":       "approves every older row: agingPlaced does not count these",
+	"0025_company_scope_approved.sql":       "approves every older row: agingPlaced does not read that flag",
 }
 
 // Only a handler, where a person is logged in, may write a row that places a task.
 func TestTrafficAgingOnlyHandlersWriteDecisions(t *testing.T) {
-	write := regexp.MustCompile(`(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:task_scope|company_scope)\b`)
+	write := regexp.MustCompile(`(?i)(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:task_scope|company_scope|company_scope_operator)\b`)
 	found := map[string]bool{}
 	sql := func(at, text string) {
 		if write.MatchString(text) {
@@ -310,7 +310,7 @@ func TestTrafficAgingOnlyHandlersWriteDecisions(t *testing.T) {
 						if !handler && name != "RetargetTask" {
 							bad(x.Sel.Name + " outside a handler")
 						}
-					case "AddScope", "AddScopeInputs", "AddScopeInputsChecked", "UpdateScope", "UpdateScopeInputs", "UpdateScopeInputsChecked", "CreateCompanyWithScope":
+					case "AddScope", "AddScopeInputs", "AddScopeInputsChecked", "UpdateScope", "UpdateScopeInputs", "UpdateScopeInputsChecked", "ReplaceScope", "CreateCompanyWithScope":
 						calls++
 						if v, ok := n.Args[len(n.Args)-1].(*ast.Ident); !ok || v.Name != "false" && (v.Name != "true" || !handler) {
 							bad("only a handler may approve the scope of a company")
@@ -434,6 +434,19 @@ func TestTrafficAgingOnlyPeoplePlaceATask(t *testing.T) {
 		{"company, rule of the planner", func(task int64) { pick(task, company("Planner")) }, func(task int64) {
 			tool(task, "add_company_scope", `{"company":"Planner","scope":"planner.example.net\n198.51.100.0/24","reason":"x"}`)
 		}, func(int64) { handler(s.addCompanyScope, company("Planner"), `{"scope":["planner.example.net"]}`) }},
+		{"company, rule of an agent in the edit dialog", func(task int64) { pick(task, company("Edited")) }, func(task int64) {
+			tool(task, "add_company_scope", `{"company":"Edited","scope":"agent.example.net\n203.0.113.0/24","reason":"x"}`)
+			seen := f.id(`SELECT min(id) FROM company_scope WHERE company_id=$1`, company("Edited"))
+			save := `{"scope":[{"kind":"domain","value":"agent.example.net"},{"kind":"cidr","value":"203.0.113.0/24"},{"kind":"keyword","value":"shop"}],"seen":[%d%s],"reset":true}`
+			// Opened before the second rule was there.
+			f.call(func(w http.ResponseWriter, r *http.Request) {
+				r.SetPathValue("id", fmt.Sprint(company("Edited")))
+				s.addCompanyScope(w, r)
+			}, "POST", fmt.Sprintf(save, seen, ""), 409)
+			handler(s.addCompanyScope, company("Edited"), fmt.Sprintf(save, seen, fmt.Sprintf(",%d", seen+1)))
+		}, func(int64) {
+			handler(s.addCompanyScope, company("Edited"), `{"scope":["agent.example.net","203.0.113.0/24","shop","person.example.net"],"reset":true}`)
+		}},
 		{"company, rule of a sync", func(task int64) { pick(task, company("Sync")) }, func(int64) {
 			cs.AddScope(company("Sync"), []string{"example.edu"}, "scopesentry:x", false)
 		}, func(int64) { handler(s.addCompanyScope, company("Sync"), `{"scope":["example.edu"]}`) }},
@@ -445,9 +458,15 @@ func TestTrafficAgingOnlyPeoplePlaceATask(t *testing.T) {
 			handler(s.addCompanyScope, company("Number"), `{"scope":[{"kind":"keyword","value":"shop"}]}`)
 		}, domain},
 		{"company, rule from before migration 25", func(task int64) { pick(task, company("Old")) }, func(int64) {
-			cs.AddScope(company("Old"), []string{"example.info"}, "x", true)
-			f.exec(`UPDATE company_scope SET created_at='2020-01-01' WHERE company_id=$1`, company("Old"))
-		}, func(int64) { handler(s.addCompanyScope, company("Old"), `{"scope":["example.info"],"reset":true}`) }},
+			f.exec(`INSERT INTO company_scope(company_id,kind,domain,raw,approved_by_operator,created_at) VALUES($1,'domain','example.info','example.info',true,'2020-01-01')`, company("Old"))
+			handler(s.addCompanyScope, company("Old"), `{"scope":["example.info","shop"],"reset":true}`)
+		}, func(int64) { handler(s.addCompanyScope, company("Old"), `{"scope":["example.info"]}`) }},
+		// The edit dialog of ARTEX before this rule wrote every row anew and approved it.
+		{"company, rule approved by an old dialog", func(task int64) { pick(task, company("Dialog")) }, func(int64) {
+			f.exec(`INSERT INTO company_scope(company_id,kind,domain,raw,approved_by_operator) VALUES($1,'domain','example.jobs','example.jobs',true)`, company("Dialog"))
+		}, func(int64) {
+			handler(s.addCompanyScope, company("Dialog"), `{"scope":["example.jobs","example.coop"],"reset":true}`)
+		}},
 		{"icp, asset", addOperator("icp", "icp-87654321"), func(task int64) {
 			tool(task, "insert_assets", `{"assets":[{"type":"root_domain","domain":"example.biz","icp":"icp-87654321"}]}`)
 			if f.id(`SELECT count(*) FROM task_scope s JOIN assets a ON a.icp=s.value WHERE s.task_id=$1`, task) != 1 {

@@ -127,9 +127,10 @@ const (
 //
 //   - a scope row with source manual that names a domain or a network. approved_by_operator is
 //     no proof here: a task that an agent starts inherits it.
-//   - a scope row with source manual for a company that has a domain or a network with
-//     approved_by_operator. Migration 0025 approved every older row, whoever wrote it, so only
-//     rows made after it count. Assets of the company never do, agents register them.
+//   - a scope row with source manual for a company that has a domain or a network that a
+//     person entered (company_scope_operator). approved_by_operator is no proof here either:
+//     migration 0025 and an older edit dialog set it for rows of agents. Assets of the company
+//     never count, agents register them.
 //   - an asset with a host that a person linked. An app has no host.
 //
 // An ICP number or a keyword leads only to what others register. Egress is copied from
@@ -137,8 +138,8 @@ const (
 // whether a host may be reached, not what the task is about, and do not say who wrote them
 // or that an agent chose the host.
 const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
-        OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr')
-            AND c.approved_by_operator AND c.created_at>(SELECT applied_at FROM schema_migrations WHERE version=25))))
+        OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c JOIN company_scope_operator o ON o.scope_id=c.id
+            WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr'))))
     OR EXISTS (SELECT 1 FROM task_asset_links l JOIN assets a ON a.id=l.asset_id
         WHERE l.task_id=t.id AND l.source='manual' AND a.type<>'app' AND concat(a.domain,a.ip,a.url)<>''))`
 
@@ -227,17 +228,19 @@ var agingMark = `SELECT concat_ws('/',
  (SELECT max(a.id) FROM tasks t CROSS JOIN LATERAL (SELECT max(id) AS id FROM activity WHERE exploration_id=t.exploration_id AND worker='user') a WHERE NOT ` + agingDone + `),
  (SELECT max(id) FROM conversation_activities WHERE kind='user'),
  (SELECT max(ordinal) FROM side_question_requests),
+ (SELECT sum(hashtext(id||title)) FROM conversations),
+ (SELECT sum(hashtext(n.id||n.payload::text)) FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id AND n.kind IN ('goal','hint')),
+ (SELECT sum(hashtext(concat_ws(E'\n',id,description,goal))) FROM explorations),
  (` + agingArchiving + `),
  ` + agingRows("task_constraints") + `,` + agingRows("target_pins") + `,` + agingRows("task_intercept_rules") + `,
- ` + agingRows("task_scope") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope") + `,` + agingRows("task_relations") + `,
- ` + agingRows("task_asset_links WHERE source='manual'") + `,
+ ` + agingRows("task_scope") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope") + `,` + agingRows("company_scope_operator") + `,` + agingRows("task_relations") + `,
+ ` + agingRows("task_asset_links WHERE source='manual'") + `,` + agingRows("task_credentials") + `,` + agingRows("intercept_pending WHERE status='allowed'") + `,
  ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,
  ` + agingRows("traffic_aging_releases") + `,` + agingRows("traffic_aging_restarts") + `)`
 
 var agingWorkMark = `SELECT concat_ws('/',
- (SELECT sum(hashtext(title)) FROM conversations),
  ` + agingRows("assets") + `,` + agingRows("task_asset_links") + `,` + agingRows("exploration_anchors") + `,` + agingRows("exploration_nodes") + `,
- ` + agingRows("explorations") + `,` + agingRows("task_credentials") + `,` + agingRows("coverage_ledger") + `,` + agingRows("coverage_frontier") + `,
+ ` + agingRows("coverage_ledger") + `,` + agingRows("coverage_frontier") + `,
  ` + agingRows("intercept_pending") + `)`
 
 type rowQuerier interface {

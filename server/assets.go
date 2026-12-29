@@ -221,6 +221,9 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 		Scope  companyScopeInputs `json:"scope"`
 		Reason string             `json:"reason"`
 		Reset  bool               `json:"reset"` // if true, replace existing scope
+		// With reset: the ids of the rules that the form showed. A form from before a change
+		// must not undo it. Without them there is no such check.
+		Seen *[]int64 `json:"seen"`
 	}
 	if !decodeCompanyMutationRequest(w, r, &req) {
 		return
@@ -234,13 +237,21 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 	var mutationErr error
 	// Operator API: the rules are an operator decision and may grant egress.
 	if req.Reset {
-		added, invalid, errs, mutationErr = cs.UpdateScopeInputsChecked(id, req.Scope, req.Reason, true)
+		var seen []int64
+		if req.Seen != nil {
+			seen = append([]int64{}, *req.Seen...)
+		}
+		added, invalid, errs, mutationErr = cs.ReplaceScope(id, req.Scope, req.Reason, seen, true)
 	} else {
 		added, skipped, invalid, errs, mutationErr = cs.AddScopeInputsChecked(id, req.Scope, req.Reason, true)
 	}
 	if mutationErr != nil {
 		if errors.Is(mutationErr, db.ErrCompanyNotFound) {
 			writeErr(w, http.StatusNotFound, "company not found")
+			return
+		}
+		if errors.Is(mutationErr, db.ErrCompanyScopeChanged) {
+			writeErr(w, http.StatusConflict, mutationErr.Error())
 			return
 		}
 		var validationErr *db.CompanyScopeValidationError

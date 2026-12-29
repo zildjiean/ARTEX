@@ -65,7 +65,7 @@ function progressText(p: TrafficAgingProgress, nights: number): string {
     .join(" · ");
 }
 
-function RunSummary({ run }: { run: TrafficAgingRun }) {
+function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: boolean; noRoom: boolean }) {
   const took = formatDurationMs((run.finished - run.started) * 1000);
   return (
     <div className="flex flex-col gap-1 text-muted-foreground text-xs">
@@ -79,7 +79,9 @@ function RunSummary({ run }: { run: TrafficAgingRun }) {
           ? t("failed, see the system log")
           : run.complete
             ? t("complete")
-            : t("stopped early: {reason}; it goes on in the next run", { reason: stops[run.stopped] ?? run.stopped })}
+            : enabled
+              ? t("stopped early: {reason}; it goes on in the next run", { reason: stops[run.stopped] ?? run.stopped })
+              : t("stopped early: {reason}", { reason: stops[run.stopped] ?? run.stopped })}
       </p>
       <p className="tabular-nums">
         {t("{packed} requests compressed, {deleted} deleted, file {before} → {after}", {
@@ -93,7 +95,9 @@ function RunSummary({ run }: { run: TrafficAgingRun }) {
       {!run.complete && !run.index_needs && !!run.progress?.step && (
         <p className="tabular-nums">{t("It got to: {step}", { step: progressText(run.progress, run.nights) })}</p>
       )}
-      {!!run.index_needs && <NoRoomNote needs={run.index_needs} free={run.disk_free ?? 0} reserve={run.reserve ?? 0} />}
+      {noRoom && !!run.index_needs && (
+        <NoRoomNote needs={run.index_needs} free={run.disk_free ?? 0} reserve={run.reserve ?? 0} />
+      )}
     </div>
   );
 }
@@ -144,6 +148,13 @@ export function TrafficAgingCard() {
     Date.now() / 1000 - report.at < DAY_SECONDS;
   const sameDays = config?.pack_days === draft?.pack_days && config?.delete_days === draft?.delete_days;
   const changed = !!config && !!draft && JSON.stringify(config) !== JSON.stringify(draft);
+
+  // What is known last about the room on the disk: a run after the dry run knows better.
+  const run = data?.last_run;
+  const runIsNewer = !!run && run.finished >= (report?.at ?? 0);
+  const noRoomInRun = runIsNewer && !!run?.index_needs;
+  const noRoomInReport = !!report?.no_room && !noRoomInRun && !(runIsNewer && run?.complete);
+  const noRoom = noRoomInRun || noRoomInReport;
 
   const act = (work: Promise<unknown>, done?: string) => {
     setSaving(true);
@@ -331,21 +342,26 @@ export function TrafficAgingCard() {
                 after: formatBytes(report.file_after),
               },
             )}
+            {runIsNewer && (run?.packed || run?.deleted) ? ` ${t("A run has worked on it since.")}` : ""}
           </p>
         )}
-        {report && !busy && <RoomAndTime report={report} />}
+        {report && !busy && <RoomAndTime report={report} window={draft} noRoom={noRoomInReport} />}
         {report && !busy && <BlockedNote report={report} />}
         {!!data?.listed?.hosts && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
             <span className="tabular-nums">
-              {t(
-                "Listed for deletion: {requests} requests on {hosts} hosts. The first run at least {hours} hours after the listing deletes them, unless something needs them by then.",
-                {
-                  requests: data.listed.requests.toLocaleString(),
-                  hosts: data.listed.hosts.toLocaleString(),
-                  hours: data.listed.wait_hours,
-                },
-              )}
+              {t("Listed for deletion: {requests} requests on {hosts} hosts.", {
+                requests: data.listed.requests.toLocaleString(),
+                hosts: data.listed.hosts.toLocaleString(),
+              })}{" "}
+              {noRoom
+                ? t(
+                    "The disk has too little room for the new full-text index. Until there is more, a run deletes none of them that is still in the old one.",
+                  )
+                : t(
+                    "The first run at least {hours} hours after the listing deletes them, unless something needs them by then.",
+                    { hours: data.listed.wait_hours },
+                  )}
             </span>
             <Button variant="outline" size="sm" onClick={() => setListOpen(true)}>
               {t("Show list")}
@@ -364,7 +380,7 @@ export function TrafficAgingCard() {
             )}
           </p>
         )}
-        {data?.last_run && <RunSummary run={data.last_run} />}
+        {data?.last_run && <RunSummary run={data.last_run} enabled={!!config?.enabled} noRoom={noRoomInRun} />}
       </CardContent>
       {report && (
         <TrafficAgingReportDialog
@@ -376,33 +392,53 @@ export function TrafficAgingCard() {
         />
       )}
       {listOpen && (
-        <TrafficAgingListedDialog hours={data?.listed?.wait_hours ?? 0} onClose={() => setListOpen(false)} />
+        <TrafficAgingListedDialog
+          hours={data?.listed?.wait_hours ?? 0}
+          noRoom={noRoom}
+          onClose={() => setListOpen(false)}
+        />
       )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Switch on traffic retention?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {report &&
-                t(
-                  "By the dry run, {compress} requests are compressed and {delete} requests are deleted. The file goes from {before} to about {after}. Deleted traffic cannot be brought back.",
-                  {
-                    compress: (report.requests.compress ?? 0).toLocaleString(),
-                    delete: (report.requests.delete ?? 0).toLocaleString(),
-                    before: formatBytes(report.file.bytes),
-                    after: formatBytes(report.file_after),
-                  },
-                )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {report && <RoomAndTime report={report} />}
-          {report && <BlockedNote report={report} />}
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "A run lists first what it could delete. The first run at least {hours} hours later deletes it, unless something needs it by then.",
-              { hours: data?.listed?.wait_hours ?? 0 },
-            )}
-          </p>
+        <AlertDialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col data-[size=default]:sm:max-w-lg">
+          {/* Only this part scrolls: the buttons stay in sight however long the lists are. */}
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Switch on traffic retention?")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {report &&
+                  (noRoom
+                    ? t(
+                        "The disk has too little room for the new full-text index. Until there is more, a run only compresses: by the dry run {compress} requests. After that {delete} requests are deleted. Deleted traffic cannot be brought back.",
+                        {
+                          compress: (report.requests.compress ?? 0).toLocaleString(),
+                          delete: (report.requests.delete ?? 0).toLocaleString(),
+                        },
+                      )
+                    : t(
+                        "By the dry run, {compress} requests are compressed and {delete} requests are deleted. The file goes from {before} to about {after}. Deleted traffic cannot be brought back.",
+                        {
+                          compress: (report.requests.compress ?? 0).toLocaleString(),
+                          delete: (report.requests.delete ?? 0).toLocaleString(),
+                          before: formatBytes(report.file.bytes),
+                          after: formatBytes(report.file_after),
+                        },
+                      ))}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {report && <RoomAndTime report={report} window={draft} noRoom={noRoom} />}
+            {report && <BlockedNote report={report} />}
+            <p className="text-muted-foreground text-xs">
+              {noRoom
+                ? t(
+                    "A run lists first what it could delete. It is deleted at least {hours} hours later and once there is room, unless something needs it by then.",
+                    { hours: data?.listed?.wait_hours ?? 0 },
+                  )
+                : t(
+                    "A run lists first what it could delete. The first run at least {hours} hours later deletes it, unless something needs it by then.",
+                    { hours: data?.listed?.wait_hours ?? 0 },
+                  )}
+            </p>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={() => save(true)}>{t("Switch on")}</AlertDialogAction>
