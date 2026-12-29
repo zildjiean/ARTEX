@@ -2932,6 +2932,13 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			errs = append(errs, err)
 			continue
 		}
+		if !ownDeleteJournal(parent, stage) {
+			// Not written by this server: it decides nothing. Kept for manual
+			// inspection, like a stage without a journal.
+			slog.Warn("[traffic] ignored a staging journal that is not the server's own private file", "stage", entry.Name())
+			stage.Close()
+			continue
+		}
 		journal, err := readDeleteJournal(stage)
 		if errors.Is(err, os.ErrNotExist) {
 			// Older versions did not persist enough information for lossless

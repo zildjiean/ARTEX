@@ -151,7 +151,9 @@ func openRootRealDir(root *os.Root, relDir string, create bool, perm os.FileMode
 			_ = cur.Close()
 			return nil, fmt.Errorf("%w: %q", errRootPathNotDir, part)
 		}
-		next, err := cur.OpenRoot(part)
+		// "/.": the lookup then opens part with O_DIRECTORY, so a named pipe swapped in
+		// is refused instead of waited for.
+		next, err := cur.OpenRoot(part + "/.")
 		if err != nil {
 			_ = cur.Close()
 			return nil, err
@@ -231,7 +233,7 @@ func wsOpenWriteTarget(parentRoot *os.Root, name string) (*os.File, bool, error)
 		}
 	}
 
-	flags := os.O_WRONLY
+	flags := os.O_WRONLY | openNoBlock
 	if !existed {
 		flags |= os.O_CREATE | os.O_EXCL
 	}
@@ -264,7 +266,7 @@ func wsOpenWriteTarget(parentRoot *os.Root, name string) (*os.File, bool, error)
 	if existed && !os.SameFile(before, opened) {
 		return closeOnError(errWorkspaceTargetChanged)
 	}
-	if wsFileHasMultipleLinks(opened) {
+	if wsFileHasMultipleLinks(opened) || (existed && !wsOpenedNameExists(parentRoot, name, out)) {
 		return closeOnError(errWorkspaceMultipleLinks)
 	}
 	afterParent, err := parentRoot.Stat(".")
@@ -665,7 +667,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
-	file, err := parentRoot.Open(base)
+	file, err := parentRoot.OpenFile(base, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -690,7 +692,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "workspace target changed during access")
 		return
 	}
-	if wsFileHasMultipleLinks(fi) {
+	if wsFileHasMultipleLinks(fi) || !wsOpenedNameExists(parentRoot, base, file) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
@@ -888,7 +890,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
-	file, err := parentRoot.Open(base)
+	file, err := parentRoot.OpenFile(base, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -907,7 +909,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "workspace target changed during access")
 		return
 	}
-	if wsFileHasMultipleLinks(fi) {
+	if wsFileHasMultipleLinks(fi) || !wsOpenedNameExists(parentRoot, base, file) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
