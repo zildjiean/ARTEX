@@ -32,7 +32,7 @@ import {
   PictureStateBadge,
   pictureOrigin,
   usePictureURL,
-} from "@/components/finding-pictures";
+} from "@/components/finding-picture-parts";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -201,7 +201,8 @@ function Stage({
     const key = Number(target.closest("[data-edit]")?.getAttribute("data-edit"));
     const from = edits.find((o) => o.key === key);
     dispatch({ type: "selected", key: from ? key : null });
-    if (from) drag.current = { ...at, moved: false, key, from, handle: target.getAttribute("data-handle") ?? undefined };
+    if (from)
+      drag.current = { ...at, moved: false, key, from, handle: target.getAttribute("data-handle") ?? undefined };
   }
 
   function move(e: React.PointerEvent) {
@@ -253,7 +254,7 @@ function Stage({
   const arrows: PictureEdit[] = edits.filter((e) => e.kind === "arrow");
   if (draft?.kind === "arrow") arrows.push(draft);
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: drawing with a pointer; the buttons above and the boxes themselves take the keyboard.
+    // Drawing with a pointer; the buttons above and the boxes themselves take the keyboard.
     <div
       ref={ref}
       data-picture-stage=""
@@ -607,7 +608,9 @@ export function PictureWindow({
                 <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <p>
-                    <span className="font-medium">{t("Suggestions can miss data. Look at the whole picture yourself.")}</span>{" "}
+                    <span className="font-medium">
+                      {t("Suggestions can miss data. Look at the whole picture yourself.")}
+                    </span>{" "}
                     {t(
                       "They come from fixed rules on the text of the page, not from a model. Names, addresses and text inside images are often missed.",
                     )}
@@ -630,7 +633,9 @@ export function PictureWindow({
                     </p>
                   )}
                   {check.page_known && open.length === 0 ? (
-                    <p className="text-muted-foreground">{t("No open suggestion. This does not mean that nothing is left to hide.")}</p>
+                    <p className="text-muted-foreground">
+                      {t("No open suggestion. This does not mean that nothing is left to hide.")}
+                    </p>
                   ) : null}
                   <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
                     {open.map((s) => (
@@ -660,7 +665,10 @@ export function PictureWindow({
                     {list.map(({ edit, name }) => (
                       <li
                         key={edit.key}
-                        className={cn("flex items-center gap-1 rounded-md ps-2", edit.key === state.selected && "bg-muted")}
+                        className={cn(
+                          "flex items-center gap-1 rounded-md ps-2",
+                          edit.key === state.selected && "bg-muted",
+                        )}
                       >
                         <button
                           type="button"
@@ -727,7 +735,9 @@ export function PictureWindow({
               <p className="text-muted-foreground text-xs">
                 {originalGone
                   ? t("The original was deleted. You can only decide whether the copy may be used.")
-                  : t("A report only gets a checked picture. The original goes {days} days after the check.", { days: 90 })}
+                  : t("A report only gets a checked picture. The original goes {days} days after the check.", {
+                      days: 90,
+                    })}
                 {open.length > 0 && canEdit ? (
                   <Badge variant="outline" className="ms-2 border-amber-500/40 text-amber-800 dark:text-amber-300">
                     {t("Suggestions not hidden: {count}", { count: open.length })}

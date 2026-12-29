@@ -140,7 +140,10 @@ export function pictureCheckReducer(state: PictureCheckState, action: PictureChe
       return hide(state, openSuggestions(state));
     case "suggestionIgnored":
       // Nothing that is saved changes.
-      return { ...step(state, { suggestions: state.suggestions.filter((s) => s.key !== action.key) }), dirty: state.dirty };
+      return {
+        ...step(state, { suggestions: state.suggestions.filter((s) => s.key !== action.key) }),
+        dirty: state.dirty,
+      };
     case "selected":
       return { ...state, selected: action.key };
     case "text":

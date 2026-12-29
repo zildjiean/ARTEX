@@ -19,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence"
 )
 
 // stuckTransport is a browser that no longer reads: a write never ends.
@@ -81,6 +82,12 @@ func inventedSite(t *testing.T) string {
 			page(w, 200, "Search", r.URL.Query().Get("q")) // reflected as is
 		case "/orders/2":
 			page(w, 200, "Order 2", "<h1>Order of customer B</h1>")
+		case "/customer":
+			page(w, 200, "Customer", `<h1>Customer B</h1><dl><dt>Email</dt><dd>customer.b@<b>example.com</b></dd><dt>Phone</dt><dd>+66 81 234 5678</dd></dl>
+<table><tr><th>Token</th></tr><tr><td>eyJhbGciOi.eyJzdWIiOjJ9.c2ln</td></tr></table><input value="written in"><input type=password value="hunter2-invented">
+<p style="visibility:hidden">hidden@example.com</p><div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='<p>shadow@example.com</p>'</script>`)
+		case "/words":
+			page(w, 200, "Words", `<div id=n></div><script>let s='';for(let i=0;i<200000;i++)s+='<i>w'+i+'@example.com</i> ';n.innerHTML=s</script>`)
 		case "/login":
 			page(w, 200, "Sign in", "<form><input name=u><input type=password name=p></form>")
 		case "/hidden-password":
@@ -188,6 +195,8 @@ func TestCaptureWithChromium(t *testing.T) {
 	}{
 		{"xss marker", "/xss?q=" + "%3Cdiv%20id%3Dm%20style%3D%22background%3Ared%3Bheight%3A300px%22%3E%3C/div%3E%3Cscript%3Em.textContent%3Ddocument.domain%3C/script%3E", "/xss?q=", 200, nil},
 		{"idor", "/orders/2", "/orders/2", 200, nil},
+		{"customer", "/customer", "/customer", 200, []string{pictureLoginPage}},
+		{"many words", "/words", "/words", 200, []string{picturePageLonger}},
 		{"login", "/login", "/login", 200, []string{pictureLoginPage}},
 		{"hidden password", "/hidden-password", "/hidden-password", 200, nil},
 		{"error", "/error", "/error", 500, []string{pictureHTTPError}},
@@ -213,6 +222,13 @@ func TestCaptureWithChromium(t *testing.T) {
 			}
 			if len(tc.warnings) == 0 && len(p.Warnings) > 0 && tc.name != "noise" {
 				t.Errorf("warnings: %v", p.Warnings)
+			}
+			t.Logf("%d words", len(p.Words))
+			if len(p.Words) > maxPageWords {
+				t.Fatal("too many words")
+			}
+			if tc.name == "customer" {
+				checkCustomerWords(t, p)
 			}
 			if tc.name == "xss marker" {
 				img, _, err := image.Decode(bytes.NewReader(p.Data))
@@ -272,6 +288,45 @@ func TestCaptureWithChromium(t *testing.T) {
 	}
 }
 
+// checkCustomerWords: the suggestions lie on the text in the picture, and a value
+// that nobody sees is not read.
+func checkCustomerWords(t *testing.T, p *capturedPage) {
+	t.Helper()
+	raw, err := json.Marshal(p.Words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"hunter2", "hidden@example.com"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Errorf("%s was read", secret)
+		}
+	}
+	img, _, err := image.Decode(bytes.NewReader(p.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, s := range evidence.SuggestPictureBoxes(p.Words, img.Bounds().Dx(), img.Bounds().Dy()) {
+		kinds[s.Kind]++
+		dark := false
+		for y := s.Y; y < s.Y+s.H; y++ {
+			for x := s.X; x < s.X+s.W; x++ {
+				r, _, _, _ := img.At(x, y).RGBA()
+				dark = dark || r < 0x8000
+			}
+		}
+		if !dark {
+			t.Errorf("nothing is under the suggestion %+v", s)
+		}
+	}
+	t.Log(kinds)
+	for kind, n := range map[string]int{"email": 2, "phone": 1, "token": 1, "secret": 1, "field": 1} {
+		if kinds[kind] < n {
+			t.Errorf("%d suggestions of kind %s, want %d: %s", kinds[kind], kind, n, raw)
+		}
+	}
+}
+
 // captureToolWithChromium: two tasks want the browser, and the picture goes to the
 // finding of the first through report steps.
 func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.T, string)) {
@@ -309,7 +364,7 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	if err := json.Unmarshal([]byte(answer), &out); err != nil || out.URL != "http://shop.example.com/orders/2" {
 		t.Fatal(answer, err)
 	}
-	if len(answer) > 1000 || strings.Contains(answer, "base64") {
+	if len(answer) > 1000 || strings.Contains(answer, "base64") || strings.Contains(answer, "customer B") {
 		t.Fatalf("the model must get text only: %s", answer)
 	}
 	if !slices.Contains(out.Warnings, pictureWarningText[pictureOutOfScope]) || !slices.Contains(out.Warnings, pictureWarningText[pictureNotLinked]) {
