@@ -164,6 +164,7 @@ function Stage({
   actualSize,
   edits,
   suggestions,
+  pointed,
   selected,
   dispatch,
 }: {
@@ -174,6 +175,8 @@ function Stage({
   actualSize: boolean;
   edits: Keyed<PictureEdit>[];
   suggestions: Keyed<PictureSuggestion>[];
+  /** The suggestion whose line in the list has the pointer or the focus. */
+  pointed: number | null;
   selected: number | null;
   dispatch: Dispatch;
 }) {
@@ -329,7 +332,10 @@ function Stage({
               type="button"
               title={SUGGESTION_KINDS[s.kind]}
               aria-label={t("Hide suggestion: {kind}", { kind: SUGGESTION_KINDS[s.kind] })}
-              className="absolute block border-2 border-amber-600 border-dashed bg-amber-400/25 hover:bg-amber-400/50 focus-visible:outline-3 focus-visible:outline-ring"
+              className={cn(
+                "absolute block border border-amber-600 border-dashed bg-amber-400/25 hover:bg-amber-400/50 focus-visible:outline-3 focus-visible:outline-ring sm:border-2",
+                s.key === pointed && "bg-amber-400/50 outline-3 outline-amber-600 outline-offset-2",
+              )}
               style={place(s, size)}
               onClick={() => dispatch({ type: "suggestionHidden", key: s.key })}
             />
@@ -387,6 +393,7 @@ export function PictureWindow({
   const [check, setCheck] = React.useState<PictureCheck | null>(null);
   const [loadError, setLoadError] = React.useState("");
   const [state, dispatch] = React.useReducer(pictureCheckReducer, initialPictureCheckState);
+  const [pointed, setPointed] = React.useState<number | null>(null);
   const [tool, setTool] = React.useState<Tool>("hide");
   const [preview, setPreview] = React.useState(false);
   const [actualSize, setActualSize] = React.useState(false);
@@ -447,6 +454,14 @@ export function PictureWindow({
       setBusy(false);
     }
   }
+
+  // Several suggestions have the same name, so its place lights up in the picture.
+  const pointing = (key: number) => ({
+    onPointerEnter: () => setPointed(key),
+    onPointerLeave: () => setPointed(null),
+    onFocus: () => setPointed(key),
+    onBlur: () => setPointed(null),
+  });
 
   function close() {
     if (busy) return;
@@ -584,6 +599,7 @@ export function PictureWindow({
                     actualSize={actualSize}
                     edits={state.edits}
                     suggestions={open}
+                    pointed={pointed}
                     selected={state.selected}
                     dispatch={dispatch}
                   />
@@ -639,13 +655,14 @@ export function PictureWindow({
                       {t("No open suggestion. This does not mean that nothing is left to hide.")}
                     </p>
                   ) : null}
-                  <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+                  <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
                     {open.map((s) => (
                       <li key={s.key} className="flex items-center gap-1">
                         <span className="me-auto min-w-0 wrap-anywhere">{SUGGESTION_KINDS[s.kind]}</span>
                         <Button
                           size="sm"
                           variant="ghost"
+                          {...pointing(s.key)}
                           onClick={() => dispatch({ type: "suggestionHidden", key: s.key })}
                         >
                           {t("Hide")}
@@ -653,6 +670,7 @@ export function PictureWindow({
                         <Button
                           size="sm"
                           variant="ghost"
+                          {...pointing(s.key)}
                           onClick={() => dispatch({ type: "suggestionIgnored", key: s.key })}
                         >
                           {t("Ignore")}
@@ -663,7 +681,7 @@ export function PictureWindow({
                 </Section>
                 <Section title={t("Boxes and marks ({count})", { count: list.length })}>
                   {list.length === 0 ? <p className="text-muted-foreground">{t("None")}</p> : null}
-                  <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+                  <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
                     {list.map(({ edit, name }) => (
                       <li
                         key={edit.key}
