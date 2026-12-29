@@ -50,7 +50,7 @@ func TestPictureCheckAPI(t *testing.T) {
 	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='200, Jane Sample',report='The order of jane sample.' WHERE id=$1`, f.FindingID); err != nil {
 		t.Fatal(err)
 	}
-	linkAsset(t, s.m.pg, f.FindingID, "https://shop.example.com/users/Jane%20Sample")
+	linkAsset(t, s.m.pg, f.FindingID, "https://shop.example.com/users/jane-sample")
 	var c pictureCheckDTO
 	w := req("GET", path+"/check", "")
 	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || w.Code != 200 {

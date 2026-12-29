@@ -342,10 +342,10 @@ func (v HiddenValues) Hide(s string) string {
 	return hidePatterns(s)
 }
 
-// ShownIn reports whether a text still shows a hidden phrase.
+// ShownIn reports whether a text still shows a hidden phrase, also as in an address.
 func (v HiddenValues) ShownIn(s string) bool {
 	return slices.ContainsFunc(v.Phrases, func(p string) bool {
-		return utf8.RuneCountInString(p) >= 4 && len(db.FindHidden(s, p, true)) > 0
+		return utf8.RuneCountInString(p) >= 4 && slices.ContainsFunc(db.HiddenForms(p), func(form string) bool { return len(db.FindHidden(s, form, true)) > 0 })
 	})
 }
 
