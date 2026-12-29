@@ -147,7 +147,8 @@ export function AddFindingStepsButton({ steps, readOnly }: { steps: FindingSteps
   const data = editing?.finding_id === steps.findingId ? editing : steps.data;
   if (readOnly || !data || data.steps.length > 0) return null;
   return (
-    <CardAction>
+    // The margin keeps the head as high as without the button.
+    <CardAction className="-my-1">
       <FindingStepsEditor
         key={steps.findingId}
         steps={steps}
