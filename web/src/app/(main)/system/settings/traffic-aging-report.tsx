@@ -128,7 +128,7 @@ export function BlockedNote({ report }: { report: TrafficAgingReport }) {
           { requests: report.blocked_requests.toLocaleString(), hosts: report.blocked_hosts.toLocaleString() },
         )}
       </p>
-      <ul className="mt-1 list-disc pl-4">
+      <ul className="mt-1 list-disc ps-4">
         {!!unscoped?.length && (
           <li>
             {t("Unfinished tasks without a scope set by a person")}:{" "}
@@ -350,9 +350,9 @@ export function TrafficAgingReportDialog({
               <TableRow>
                 <TableHead>{t("Host")}</TableHead>
                 <TableHead>{t("Tasks")}</TableHead>
-                <TableHead className="text-right">{t("Requests")}</TableHead>
-                <TableHead className="text-right">{t("Size now")}</TableHead>
-                <TableHead className="text-right">{t("Size after")}</TableHead>
+                <TableHead className="text-end">{t("Requests")}</TableHead>
+                <TableHead className="text-end">{t("Size now")}</TableHead>
+                <TableHead className="text-end">{t("Size after")}</TableHead>
                 <TableHead>{t("What happens")}</TableHead>
                 <TableHead>{t("Why")}</TableHead>
                 <TableHead />
@@ -371,9 +371,9 @@ export function TrafficAgingReportDialog({
                     {(r.tasks ?? []).map((x) => `#${x.id}`).join(", ") || "–"}
                     {r.task_count > (r.tasks ?? []).length && ` +${r.task_count - (r.tasks ?? []).length}`}
                   </TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">{r.requests.toLocaleString()}</TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">{formatBytes(r.bytes_now)}</TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">{formatBytes(r.bytes_after)}</TableCell>
+                  <TableCell className="text-end text-xs tabular-nums">{r.requests.toLocaleString()}</TableCell>
+                  <TableCell className="text-end text-xs tabular-nums">{formatBytes(r.bytes_now)}</TableCell>
+                  <TableCell className="text-end text-xs tabular-nums">{formatBytes(r.bytes_after)}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={actions[r.action].className}>
                       {actions[r.action].label}
@@ -382,7 +382,7 @@ export function TrafficAgingReportDialog({
                   <TableCell className="min-w-64 whitespace-normal text-muted-foreground text-xs">
                     <Why row={r} />
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="text-end">
                     {r.reason === "finding" && confirm(r.host, r.findings ?? [])}
                   </TableCell>
                 </TableRow>

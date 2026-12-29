@@ -196,7 +196,7 @@ export function TrafficAgingCard() {
           type="number"
           min={1}
           max={3650}
-          className="w-24 text-right tabular-nums"
+          className="w-24 text-end tabular-nums"
           value={draft?.[key] || ""}
           disabled={!draft || saving || !!busy}
           onChange={(e) => draft && setDraft({ ...draft, [key]: Number(e.target.value) })}

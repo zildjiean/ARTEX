@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"net/netip"
 	"time"
 )
 
@@ -119,6 +120,27 @@ const (
 	agingEnd  = `GREATEST(COALESCE(t.completed_at,t.updated_at),t.deleted_at,r.restarted_at)`
 )
 
+// TargetApprovalReason begins the reason of every scope row that came with the approval of a
+// target request.
+const TargetApprovalReason = "target-gate approval"
+
+// MarkTargetApproval marks the row of an address that is not yet a decision of a person,
+// before the approval of a target request turns it into a manual one. Without the mark such a
+// row would place the task, although the agent chose the address.
+func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
+	addr, err := netip.ParsePrefix(value)
+	if err != nil {
+		ip, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil // a name: agingPlaced does not count exact_host
+		}
+		addr = netip.PrefixFrom(ip, ip.BitLen())
+	}
+	_, err = tx.Exec(`UPDATE task_scope SET reason=concat_ws(': ',$3::text,NULLIF(reason,''))
+ WHERE task_id=$1 AND net=$2::cidr AND source<>'manual' AND COALESCE(reason,'') NOT LIKE $3||'%'`, taskID, addr.Masked().String(), TargetApprovalReason)
+	return err
+}
+
 // agingPlaced is true for a task when a person said which hosts it is about, and a column
 // proves that it was a person. Everything else places nothing and only adds holds: rows of
 // agents, imports and the product itself, a source value that nobody has decided on, and
@@ -126,7 +148,8 @@ const (
 // every writer; TestTrafficAgingOnlyPeoplePlaceATask runs them.
 //
 //   - a scope row with source manual that names a domain or a network. approved_by_operator is
-//     no proof here: a task that an agent starts inherits it.
+//     no proof here: a task that an agent starts inherits it. A row that came with the approval
+//     of a target request does not count, see MarkTargetApproval, and neither does exact_host.
 //   - a scope row with source manual for a company that has a domain or a network with
 //     approved_by_operator. Migration 0025 approved every older row, whoever wrote it, so only
 //     rows made after it count. Assets of the company never do, agents register them.
@@ -136,7 +159,7 @@ const (
 // companies, once also from assets of agents. An allow rule and an approved target answer
 // whether a host may be reached, not what the task is about, and do not say who wrote them
 // or that an agent chose the host.
-const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
+const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND COALESCE(s.reason,'') NOT LIKE '` + TargetApprovalReason + `%' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
         OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr')
             AND c.approved_by_operator AND c.created_at>(SELECT applied_at FROM schema_migrations WHERE version=25))))
     OR EXISTS (SELECT 1 FROM task_asset_links l JOIN assets a ON a.id=l.asset_id

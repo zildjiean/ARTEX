@@ -45,7 +45,7 @@ export function TrafficAgingListedDialog({ hours, onClose }: { hours: number; on
             <TableHeader>
               <TableRow>
                 <TableHead>{t("Host")}</TableHead>
-                <TableHead className="text-right">{t("Requests")}</TableHead>
+                <TableHead className="text-end">{t("Requests")}</TableHead>
                 <TableHead>{t("Listed")}</TableHead>
               </TableRow>
             </TableHeader>
@@ -53,7 +53,7 @@ export function TrafficAgingListedDialog({ hours, onClose }: { hours: number; on
               {(rows ?? []).slice(0, shown).map((r) => (
                 <TableRow key={r.host}>
                   <TableCell className="min-w-48 whitespace-normal break-all font-mono text-xs">{r.host}</TableCell>
-                  <TableCell className="text-right text-xs tabular-nums">{r.requests.toLocaleString()}</TableCell>
+                  <TableCell className="text-end text-xs tabular-nums">{r.requests.toLocaleString()}</TableCell>
                   <TableCell className="text-xs">{formatShortDateTime(r.listed_at, { seconds: false })}</TableCell>
                 </TableRow>
               ))}
