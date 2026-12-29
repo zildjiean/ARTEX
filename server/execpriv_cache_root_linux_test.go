@@ -23,6 +23,14 @@ func permissionFixture(t *testing.T) (*execRootFixture, string) {
 	if err := os.WriteFile(file, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The completion record holds the modification time of the run directory, and the
+	// kernel's clock for it moves only every few milliseconds. A test that adds an entry
+	// within the same tick would leave the time, and so the record, as it was. An old
+	// time makes every later change visible.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(f.work, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
 		t.Fatal(err)
 	}
