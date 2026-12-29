@@ -461,8 +461,8 @@ func TestTurboAppliesToConversation(t *testing.T) {
 		t.Fatal("a turbo-off conversation ask was allowed")
 	}
 
-	// 2. Conversation with turbo=true (default) accepts target requests and plain asks automatically.
-	convOn, err := d.CreateConversationGated("mainagent", "turbo on conversation", nil, true)
+	// 2. Conversation with turbo=true accepts target requests and plain asks automatically.
+	convOn, err := d.CreateConversationWithOptions("mainagent", "turbo on conversation", nil, true, true)
 	if err != nil {
 		t.Fatal(err)
 	}
