@@ -45,7 +45,7 @@ func TestReportFindingKeepsTheFindingWithBrokenSteps(t *testing.T) {
 		{"control characters", `,"steps":[{"action":"open\u0000\u0007 it"}]`, "1 saved", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(`{"vulnclass":"IDOR","severity":"high","summary":"steps ` + tc.name + `","evidence":"output"` + tc.steps + `}`)
+			raw := json.RawMessage(`{"vulnclass":"IDOR","name":"Order of another user","severity":"high","summary":"steps ` + tc.name + `","evidence":"output"` + tc.steps + `}`)
 			// The stored schema is JSON, so check that form of it as well.
 			var stored map[string]any
 			encoded, _ := json.Marshal(tool.InputSchema())
