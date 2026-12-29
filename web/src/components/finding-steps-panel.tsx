@@ -15,12 +15,11 @@ import {
   stepsComplete,
   stepsToSave,
 } from "@/components/_state/finding-steps-editor.reducer";
+import { type FindingPicturesContext, pictureTime } from "@/components/finding-picture-parts";
 import {
   AddPictureButton,
-  type FindingPicturesContext,
   NoPictureReasonBox,
   PictureFigure,
-  pictureTime,
   UncheckedPicturesNote,
 } from "@/components/finding-pictures";
 import { EVIDENCE_ROLES } from "@/components/finding-traffic-panel";
