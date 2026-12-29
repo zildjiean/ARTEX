@@ -106,8 +106,9 @@ applies the same rule.
 
 The texts are listed in one place, `findingTextColumns` in `db/finding_hidden_values.go`: name, type, summary,
 evidence, detailed report, note on the verification, counterevidence, confidence rationale, retests (notes,
-summary, evidence), address and note of the bound requests, and address, title and account of the pictures (as
-recorded only while the original is there), with the steps from `FindingStep.Texts`.
+summary, evidence), address and note of the bound requests, address, domain, root domain, IP address and app name of
+the affected assets (`findings.asset_ids`), and address, title and account of the pictures (as recorded only while
+the original is there), with the steps from `FindingStep.Texts`.
 `TestEachTextOfAFindingIsListed` fails when a finding gets a text that is neither there nor marked as not printed.
 
 - Pictures that are not checked, or not usable, are not deleted by this. The finding shows how old they are.

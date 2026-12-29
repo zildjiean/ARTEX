@@ -50,6 +50,7 @@ func TestPictureCheckAPI(t *testing.T) {
 	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='200, Jane Sample',report='The order of jane sample.' WHERE id=$1`, f.FindingID); err != nil {
 		t.Fatal(err)
 	}
+	linkAsset(t, s.m.pg, f.FindingID, "https://shop.example.com/users/Jane%20Sample")
 	var c pictureCheckDTO
 	w := req("GET", path+"/check", "")
 	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || w.Code != 200 {
@@ -83,7 +84,7 @@ func TestPictureCheckAPI(t *testing.T) {
 	put(`{"version":0,"state":"checked","edits":[{"kind":"hide","x":50,"y":0,"w":24,"h":7}]}`, 422)
 	got := put(`{"version":0,"state":"checked","edits":`+hide+`,"url":"https://shop.example.com/orders/2?q=Jane+Sample","title":"Order of Jane Sample","role":"tester A","checked_by":"someone else"}`, 200)
 	if got.Check.State != db.PictureChecked || got.Check.UpdatedBy != artexUsername || got.Check.Title != "Order of ***" || got.Check.URL != "https://shop.example.com/orders/2?q=***" ||
-		got.Check.OriginalUntil == nil || len(got.Check.StepsShowing) != 1 || got.Check.StepsShowing[0] != 2 || strings.Join(got.Check.TextsShowing, ",") != "evidence,report" {
+		got.Check.OriginalUntil == nil || len(got.Check.StepsShowing) != 1 || got.Check.StepsShowing[0] != 2 || strings.Join(got.Check.TextsShowing, ",") != "evidence,report,asset" {
 		t.Fatalf("%+v", got.Check)
 	}
 	card := got.Steps.Pictures[0]
@@ -225,6 +226,15 @@ func archiveAndRestoreTask(t *testing.T, s *Server, taskID int64) {
 	}
 }
 
+func linkAsset(t *testing.T, pg *db.DB, finding int64, url string) {
+	t.Helper()
+	if _, err := pg.Exec(`WITH a AS (INSERT INTO assets(type,url,method,task_ids) SELECT 'endpoint',$2,'GET',ARRAY[task_id] FROM findings WHERE id=$1 RETURNING id)
+UPDATE findings SET asset_ids=jsonb_build_array(a.id) FROM a WHERE findings.id=$1`, finding, url); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM assets WHERE url=$1`, url) })
+}
+
 // A checked picture survives an archive, and the clean-up after it.
 func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
@@ -278,4 +288,14 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 		t.Fatalf("%+v %v", again, err)
 	}
 	checkSteps()
+	// A word that only an affected asset has. The asset goes into the archive too.
+	linkAsset(t, pg, f.FindingID, "https://shop.example.com/cities/utrecht")
+	if _, err := pg.Exec(`UPDATE xfinit_finding_picture_checks SET hidden='{Rotterdam,Utrecht}' WHERE picture_id=$1`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
+	var hidden string
+	if err := pg.QueryRow(`SELECT hidden::text FROM xfinit_report_pictures_masked WHERE finding_id=$1`, f.FindingID).Scan(&hidden); err != nil || hidden != "{Utrecht}" {
+		t.Fatal(hidden, err)
+	}
 }

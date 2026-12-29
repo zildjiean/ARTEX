@@ -10,8 +10,10 @@ import (
 // Text columns of a finding that no report prints as a text, by table. A hidden word
 // that stands only there is not kept.
 var findingTextsNotPrinted = map[string]string{
-	"findings":                 "severity worker asset_ids status verification_status report_state cvss_vector",
-	"finding_retests":          "status verdict snapshot error",
+	"findings":        "severity worker asset_ids status verification_status report_state cvss_vector",
+	"finding_retests": "status verdict snapshot error",
+	// A report prints the method too, but it is one of a few fixed words.
+	"assets":                   "type company_source icp bound_domains open_ports record_type record_value bundle_id category app_description app_icp service_type service_name favicon_mmh3 page_title technologies auth method params extra",
 	"finding_traffic_bindings": "snapshot_id role",
 	// The heads are encrypted and, like the bodies, attachments of the evidence.
 	"traffic_evidence_snapshots":    "id source_traffic_id method content_type req_head resp_head req_hash resp_hash",
@@ -33,7 +35,7 @@ func TestEachTextOfAFindingIsListed(t *testing.T) {
 		}
 		known = append(known, strings.Fields(findingTextsNotPrinted[table])...)
 		columns, err := queryList(d, scanString, `SELECT column_name::text FROM information_schema.columns WHERE table_schema='public' AND table_name=$1
-AND udt_name IN ('text','varchar','bpchar','json','jsonb','_text','_varchar')`, table)
+AND udt_name IN ('text','varchar','bpchar','json','jsonb','_text','_varchar','_json','_jsonb')`, table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,10 +93,16 @@ func TestHiddenWordsStayWhileATextHasThem(t *testing.T) {
 	exec(`INSERT INTO finding_retests(finding_id,status,snapshot) VALUES($1,'completed','{}')`, f.FindingID)
 	exec(`INSERT INTO traffic_evidence_snapshots(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len) VALUES('s','t',0,'','GET',200,'','','','',0,0)`)
 	exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,position) VALUES($1,'s',0)`, f.FindingID)
-	// Each text has a word of its own. The words of another finding do not count.
+	var asset int64
+	if err := d.QueryRow(`INSERT INTO assets(type) VALUES('endpoint') RETURNING id`).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO assets(type,url) VALUES('endpoint','https://shop.example.com/elsewhere')`)
+	exec(`UPDATE findings SET asset_ids=jsonb_build_array('no number',$2::bigint) WHERE id=$1`, f.FindingID, asset)
+	// Each text has a word of its own. The words of another finding or asset do not count.
 	_, foreign := stepsFixture(t, d, "another finding")
 	exec(`UPDATE findings SET summary='elsewhere' WHERE id=$1`, foreign.FindingID)
-	where := map[string]string{"findings": fmt.Sprintf("id=%d", f.FindingID), "xfinit_finding_pictures": fmt.Sprintf("id=%d", other), "xfinit_finding_picture_checks": fmt.Sprintf("picture_id=%d", other)}
+	where := map[string]string{"assets": fmt.Sprintf("id=%d", asset), "findings": fmt.Sprintf("id=%d", f.FindingID), "xfinit_finding_pictures": fmt.Sprintf("id=%d", other), "xfinit_finding_picture_checks": fmt.Sprintf("picture_id=%d", other)}
 	set := func(i int, text string) {
 		t.Helper()
 		c := findingTextColumns[i]
@@ -142,7 +150,11 @@ func TestHiddenWordsStayWhileATextHasThem(t *testing.T) {
 				t.Fatal(n, err)
 			}
 		default:
-			set(i, "")
+			if c.column == "app_name" { // the last one of the asset
+				exec(`UPDATE findings SET asset_ids='[]' WHERE id=$1`, f.FindingID)
+			} else {
+				set(i, "")
+			}
 			prune()
 		}
 		check(c.table+"."+c.column+" changed", words[i+1:])

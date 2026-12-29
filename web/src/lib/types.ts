@@ -2004,6 +2004,7 @@ export type FindingTextKind =
   | "rationale"
   | "retest"
   | "traffic"
+  | "asset"
   | "picture";
 /** What the picture window works on. url, title and role go into a masked report. */
 export interface PictureCheck {

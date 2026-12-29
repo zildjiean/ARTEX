@@ -98,6 +98,7 @@ const TEXT_KINDS: Record<FindingTextKind, string> = {
   rationale: t("Confidence rationale"),
   retest: t("Retests"),
   traffic: t("Related traffic"),
+  asset: t("Related assets"),
   picture: t("Texts of another picture"),
 };
 

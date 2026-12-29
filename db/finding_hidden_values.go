@@ -81,6 +81,11 @@ var findingTextColumns = []struct{ kind, table, column string }{
 	{"retest", "finding_retests", "evidence"},
 	{"traffic", "finding_traffic_bindings", "note"},
 	{"traffic", "traffic_evidence_snapshots", "url"},
+	{"asset", "assets", "url"},
+	{"asset", "assets", "domain"},
+	{"asset", "assets", "root_domain"},
+	{"asset", "assets", "ip"},
+	{"asset", "assets", "app_name"},
 	{"picture", "xfinit_finding_picture_checks", "url"},
 	{"picture", "xfinit_finding_picture_checks", "title"},
 	{"picture", "xfinit_finding_picture_checks", "role"},
@@ -91,10 +96,13 @@ var findingTextColumns = []struct{ kind, table, column string }{
 
 // findingTextRows are the rows of the finding $1 in each of those tables, as x.
 var findingTextRows = map[string]string{
-	"findings":                      `findings x WHERE x.id=$1`,
-	"finding_retests":               `finding_retests x WHERE x.finding_id=$1`,
-	"finding_traffic_bindings":      `finding_traffic_bindings x WHERE x.finding_id=$1`,
-	"traffic_evidence_snapshots":    `finding_traffic_bindings b JOIN traffic_evidence_snapshots x ON x.id=b.snapshot_id WHERE b.finding_id=$1`,
+	"findings":                   `findings x WHERE x.id=$1`,
+	"finding_retests":            `finding_retests x WHERE x.finding_id=$1`,
+	"finding_traffic_bindings":   `finding_traffic_bindings x WHERE x.finding_id=$1`,
+	"traffic_evidence_snapshots": `finding_traffic_bindings b JOIN traffic_evidence_snapshots x ON x.id=b.snapshot_id WHERE b.finding_id=$1`,
+	// Its affected assets. asset_ids has no foreign key and can hold anything.
+	"assets": `assets x WHERE x.id=ANY(ARRAY(SELECT CASE WHEN v#>>'{}' ~ '^[0-9]{1,18}$' THEN (v#>>'{}')::bigint END
+FROM findings f CROSS JOIN LATERAL jsonb_path_query(f.asset_ids,'$[*]') v WHERE f.id=$1))`,
 	"xfinit_finding_picture_checks": `xfinit_finding_pictures p JOIN xfinit_finding_picture_checks x ON x.picture_id=p.id WHERE p.finding_id=$1`,
 	"xfinit_finding_pictures":       `xfinit_finding_pictures x WHERE x.finding_id=$1 AND x.original_deleted_at IS NULL`,
 }
