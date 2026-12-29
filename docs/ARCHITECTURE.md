@@ -113,6 +113,9 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 
 ### Traffic retention
 
+> Fork: this sweep cannot be switched on here, the setting stays 0. See patch AD in
+> [XFINIT-PATCHES.md](XFINIT-PATCHES.md) for the retention by task.
+
 Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
 `traffic_retention_days` setting (System → Settings, `0` = keep forever, the default)
 drives an hourly server-side sweep and an on-demand

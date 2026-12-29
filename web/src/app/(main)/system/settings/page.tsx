@@ -3,15 +3,7 @@
 import * as React from "react";
 
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  CpuIcon,
-  EraserIcon,
-  FlaskConicalIcon,
-  KeyboardIcon,
-  RadioTowerIcon,
-  SearchIcon,
-  ShieldAlertIcon,
-} from "lucide-react";
+import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ReadErrorNotice } from "@/components/read-error-notice";
@@ -64,14 +56,7 @@ function rich(s: string): React.ReactNode[] {
 
 export default function SystemSettingsPage() {
   const [state, dispatch] = React.useReducer(systemSettingsPageReducer, initialSystemSettingsPageState);
-  const {
-    switches,
-    webSearch: webSearchState,
-    apiKeys,
-    globalProxy: globalProxyInput,
-    runtime,
-    trafficRetention,
-  } = state;
+  const { switches, webSearch: webSearchState, apiKeys, globalProxy: globalProxyInput, runtime } = state;
   const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
   const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
@@ -145,38 +130,6 @@ export default function SystemSettingsPage() {
     },
     onError: saveFailed,
   });
-  const retentionSave = useMutation({
-    mutationFn: (days: number) => api.setSettings({ traffic_retention_days: days }),
-    onSuccess: (s, days) => {
-      apply(s);
-      dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
-      toast.success(
-        days === 0
-          ? t("Traffic retention disabled; recorded traffic is kept forever")
-          : t("Traffic older than {days} days will be deleted", { days }),
-      );
-    },
-    onError: saveFailed,
-  });
-  const savingRetention = retentionSave.isPending;
-  const saveRetention = () => {
-    const raw = trafficRetention.trim();
-    const days = Number(raw);
-    if (!raw || !Number.isInteger(days) || days < 0) {
-      toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
-      return;
-    }
-    retentionSave.mutate(days);
-  };
-
-  const prune = useMutation({
-    mutationFn: api.trafficPrune,
-    onSuccess: (r) =>
-      toast.success(t("Deleted {count} traffic records older than the retention window", { count: r.deleted })),
-    onError: (e) => toast.error(t("Prune failed: {error}", { error: e.message })),
-  });
-  const pruning = prune.isPending;
-
   const pythonDetect = useMutation({
     mutationFn: api.detectPython,
     onSuccess: (r) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: r.python_interpreter } }),
@@ -462,45 +415,7 @@ export default function SystemSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card className="mb-4 break-inside-avoid md:mb-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <EraserIcon className="size-4" />
-              {t("Traffic retention")}
-            </CardTitle>
-            <CardDescription>
-              {t(
-                "Delete recorded HTTP traffic older than the retention window to bound disk growth. Findings keep their bound evidence copies. 0 keeps traffic forever.",
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="flex items-end gap-2">
-              <div className="flex flex-1 flex-col gap-1.5">
-                <Label htmlFor="traffic-retention" className="text-sm font-normal text-muted-foreground">
-                  {t("Retention (days)")}
-                </Label>
-                <Input
-                  id="traffic-retention"
-                  type="number"
-                  min={0}
-                  value={trafficRetention}
-                  disabled={!loaded || savingRetention || pruning}
-                  onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
-                />
-              </div>
-              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={saveRetention}>
-                {savingRetention ? t("Saving…") : t("Save")}
-              </Button>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
-              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={() => prune.mutate()}>
-                {pruning ? t("Pruning…") : t("Prune now")}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+        {/* Fork: no card for the traffic retention of upstream. It deletes by age alone; the server refuses it. */}
         <TrafficAgingCard />
 
         <NoiseProfileCard />

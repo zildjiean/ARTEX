@@ -16,8 +16,11 @@ import (
 // touched. 0 (the default) keeps traffic forever.
 const (
 	settingTrafficRetentionDays = "traffic_retention_days"
-	maxTrafficRetentionDays     = 36500 // 100 years; keeps day arithmetic sane
-	trafficRetentionInterval    = time.Hour
+	// Fork: 0, upstream has 36500. Its retention deletes by age alone, also what the aging of
+	// patch AD holds, without a dry run. So it cannot be switched on: any other number is
+	// refused, and one that is already stored counts as off.
+	maxTrafficRetentionDays  = 0
+	trafficRetentionInterval = time.Hour
 )
 
 // trafficRetentionDays reads the stored window. Missing, unparseable or
@@ -94,7 +97,7 @@ func (s *Server) pruneTrafficRetention(w http.ResponseWriter, r *http.Request) {
 	}
 	days := trafficRetentionDays(s.m.pg)
 	if days <= 0 {
-		writeErr(w, 400, "traffic retention is disabled (set traffic_retention_days)")
+		writeErr(w, 400, "deletion by age alone is not available in this build, use traffic retention by task")
 		return
 	}
 	cutoff := trafficRetentionCutoff(days, time.Now())

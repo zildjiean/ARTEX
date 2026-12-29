@@ -870,7 +870,7 @@ func TestAgingProgressOverRuns(t *testing.T) {
 	found(t, tr, "keepmark")
 	target := AgingTarget{Host: "old.example.com", UpTo: future()}
 	first, err := tr.AgingForecast(ctx, []AgingTarget{target})
-	if err != nil || first.Measured || first.Seconds < 300/12 {
+	if err != nil || first.Measured || first.Seconds < 300/int64(agingGuess[agingIndex]) {
 		t.Fatalf("%+v %v", first, err)
 	}
 	w, err := agingWorkFor(ctx, tr.db, true, []AgingTarget{target})
@@ -1020,5 +1020,112 @@ func TestDamagedRowIsLeftOut(t *testing.T) {
 	}
 	if size, err := est.Host(context.Background(), "a.example.com", 4); err != nil || size.Now == 0 {
 		t.Fatal(size, err)
+	}
+}
+
+// After the aging deleted exchanges, neither the signals nor the leads of the planner name them.
+func TestAgingDeletionLeavesNothingRemembered(t *testing.T) {
+	tr, _ := openTraffic(t)
+	host, ctx := "gone.example.org", context.Background()
+	insertRow(t, tr, secretRow(1, "7", host, "/old-a"), secretRow(2, "7", host, "/old-b"))
+	if _, err := tr.db.Exec(`UPDATE exchanges SET path=''`); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := tr.Signals(ctx, host, 50); err != nil || len(rep.Signals) == 0 || len(readLeads(t, tr, 7, domains(host))) == 0 {
+		t.Fatal("no signals or leads at first", err)
+	}
+	causal := tr.causalGen.Load()
+	if res := runAging(t, tr, agingAll(AgingTarget{Host: host, UpTo: future(), Delete: true})); res.Deleted != 2 {
+		t.Fatalf("%+v", res)
+	}
+	if left := readLeads(t, tr, 7, domains(host)); len(left) > 0 {
+		t.Errorf("leads of deleted exchanges: %+v", left)
+	}
+	if tr.causalGen.Load() == causal {
+		t.Error("the causal state was not dropped")
+	}
+	// New traffic takes the free row numbers, so the numbers alone do not tell.
+	for _, id := range []string{"new-1", "new-2"} {
+		insertRow(t, tr, leadRow{id: id, host: host, path: "/" + id, ts: time.Now().Unix(), respBody: `{"ok":1}`})
+	}
+	rep, err := tr.Signals(ctx, host, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range rep.Signals {
+		if !strings.HasPrefix(sig.SampleID, "new-") {
+			t.Errorf("signal of a deleted exchange: %+v", sig)
+		}
+	}
+}
+
+// One damaged row is left out of every reader of many rows and counted there; only a
+// question about that exchange itself fails.
+func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
+	tr, _ := openTraffic(t)
+	ctx, host := context.Background(), "app.example.test"
+	recordGuessedApp(t, tr, "7")
+	recordDeceptionExchange(t, tr, "7", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+	recordDeceptionExchange(t, tr, "7", "GET", "/damaged", 200, nil, decoyMockHeaders(), strings.Repeat("some text ", 50))
+	// Content that a target sends cannot pass itself off as damaged.
+	recordDeceptionExchange(t, tr, "7", "GET", "/pretends", 200, nil, decoyMockHeaders(), "damaged ")
+	decoy, bad := exchangeIDOf(t, tr, "7", "/.env"), exchangeIDOf(t, tr, "7", "/damaged")
+	before, err := tr.SuspectedDecoys(ctx, 7, []string{decoy})
+	if err != nil || before[decoy] == "" {
+		t.Fatal(before, err)
+	}
+	sum, err := tr.Surface(ctx, host, 100)
+	if err != nil || sum.Damaged != 0 {
+		t.Fatal(sum, err)
+	}
+	total := sum.Scanned
+	runAging(t, tr, agingAll(AgingTarget{Host: host, UpTo: future()}))
+
+	for name, damage := range map[string]string{
+		"cut":      `substr(packed,1,length(packed)-3)`,
+		"no head":  `substr(packed,1,3)`,
+		"no magic": `x'ff'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=`+damage+` WHERE id=?`, bad); err != nil {
+				t.Fatal(err)
+			}
+			tr.clearSignalCache()
+			check := func(reader string, scanned, damaged int, err error) {
+				t.Helper()
+				if err != nil || scanned != total-1 || damaged != 1 {
+					t.Errorf("%s: %d scanned, %d damaged, %v; want %d and 1", reader, scanned, damaged, err, total-1)
+				}
+			}
+			for range 2 { // the second time from the cache
+				sig, err := tr.Signals(ctx, host, 100)
+				check("signals", sig.Scanned, sig.Damaged, err)
+			}
+			sum, err := tr.Surface(ctx, host, 100)
+			check("surface", sum.Scanned, sum.Damaged, err)
+			ai, err := tr.AISurface(ctx, host, 100)
+			check("AI surface", ai.Scanned, ai.Damaged, err)
+			flow, err := tr.ObjectFlow(ctx, host, 100)
+			check("object flow", flow.Scanned, flow.Damaged, err)
+
+			if got, err := tr.SuspectedDecoys(ctx, 7, []string{decoy}); err != nil || got[decoy] != before[decoy] {
+				t.Errorf("decoy: %v, %v, want %v", got, err, before)
+			}
+			if got, err := tr.SuspectedDecoys(ctx, 7, []string{bad}); !damagedRow(err) {
+				t.Errorf("the damaged exchange passes the decoy check: %v, %v", got, err)
+			}
+			var row int64
+			if err := tr.db.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, decoy).Scan(&row); err != nil {
+				t.Fatal(err)
+			}
+			if why, err := tr.guessedDecoyWithBaseline(ctx, 7, host, decoy, row); err != nil || why == "" {
+				t.Errorf("decoy with baseline: %q, %v", why, err)
+			}
+			for _, l := range readLeads(t, tr, 7, domains(host)) {
+				if l.SampleID == bad {
+					t.Errorf("lead of the damaged exchange: %+v", l)
+				}
+			}
+		})
 	}
 }

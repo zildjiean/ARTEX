@@ -479,6 +479,17 @@ func TestTrafficAgingOnlyPeoplePlaceATask(t *testing.T) {
 				t.Fatal("the approval opened nothing, is the case still real?")
 			}
 		}, domain},
+		{"approved network in the form of IPv6", nil, func(task int64) {
+			tool(task, "add_task_scope", `{"kind":"cidr","value":"192.0.2.0/24","reason":"x"}`)
+			tx, err := f.pg.Begin()
+			must(nil, err)
+			defer tx.Rollback()
+			must(s.grantPinnedTarget(tx, task, db.InterceptTarget{Outcome: "pinned", Host: "::ffff:192.0.2.0/120"}))
+			must(nil, tx.Commit())
+			if f.id(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='manual' AND kind='cidr' AND host(net)='192.0.2.0'`, task) != 1 {
+				t.Fatal("the approval opened nothing, is the case still real?")
+			}
+		}, domain},
 		{"started by an agent with a company", nil, nil, addOperator("company", "Known")},
 	} {
 		var task int64

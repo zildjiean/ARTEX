@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"net/netip"
 	"time"
 )
 
@@ -128,16 +127,13 @@ const TargetApprovalReason = "target-gate approval"
 // before the approval of a target request turns it into a manual one. Without the mark such a
 // row would place the task, although the agent chose the address.
 func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
-	addr, err := netip.ParsePrefix(value)
-	if err != nil {
-		ip, err := netip.ParseAddr(value)
-		if err != nil {
-			return nil // a name: agingPlaced does not count exact_host
-		}
-		addr = netip.PrefixFrom(ip, ip.BitLen())
+	// The same form as AddOperatorScope stores: an IPv4 network can be written as IPv6.
+	scope, err := ParseScopeLine(value)
+	if err != nil || scope.Net == "" {
+		return nil // a name, which agingPlaced does not count as exact_host, or no scope at all
 	}
 	_, err = tx.Exec(`UPDATE task_scope SET reason=concat_ws(': ',$3::text,NULLIF(reason,''))
- WHERE task_id=$1 AND net=$2::cidr AND source<>'manual' AND COALESCE(reason,'') NOT LIKE $3||'%'`, taskID, addr.Masked().String(), TargetApprovalReason)
+ WHERE task_id=$1 AND net=$2::cidr AND source<>'manual' AND COALESCE(reason,'') NOT LIKE $3||'%'`, taskID, scope.Net, TargetApprovalReason)
 	return err
 }
 

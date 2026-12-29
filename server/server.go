@@ -5568,7 +5568,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
 	if req.TrafficRetentionDays != nil && (*req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays) {
-		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+		writeErr(w, 400, "traffic_retention_days must stay 0: deletion by age alone is not available in this build, use traffic retention by task")
 		return
 	}
 	if req.Workers != nil && *req.Workers <= 0 {

@@ -33,6 +33,9 @@ type signalRow struct {
 	leads     rowLeads // left empty for a scan that does not report them
 	// The blob of the answer could not be read, so only its preview was.
 	blobMissing bool
+	// The stored content is damaged: only the lines above signals are set, and nothing
+	// is read from the row.
+	damaged bool
 }
 
 var rowSeed = maphash.MakeSeed()
@@ -65,6 +68,16 @@ type signalExchange struct {
 func scanSignalExchange(rows *sql.Rows) (x signalExchange, err error) {
 	err = rows.Scan(&x.rowID, &x.ts, &x.id, &x.taskID, &x.host, &x.method, &x.tmpl, &x.url, &x.status, &x.ctype, &x.reqHead, &x.reqBody, &x.respHead, &x.respBody, &x.respBlob, &x.durationMS)
 	return x, err
+}
+
+func (x signalExchange) damaged() bool {
+	return isDamaged([]string{x.reqHead, x.respHead}, x.reqBody, x.respBody)
+}
+
+func damagedSignalRow(x signalExchange) *signalRow {
+	none := unique.Make("")
+	return &signalRow{ts: x.ts, rowID: x.rowID, id: x.id, host: x.host, port: signalURLPort(x.url), damaged: true,
+		leads: rowLeads{route: none, aiCats: none, aiSigns: none}}
 }
 
 // signalHostLabel is the host that the signals of a row show: the scanned one when

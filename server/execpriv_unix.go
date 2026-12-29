@@ -725,9 +725,17 @@ func shareOpenedExecEntry(f *os.File, gid int, entry *wsEntryWatch) error {
 		if specialExecType(entry.Type()) {
 			continue // a socket, FIFO or device: never opened, left as it is
 		}
-		watch, err := wsWatchEntry(dir, name)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+		// Only a file can have a second name outside the tree, so only a file is watched.
+		// A watch can take one of the few inotify instances of the machine. It is never
+		// held while going down, and a file that cannot be watched is left for the next
+		// start instead of stopping this one.
+		var watch *wsEntryWatch
+		if entry.Type().IsRegular() {
+			if watch, err = wsWatchEntry(dir, name); err != nil {
+				log.Printf("[exec] permission walk: skipped %s: %v", filepath.Join(f.Name(), name), err)
+				changed = true
+				continue
+			}
 		}
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -750,6 +758,12 @@ func shareOpenedExecEntry(f *os.File, gid int, entry *wsEntryWatch) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		child := os.NewFile(uintptr(fd), name)
+		if info, err := child.Stat(); err == nil && info.Mode().IsRegular() != entry.Type().IsRegular() {
+			watch.close()
+			child.Close()
+			changed = true // replaced after it was listed: a file must be watched, a directory must not
+			continue
+		}
 		childErr := shareOpenedExecEntry(child, gid, watch)
 		watch.close()
 		closeErr := child.Close()

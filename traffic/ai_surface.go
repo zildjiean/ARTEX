@@ -45,6 +45,7 @@ type AISurfaceReport struct {
 	Host           string              `json:"host"`
 	Scanned        int                 `json:"scanned"`
 	ScanTruncated  bool                `json:"scan_truncated,omitempty"`
+	Damaged        int                 `json:"damaged,omitempty"` // left out because their stored content is damaged
 	EndpointCount  int                 `json:"endpoint_count"`
 	Truncated      bool                `json:"truncated,omitempty"`
 	Endpoints      []AISurfaceEndpoint `json:"endpoints"`
@@ -111,7 +112,7 @@ func (t *Traffic) aiSurface(ctx context.Context, host string, limit int, taskIDs
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
-LEFT JOIN ` + BodiesSQL + ` b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(aiSurfaceBodyCap, whereArgs, aiSurfaceScanLimit+1)...)
 	if err != nil {
@@ -137,7 +138,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	observedTools := map[string]bool{}
 	globalCats := map[string]bool{}
 
-	scanned := 0
+	scanned, damaged := 0, 0
 	scanTruncated := false
 	for rows.Next() {
 		if scanned == aiSurfaceScanLimit {
@@ -152,6 +153,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		)
 		if err := rows.Scan(&id, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
 			return AISurfaceReport{}, err
+		}
+		if isDamaged([]string{reqHead, respHead}, reqBody, respBody) {
+			damaged++
+			continue
 		}
 		scanned++
 		method = canonicalMethod(method)
@@ -283,6 +288,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		Host:           displayHost,
 		Scanned:        scanned,
 		ScanTruncated:  scanTruncated,
+		Damaged:        damaged,
 		EndpointCount:  totalEndpoints,
 		Truncated:      truncated,
 		Endpoints:      endpoints,
