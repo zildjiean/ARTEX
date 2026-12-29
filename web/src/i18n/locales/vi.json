@@ -3234,5 +3234,7 @@
   "SHA-256 of the copy": "SHA-256 của bản sao",
   "Check picture": "Kiểm tra ảnh",
   "This is the copy for a masked report.": "Đây là bản sao cho báo cáo đã che.",
-  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX cũng không biết bạn che gì ở đây. Hãy tự xem lại nội dung của các bước: báo cáo đã che không thể thay các từ này ở đó."
+  "ARTEX also does not know what you hide here. Look at the steps and the other texts of the finding yourself: a masked report cannot replace these words there.": "ARTEX cũng không biết bạn che gì ở đây. Hãy tự xem lại các bước và các văn bản khác của phát hiện: báo cáo đã che không thể thay các từ này ở đó.",
+  "A value you hid is still in these texts of the finding: {texts}": "Giá trị bạn đã che vẫn còn trong các văn bản này của phát hiện: {texts}",
+  "Texts of another picture": "Văn bản của ảnh khác"
 }

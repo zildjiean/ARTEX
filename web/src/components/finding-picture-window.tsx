@@ -55,6 +55,7 @@ import { intlLocale, t } from "@/i18n";
 import { api, PictureConflictError } from "@/lib/api";
 import type {
   FindingPicture,
+  FindingTextKind,
   PictureCheck,
   PictureConflict,
   PictureEdit,
@@ -85,6 +86,38 @@ const SUGGESTION_KINDS: Record<PictureSuggestion["kind"], string> = {
   personal: t("Personal data"),
   field: t("Filled-in field"),
 };
+
+const TEXT_KINDS: Record<FindingTextKind, string> = {
+  name: t("Name"),
+  type: t("Vulnerability type"),
+  summary: t("Summary"),
+  evidence: t("Evidence"),
+  report: t("Detailed report"),
+  verification: t("Verification"),
+  counterevidence: t("Counterevidence"),
+  rationale: t("Confidence rationale"),
+  retest: t("Retests"),
+  traffic: t("Related traffic"),
+  picture: t("Texts of another picture"),
+};
+
+/** Where a value that is hidden in the picture still stands. */
+function stillShown(check: PictureCheck): string[] {
+  const out: string[] = [];
+  if (check.steps_showing.length > 0) {
+    out.push(
+      t("A value you hid is still in the text of these steps: {steps}", { steps: check.steps_showing.join(", ") }),
+    );
+  }
+  if (check.texts_showing.length > 0) {
+    out.push(
+      t("A value you hid is still in these texts of the finding: {texts}", {
+        texts: check.texts_showing.map((kind) => TEXT_KINDS[kind]).join(", "),
+      }),
+    );
+  }
+  return out;
+}
 
 const MARK = "#e02424";
 
@@ -438,14 +471,7 @@ export function PictureWindow({
         return;
       }
       toast.success(next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report"));
-      if (saved.check.steps_showing.length > 0) {
-        toast.warning(
-          t("A value you hid is still in the text of these steps: {steps}", {
-            steps: saved.check.steps_showing.join(", "),
-          }),
-          { duration: 15_000 },
-        );
-      }
+      for (const warning of stillShown(saved.check)) toast.warning(warning, { duration: 15_000 });
       onClose();
     } catch (e) {
       if (e instanceof PictureConflictError) setConflict(e.current);
@@ -732,17 +758,15 @@ export function PictureWindow({
                   {check.page_known ? null : (
                     <p className="text-amber-800 dark:text-amber-300">
                       {t(
-                        "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.",
+                        "ARTEX also does not know what you hide here. Look at the steps and the other texts of the finding yourself: a masked report cannot replace these words there.",
                       )}
                     </p>
                   )}
-                  {check.steps_showing.length > 0 ? (
-                    <p className="text-amber-800 dark:text-amber-300">
-                      {t("A value you hid is still in the text of these steps: {steps}", {
-                        steps: check.steps_showing.join(", "),
-                      })}
+                  {stillShown(check).map((warning) => (
+                    <p key={warning} className="text-amber-800 dark:text-amber-300">
+                      {warning}
                     </p>
-                  ) : null}
+                  ))}
                 </Section>
               </>
             ) : null}

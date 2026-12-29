@@ -82,9 +82,9 @@ and the second person sees who changed it and when, with the choice to load that
 **The copy** is a new image, made on the server from the decoded original: solid boxes in the pixels, no blur,
 no metadata, no layers. It is the only other form of the picture; there are no thumbnails. Address, title and
 account that go with the copy are masked too: the values under the boxes, the query string, and everything
-that looks like a token, e-mail address or number. The window warns when a hidden value is still in the text of a step,
-because ARTEX does not change the steps. For a picture without known words, such as one added by hand, it cannot
-warn: the window says that the person has to look at the texts of the steps.
+that looks like a token, e-mail address or number. The window warns when a hidden value is still in a step or in
+another text of the finding, and names them, because ARTEX does not change these texts. For a picture without
+known words, such as one added by hand, it cannot warn: the window says that the person has to look at them.
 
 One picture is made at a time, and the size is read before a file is decoded, so a hostile file cannot take the
 memory of the panel.
@@ -98,9 +98,17 @@ Without a good copy the original stays. After it the copy, the hashes and some h
 a person can still say that the copy is not usable.
 
 **Hidden words.** With the check ARTEX keeps the phrases and words that the page showed under the hide boxes
-(`hidden`), so that a masked report can hide them in the steps too. When the original goes, only those stay that
-still stand in the steps of the finding at that time. Later, a word goes too as soon as an edit takes it out of the
-steps; writing it there again does not bring it back. A restore of the task applies the same rule.
+(`hidden`), so that a masked report can hide them in the texts of the finding too. When the original goes, only
+those stay that still stand in a text of the finding that a report prints. When a word later stands in none of
+them any more, it goes too; writing it there again does not bring it back. A change of the steps, the report, the
+name or the type does this at once, the hourly clean-up does it for every other change, and a restore of the task
+applies the same rule.
+
+The texts are listed in one place, `findingTextColumns` in `db/finding_hidden_values.go`: name, type, summary,
+evidence, detailed report, note on the verification, counterevidence, confidence rationale, retests (notes,
+summary, evidence), address and note of the bound requests, and address, title and account of the pictures (as
+recorded only while the original is there), with the steps from `FindingStep.Texts`.
+`TestEachTextOfAFindingIsListed` fails when a finding gets a text that is neither there nor marked as not printed.
 
 - Pictures that are not checked, or not usable, are not deleted by this. The finding shows how old they are.
 - An archived task is not touched by the clean-up: its originals stay in the archive until it is restored or
@@ -175,9 +183,10 @@ How to read them:
   `jane-sample`, `jane_sample`, `janesample`); forms of up to 5 characters only as whole words (`HiddenForms` and
   `HiddenAsWord` in `db/finding_hidden_values.go`).
 - `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
-  the person who checked the picture was told to look at the steps. An empty list means that no known word is left.
-- After the original is gone, `hidden` has only the words that stand in the **steps**. A word that stands only in
-  another text of the finding, such as the summary, is no longer known.
+  the person who checked the picture was told to look at the texts of the finding. An empty list means that no known word is left.
+- After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
+  "Hidden words". Heads and bodies of the bound requests are not among them, nor is the description of the task:
+  a word that stands only there is no longer known.
 - All texts come from a model, a person or the target: show them as text, never as HTML or a link.
 - A finding without rows in `xfinit_report_steps` has no steps; its report text is all there is.
 - An older ARTEX has no views, and while an update runs they can be missing for a moment. Then make the report

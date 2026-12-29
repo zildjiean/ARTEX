@@ -3234,5 +3234,7 @@
   "SHA-256 of the copy": "副本的 SHA-256",
   "Check picture": "检查图片",
   "This is the copy for a masked report.": "这是用于脱敏报告的副本。",
-  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX 也不知道您在此处遮盖了什么。请自行检查各步骤的文字：脱敏报告无法在那里替换这些词。"
+  "ARTEX also does not know what you hide here. Look at the steps and the other texts of the finding yourself: a masked report cannot replace these words there.": "ARTEX 也不知道您在此处遮盖了什么。请自行检查各步骤和该漏洞的其他文字：脱敏报告无法在那里替换这些词。",
+  "A value you hid is still in these texts of the finding: {texts}": "您遮盖的值仍出现在该漏洞的以下文字中：{texts}",
+  "Texts of another picture": "其他图片的文字"
 }

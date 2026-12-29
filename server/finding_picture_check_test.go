@@ -47,6 +47,9 @@ func TestPictureCheckAPI(t *testing.T) {
 	if w := req("PUT", base+"/steps", `{"version":0,"steps":[{"action":"Open"},{"action":"Read","seen":"the order of Jane Sample"}]}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
+	if _, err := s.m.pg.Exec(`UPDATE findings SET evidence='200, Jane Sample',report='The order of jane sample.' WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
 	var c pictureCheckDTO
 	w := req("GET", path+"/check", "")
 	if err := json.Unmarshal(w.Body.Bytes(), &c); err != nil || w.Code != 200 {
@@ -80,7 +83,7 @@ func TestPictureCheckAPI(t *testing.T) {
 	put(`{"version":0,"state":"checked","edits":[{"kind":"hide","x":50,"y":0,"w":24,"h":7}]}`, 422)
 	got := put(`{"version":0,"state":"checked","edits":`+hide+`,"url":"https://shop.example.com/orders/2?q=Jane+Sample","title":"Order of Jane Sample","role":"tester A","checked_by":"someone else"}`, 200)
 	if got.Check.State != db.PictureChecked || got.Check.UpdatedBy != artexUsername || got.Check.Title != "Order of ***" || got.Check.URL != "https://shop.example.com/orders/2?q=***" ||
-		got.Check.OriginalUntil == nil || len(got.Check.StepsShowing) != 1 || got.Check.StepsShowing[0] != 2 {
+		got.Check.OriginalUntil == nil || len(got.Check.StepsShowing) != 1 || got.Check.StepsShowing[0] != 2 || strings.Join(got.Check.TextsShowing, ",") != "evidence,report" {
 		t.Fatalf("%+v", got.Check)
 	}
 	card := got.Steps.Pictures[0]

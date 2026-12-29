@@ -3234,5 +3234,7 @@
   "SHA-256 of the copy": "SHA-256 salinan",
   "Check picture": "Periksa gambar",
   "This is the copy for a masked report.": "Ini salinan untuk laporan tersamar.",
-  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX juga tidak mengetahui apa yang Anda sembunyikan di sini. Periksa sendiri teks langkah-langkahnya: laporan tersamar tidak dapat mengganti kata-kata ini di sana."
+  "ARTEX also does not know what you hide here. Look at the steps and the other texts of the finding yourself: a masked report cannot replace these words there.": "ARTEX juga tidak mengetahui apa yang Anda sembunyikan di sini. Periksa sendiri langkah-langkah dan teks lain dari temuan: laporan tersamar tidak dapat mengganti kata-kata ini di sana.",
+  "A value you hid is still in these texts of the finding: {texts}": "Nilai yang Anda sembunyikan masih ada di teks temuan ini: {texts}",
+  "Texts of another picture": "Teks gambar lain"
 }

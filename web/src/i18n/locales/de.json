@@ -3234,5 +3234,7 @@
   "SHA-256 of the copy": "SHA-256 der Kopie",
   "Check picture": "Bild prüfen",
   "This is the copy for a masked report.": "Dies ist die Kopie für einen maskierten Bericht.",
-  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX weiß auch nicht, was Sie hier verdecken. Sehen Sie sich die Texte der Schritte selbst an: Ein maskierter Bericht kann diese Wörter dort nicht ersetzen."
+  "ARTEX also does not know what you hide here. Look at the steps and the other texts of the finding yourself: a masked report cannot replace these words there.": "ARTEX weiß auch nicht, was Sie hier verdecken. Sehen Sie sich die Schritte und die anderen Texte des Befunds selbst an: Ein maskierter Bericht kann diese Wörter dort nicht ersetzen.",
+  "A value you hid is still in these texts of the finding: {texts}": "Ein verdeckter Wert steht noch in diesen Texten des Befunds: {texts}",
+  "Texts of another picture": "Texte eines anderen Bilds"
 }

@@ -561,7 +561,7 @@ func (s *Store) WithInstalledSnapshots(ctx context.Context, snapshots []db.Traff
 }
 
 func (s *Store) Collect(ctx context.Context, now time.Time) error {
-	return errors.Join(s.expireOriginals(ctx, now), s.collect(ctx, now))
+	return errors.Join(s.expireOriginals(ctx, now), s.DB.PruneHidden(ctx), s.collect(ctx, now))
 }
 
 func (s *Store) collect(ctx context.Context, now time.Time) error {

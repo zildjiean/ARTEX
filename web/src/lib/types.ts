@@ -1993,6 +1993,18 @@ export interface PictureSuggestion {
   w: number;
   h: number;
 }
+export type FindingTextKind =
+  | "name"
+  | "type"
+  | "summary"
+  | "evidence"
+  | "report"
+  | "verification"
+  | "counterevidence"
+  | "rationale"
+  | "retest"
+  | "traffic"
+  | "picture";
 /** What the picture window works on. url, title and role go into a masked report. */
 export interface PictureCheck {
   version: number;
@@ -2008,6 +2020,8 @@ export interface PictureCheck {
   updated_at: string | null;
   /** Numbers of the steps whose text still shows a hidden value. */
   steps_showing: number[];
+  /** The other texts of the finding that do. */
+  texts_showing: FindingTextKind[];
 }
 export interface PictureReview {
   version: number;

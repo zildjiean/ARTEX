@@ -354,7 +354,7 @@ func (d *DB) DuePictureOriginals(ctx context.Context, now time.Time) ([]int64, e
 // DuePictureTx reads one of them again under the lock, with its copy; nil when it
 // is no longer due.
 func DuePictureTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (*FindingPicture, *PictureCopy, error) {
-	// The finding first, as a change of its steps does: OriginalDeletedTx reads them.
+	// The finding first, as a change of its texts does: OriginalDeletedTx reads them.
 	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM findings WHERE id=(SELECT finding_id FROM xfinit_finding_pictures WHERE id=$1) FOR UPDATE`, id); err != nil {
 		return nil, nil, err
 	}
@@ -381,8 +381,8 @@ WHERE p.id=$2 AND `+pictureIsDue, now, id).Scan(&c.Data, &c.SHA256, &c.Mime)
 }
 
 // OriginalDeletedTx records that the original goes, and with it everything else
-// that shows what the boxes hide. Hidden values that stand in the steps stay, so
-// that a masked report can hide them there. The caller has the lock of DuePictureTx.
+// that shows what the boxes hide. Hidden values that stand in a text of the finding
+// stay, so that a masked report can hide them there. The caller has the lock of DuePictureTx.
 func OriginalDeletedTx(ctx context.Context, tx *sql.Tx, p *FindingPicture, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET original_deleted_at=$2 WHERE id=$1`, p.ID, now); err != nil {
 		return err
@@ -528,7 +528,7 @@ SELECT p.id,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$
 AND NOT EXISTS(SELECT 1 FROM xfinit_finding_picture_checks c WHERE c.picture_id=p.id AND c.state='checked')`, snapshot.TaskID); err != nil {
 		return err
 	}
-	// The steps are back already, perhaps shortened to the limits.
+	// The texts are back already, the steps perhaps shortened to the limits.
 	var findings []byte
 	if err := tx.QueryRow(`SELECT COALESCE(jsonb_agg(DISTINCT finding_id),'[]') FROM xfinit_finding_pictures WHERE task_id=$1 AND finding_id IS NOT NULL AND original_deleted_at IS NOT NULL`, snapshot.TaskID).Scan(&findings); err != nil {
 		return err

@@ -36,6 +36,8 @@ type pictureCheckDTO struct {
 	// StepsShowing are the numbers of the steps whose text still shows a value that
 	// is hidden in the picture.
 	StepsShowing []int `json:"steps_showing"`
+	// TextsShowing are the kinds of the other texts of the finding that do.
+	TextsShowing []string `json:"texts_showing"`
 }
 
 func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*pictureCheckDTO, error) {
@@ -48,7 +50,7 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	if err != nil {
 		return nil, err
 	}
-	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, PageKnown: words != nil,
+	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, TextsShowing: []string{}, PageKnown: words != nil,
 		CheckedAt: p.CheckedAt, OriginalUntil: p.OriginalUntil, OriginalDeletedAt: p.OriginalDeletedAt}
 	if check.Version == 0 {
 		var none evidence.HiddenValues
@@ -59,13 +61,19 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	}
 	out.Suggestions = evidence.SuggestPictureBoxes(words, p.Width, p.Height)
 	hidden := evidence.ValuesUnder(words, check.Edits)
-	steps, err := s.m.pg.GetFindingSteps(ctx, findingID)
+	texts, err := s.m.pg.FindingTexts(ctx, findingID)
 	if err != nil {
 		return nil, err
 	}
-	for i, step := range steps.Steps {
-		if slices.ContainsFunc(step.Texts(), hidden.ShownIn) {
-			out.StepsShowing = append(out.StepsShowing, i+1)
+	for _, text := range texts {
+		switch {
+		case text.Kind == db.PictureOriginalText || !hidden.ShownIn(text.Text):
+		case text.Step > 0:
+			if !slices.Contains(out.StepsShowing, text.Step) {
+				out.StepsShowing = append(out.StepsShowing, text.Step)
+			}
+		case !slices.Contains(out.TextsShowing, text.Kind):
+			out.TextsShowing = append(out.TextsShowing, text.Kind)
 		}
 	}
 	return out, nil

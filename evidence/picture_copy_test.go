@@ -456,7 +456,7 @@ func TestReviewNeedsDiskSpace(t *testing.T) {
 }
 
 // What the boxes hide is kept for the texts of a masked report; after the original
-// only as long as it stands in the steps of the finding.
+// only as long as it stands in a text of the finding, such as a step.
 func TestHiddenWordsForAMaskedReport(t *testing.T) {
 	s, finding := reviewFixture(t)
 	ctx := t.Context()
@@ -518,10 +518,19 @@ func TestHiddenWordsForAMaskedReport(t *testing.T) {
 			t.Fatal(tc.state, known, err)
 		}
 	}
-	if err := s.Collect(ctx, time.Now().Add(91*24*time.Hour)); err != nil {
-		t.Fatal(err)
+	cleanUp := func(summary string) {
+		t.Helper()
+		if _, err := s.DB.Exec(`UPDATE findings SET summary=$2 WHERE id=$1`, finding, summary); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Collect(ctx, time.Now().Add(91*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	check("original gone", `{"Jane Sample",Sample,Jane}`)
+	cleanUp("The customer lives in Rotterdam.")
+	check("original gone", all)
+	cleanUp("The customer lives there.")
+	check("summary changed", `{"Jane Sample",Sample,Jane}`)
 	steps("https://shop.example.com/u/1", "https://shop.example.com/u/2?name=Jane")
 	check("step edited", `{Jane}`)
 	steps("https://shop.example.com/u/1")
