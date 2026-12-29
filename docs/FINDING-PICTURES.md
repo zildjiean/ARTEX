@@ -5,7 +5,7 @@ nothing alone: it never makes a finding verified, never closes a goal and does n
 version. The linked traffic stays the evidence.
 
 A new picture is **Not checked**. Only a signed-in person can check it, and only a checked picture may go into
-a report. For now a picture stays in ARTEX: no report, export or other system gets it.
+a report. Outside ARTEX only the Report Portal can read pictures, through the views below and after a grant.
 
 ## How a picture is made
 
@@ -102,7 +102,7 @@ say that the copy is not usable.
 - An archive takes the check and the copy along. A copy that does not fit its hash comes back as Not checked.
 - Deleting the picture, the finding or the task deletes check and copy too.
 
-## For a report (not open yet)
+## For a report: the views
 
 | Report | Gets |
 |---|---|
@@ -110,13 +110,65 @@ say that the copy is not usable.
 | Real values | the picture with frames and arrows but without boxes; the copy when the original is gone |
 | Either, picture not checked or not usable | nothing |
 
-`db.ReportPictures` is this rule. The Report Portal reads the database with its own read-only role, so it will
-need two views with the text of `MaskedReportPicturesQuery` and `RealReportPicturesQuery`, and `SELECT` on them
-alone, never on the tables. Neither the views nor the grant exist yet. Columns of both:
-`id, finding_id, captured_at, checked_at, http_status, original_sha256, sha256, mime, data, url, title, role,
-real, marks`. `data` is the image and `sha256` its hash, which the reader should check. A row is there only
-while the picture is checked, so a reader must not keep it. For real values: take the row of the real view, and
-where there is none, the row of the masked view. A step names its picture in `picture_id`.
+The Report Portal reads the database with a read-only role of its own. For steps and pictures it reads three
+views, never the tables. ARTEX creates the views at start and **gives nobody access**.
+
+**Grant, by the operator, once** (as the owner of the database, with the name of the portal's role):
+
+```sql
+GRANT SELECT ON xfinit_report_steps, xfinit_report_pictures_masked, xfinit_report_pictures_real TO portal_reader;
+```
+
+Leave out `xfinit_report_pictures_real` when the portal makes no reports with real values. To take it back:
+`REVOKE SELECT ON … FROM portal_reader;`. The role needs `CONNECT` on the database and `USAGE` on the schema,
+which PostgreSQL gives to every role by default. ARTEX cannot see which of its users asks for a real-value
+report, so the portal has to check that right itself.
+
+**`xfinit_report_steps`**, one row per step:
+
+| Column | Type | |
+|---|---|---|
+| `finding_id` | bigint | |
+| `position` | int | from 1, in order |
+| `action`, `url`, `expected`, `seen`, `detail`, `no_picture` | text | empty when not given, never NULL |
+| `picture_id` | bigint | `id` in the views of pictures, or NULL |
+| `version`, `updated_at` | bigint, timestamptz | of the whole list; they change with each edit |
+
+**`xfinit_report_pictures_masked`** and **`xfinit_report_pictures_real`**, one row per picture, same columns:
+
+| Column | Type | |
+|---|---|---|
+| `id`, `finding_id` | bigint | |
+| `captured_at`, `checked_at` | timestamptz | |
+| `http_status` | int | 0 when unknown |
+| `original_sha256` | text | of the original |
+| `sha256`, `mime`, `data` | text, text, bytea | the image and its hash; `image/png` or `image/jpeg`, 3 MB at most |
+| `url`, `title`, `role` | text | masked in the masked view, as recorded in the other |
+| `real` | boolean | which of the two views |
+| `marks` | int | number of boxes, frames and arrows |
+
+How to read them:
+
+- Always with `WHERE finding_id = …` (or `= ANY(…)`): the view checks the hash of each image that it returns.
+- For real values take the row of the real view, and where there is none, the row of the masked view.
+- A `picture_id` without a row in the view is a picture that is not checked, or no longer there. Leave the
+  picture out.
+- A row is there only while the picture is checked, so read again for each report.
+- **The texts of the steps are not masked**, in no view. A masked report has to mask them itself.
+- All texts come from a model, a person or the target: show them as text, never as HTML or a link.
+- A finding without rows in `xfinit_report_steps` has no steps; its report text is all there is.
+- An older ARTEX has no views, and while an update runs they can be missing for a moment. Then make the report
+  without pictures, or try again.
+
+**What keeps them right** (`db/report_views.go`): each start compares the views with the text in the program and
+makes a view anew only when it differs. New migrations run without the views, because PostgreSQL refuses to
+change a column that a view uses; after them the views come back. The grants are kept, also when the start is
+stopped in between. So a change needs no migration of its own. New columns can come at any time: name the
+columns, no `SELECT *`. An error with the views is in the log and does not stop the panel. The views are
+`security_barrier` views: a function of the role cannot see the rows that they leave out.
+
+A dump has the views and the grants. Create the role before the restore when the server is a new one, or repeat
+the grant after it. Archive and restore of a task need nothing: the rows go with the archive and come back.
 
 ## Two open problems of upstream
 

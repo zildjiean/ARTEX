@@ -237,7 +237,20 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 	if err != nil || len(before) != 1 {
 		t.Fatal(before, err)
 	}
+	// The steps as the report portal reads them.
+	if err := pg.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, []db.FindingStep{{Action: "Open", PictureID: strconv.FormatInt(p.ID, 10)}, {Action: "Sign out"}}); err != nil {
+		t.Fatal(err)
+	}
+	checkSteps := func() {
+		t.Helper()
+		var got string
+		if err := pg.QueryRow(`SELECT string_agg(concat_ws('|',position,action,picture_id),',' ORDER BY position) FROM xfinit_report_steps WHERE finding_id=$1`, f.FindingID).Scan(&got); err != nil || got != fmt.Sprintf("1|Open|%d,2|Sign out", p.ID) {
+			t.Fatal(got, err)
+		}
+	}
+	checkSteps()
 	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
+	checkSteps()
 	after, err := pg.ReportPictures(t.Context(), f.FindingID, true)
 	if err != nil || len(after) != 1 || after[0].SHA256 != before[0].SHA256 || string(after[0].Data) != string(before[0].Data) || !after[0].CheckedAt.Equal(before[0].CheckedAt) {
 		t.Fatalf("%+v %v", after, err)

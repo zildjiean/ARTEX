@@ -404,21 +404,20 @@ type ReportPicture struct {
 // original, and the bytes are the ones that were made then.
 const reportPictureRule = `c.state='checked' AND p.checked_at IS NOT NULL AND c.original_sha256=p.sha256 AND p.finding_id IS NOT NULL AND encode(sha256(c.copy_data),'hex')=c.copy_sha256`
 
-// MaskedReportPicturesQuery and RealReportPicturesQuery are the bodies of the two
-// views that the report portal will read (docs/FINDING-PICTURES.md). Nothing has
-// them yet.
+// The bodies of the two views of pictures that the report portal reads
+// (report_views.go).
 const (
-	MaskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks
+	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule
-	RealReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks
+	realReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule + ` AND c.real_data IS NOT NULL AND encode(sha256(c.real_data),'hex')=c.real_sha256`
 )
 
 // ReportPictures returns the pictures a report of the finding may show. With real
 // values it falls back to the copy where the original is gone.
 func (d *DB) ReportPictures(ctx context.Context, findingID int64, real bool) ([]ReportPicture, error) {
-	read := func(query string) ([]ReportPicture, error) {
-		rows, err := d.QueryContext(ctx, `SELECT * FROM (`+query+`) v WHERE finding_id=$1 ORDER BY captured_at,id`, findingID)
+	read := func(view string) ([]ReportPicture, error) {
+		rows, err := d.QueryContext(ctx, `SELECT * FROM `+view+` WHERE finding_id=$1 ORDER BY captured_at,id`, findingID)
 		if err != nil {
 			return nil, err
 		}
@@ -433,11 +432,11 @@ func (d *DB) ReportPictures(ctx context.Context, findingID int64, real bool) ([]
 		}
 		return out, rows.Err()
 	}
-	masked, err := read(MaskedReportPicturesQuery)
+	masked, err := read(maskedReportPicturesView)
 	if err != nil || !real {
 		return masked, err
 	}
-	originals, err := read(RealReportPicturesQuery)
+	originals, err := read(realReportPicturesView)
 	if err != nil {
 		return nil, err
 	}
