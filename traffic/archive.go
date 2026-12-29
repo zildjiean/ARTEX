@@ -51,17 +51,23 @@ type ArchiveExchange struct {
 
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
 // lock while reading SQLite and blobs, so each body and its index row come from
-// one consistent point in time.
-func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
+// one consistent point in time. A compressed exchange whose content is damaged cannot be
+// packed: it is left out and returned, so that the caller can keep and report it.
+func (t *Traffic) ExportHosts(hosts []string, dir string) (n int64, damaged []DamagedExchange, err error) {
 	if t == nil || len(hosts) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
+	for _, h := range hosts { // also as recorded: a client may have sent capitals
+		if !slices.Contains(unique, h) {
+			unique = append(unique, h)
+		}
+	}
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
 	for i, host := range unique {
@@ -71,7 +77,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	rows, err := t.db.Query(`SELECT id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path
 FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,id`, args...)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer rows.Close()
 	snapshot := ArchiveSnapshot{Version: archiveVersionV2}
@@ -81,23 +87,27 @@ FROM exchanges WHERE host IN (`+strings.Join(placeholders, ",")+`) ORDER BY ts,i
 		var legacyPath string
 		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
 			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		var reqBlob, respBlob sql.NullString
 		err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob)
+FROM `+BodiesSQL+` WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &reqBlob, &item.RespHead, &item.RespBody, &respBlob)
+		if damagedRow(err) {
+			damaged = append(damaged, DamagedExchange{item.ID, item.Host})
+			continue
+		}
 		if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
 			req, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
 			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
+				return 0, nil, readErr
 			}
 			resp, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "response.http"))
 			if readErr != nil && !os.IsNotExist(readErr) {
-				return 0, readErr
+				return 0, nil, readErr
 			}
 			item.ReqHead, item.RespHead = string(req), string(resp)
 		} else if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		item.ReqBlob, item.RespBlob = reqBlob.String, respBlob.String
 		for _, hash := range []string{item.ReqBlob, item.RespBlob} {
@@ -108,13 +118,13 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 		snapshot.Exchanges = append(snapshot.Exchanges, item)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	_ = rows.Close()
 	for i := range snapshot.Exchanges {
 		rewritten, ruleIDs, err := t.RewriteInfo(snapshot.Exchanges[i].ID)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if rewritten {
 			snapshot.Exchanges[i].Rewritten = true
@@ -130,26 +140,29 @@ FROM exchange_bodies WHERE id=?`, item.ID).Scan(&item.ReqHead, &item.ReqBody, &r
 		for _, hash := range snapshot.Blobs {
 			source, err := t.blobPath(hash)
 			if err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			data, err := os.ReadFile(source)
 			if err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 		}
 	}
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "traffic.json"), raw, 0o600); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return int64(len(snapshot.Exchanges)), nil
+	return int64(len(snapshot.Exchanges)), damaged, nil
 }
+
+// DamagedExchange is one whose compressed content cannot be read.
+type DamagedExchange struct{ ID, Host string }
 
 // ImportArchive imports only missing exchange IDs. Current hot rows always win,
 // and repeated restore attempts are safe after a partial external failure.
@@ -243,6 +256,9 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 			if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowID, content); err != nil {
 				return imported, err
 			}
+		}
+		if err := noteImport(tx, item.Host); err != nil {
+			return imported, err
 		}
 		imported++
 	}

@@ -123,7 +123,9 @@ jobs:
         # keeps the database state deterministic.
         # traffic/hookvm runs without -race: its memory-budget test counts the
         # race detector's own allocations.
-        run: go test -race -p 1 $(go list ./... | grep -v '/traffic/hookvm$')
+        # -timeout: ./server alone takes 7 to 11 minutes here, depending on the
+        # runner, and the default limit is 10 per package.
+        run: go test -race -timeout 20m -p 1 $(go list ./... | grep -v '/traffic/hookvm$')
       - run: go test ./traffic/hookvm
 
   # The go job above tests the version go.mod pins. A newer Go can break the

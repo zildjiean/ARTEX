@@ -56,6 +56,7 @@ func (t *Traffic) RecordRawUDPDatagram(rec RawUDPCapture, previewBytes int) (str
 
 	preview, blobHash := t.spillRawDir(rec.Payload, previewBytes)
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 

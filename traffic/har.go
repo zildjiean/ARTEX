@@ -65,6 +65,7 @@ type HARLog struct {
 	Truncated       bool       `json:"_truncated,omitempty"`
 	TruncatedReason string     `json:"_truncatedReason,omitempty"`
 	TotalMatched    int        `json:"_totalMatched,omitempty"`
+	Damaged         []string   `json:"_damaged,omitempty"` // ids of exchanges left out because their stored content is damaged
 }
 
 type HARCreator struct {
@@ -187,7 +188,8 @@ type HARExportMeta struct {
 	TotalMatched    int
 	TotalBytes      int64 // total raw header + body bytes exported
 	Truncated       bool
-	TruncatedReason string // "" | "max_entries" | "max_bytes"
+	TruncatedReason string   // "" | "max_entries" | "max_bytes"
+	Damaged         []string // ids of exchanges left out because their stored content is damaged
 }
 
 // ImportHAR parses a HAR 1.2 JSON document and inserts valid entries into the
@@ -661,6 +663,9 @@ VALUES(?,?,?,?,?,?,?)`,
 			return false, fmt.Errorf("writing full-text index: %w", err)
 		}
 	}
+	if err := noteImport(tx, ex.host); err != nil {
+		return false, fmt.Errorf("recording the import: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("committing: %w", err)
 	}
@@ -743,6 +748,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	entries := make([]HAREntry, 0, len(matched))
 	for _, r := range matched {
 		reqHead, reqBytes, respHead, respBytes, err := t.loadFullExchange(r.id, r.legacyPath)
+		if damagedRow(err) {
+			meta.Damaged = append(meta.Damaged, r.id)
+			continue
+		}
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
@@ -833,6 +842,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Entries:         entries,
 			Truncated:       meta.Truncated,
 			TruncatedReason: meta.TruncatedReason,
+			Damaged:         meta.Damaged,
 		},
 	}
 	if meta.Truncated {
@@ -844,7 +854,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 func (t *Traffic) loadFullExchange(id, legacyPath string) (reqHead string, reqBody []byte, respHead string, respBody []byte, err error) {
 	var reqBlob, respBlob sql.NullString
 	err = t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob
-FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob)
+FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
 		rb, readErr := os.ReadFile(filepath.Join(t.dir, legacyPath, "request.http"))
 		if readErr != nil && !os.IsNotExist(readErr) {
