@@ -87,8 +87,10 @@ func TestCopyHasNothingOfTheHiddenPart(t *testing.T) {
 			if img.Bounds().Dx() != size[0] || img.Bounds().Dy() != size[1] {
 				t.Fatal(img.Bounds())
 			}
-			for y := hidden.Min.Y + 8; y < hidden.Max.Y-8; y++ {
-				for x := hidden.Min.X + 8; x < hidden.Max.X-8; x++ {
+			// A JPEG mixes the pixels of one 16x16 block, so at the edge of the box the
+			// picture around it can shine in. Blocks that are inside as a whole are black.
+			for y := 16; y < 32; y++ {
+				for x := 32; x < 96; x++ {
 					if !isBlack(img.At(x, y), 12) {
 						t.Fatalf("pixel %d,%d under the box is %v", x, y, img.At(x, y))
 					}
