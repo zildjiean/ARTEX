@@ -1907,6 +1907,14 @@ func (t *Traffic) ResponseContaining(lines []string, fromTS, toTS int64) (id str
 	if t == nil || len(lines) == 0 {
 		return "", false, nil
 	}
+	err = t.steady(func() error {
+		id, ok, err = t.responseContaining(lines, fromTS, toTS)
+		return err
+	})
+	return id, ok, err
+}
+
+func (t *Traffic) responseContaining(lines []string, fromTS, toTS int64) (id string, ok bool, err error) {
 	for _, line := range lines {
 		cond, arg, hasFTS := t.ftsFilter(line)
 		if !hasFTS {
@@ -2217,6 +2225,14 @@ const (
 // Also returns the total number of rows matching the filter (for the UI's
 // pagination). Bodies are never included in the rows.
 func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
+	err = t.steady(func() error {
+		rows, total, err = t.page(f, page, size)
+		return err
+	})
+	return rows, total, err
+}
+
+func (t *Traffic) page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
 	if size <= 0 || size > MaxPageSize {
 		size = DefaultPageSize
 	}
@@ -3358,7 +3374,15 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 // queryForTasks is query restricted to exchanges captured by taskIDs. An empty
 // taskIDs slice is the internal unscoped path; agent tools pass a non-empty
 // scope and fail closed before reaching it.
-func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
+func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) (rows []ExchangeMeta, err error) {
+	err = t.steady(func() error {
+		rows, err = t.queryOnce(host, contains, bodyContains, page, limit, taskIDs)
+		return err
+	})
+	return rows, err
+}
+
+func (t *Traffic) queryOnce(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}

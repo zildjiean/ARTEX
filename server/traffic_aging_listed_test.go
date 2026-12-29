@@ -215,7 +215,7 @@ func TestTrafficAgingSettings(t *testing.T) {
 		return fmt.Sprintf(`{"version":%d,"enabled":%v,"report_id":%q%s}`, c.Version, enabled, f.preview().ID, more)
 	}
 	// Off always works, and changes nothing else.
-	for _, body := range []string{`{"enabled":false}`, page(stale, false, `,"delete_days":0,"to":""`), page(agingConfig{Version: 99}, false, `,"pack_days":3`)} {
+	for _, body := range []string{`{"enabled":false}`, `{"enabled":false,"delete_days":0,"to":"","pack_days":3}`} {
 		f.on()
 		before := is(true)
 		f.call(f.s.putTrafficAging, "PUT", body, 200)
@@ -224,6 +224,17 @@ func TestTrafficAgingSettings(t *testing.T) {
 		}
 	}
 	f.call(f.s.putTrafficAging, "PUT", `{"enabled":false}`, 200) // again
+	// A page from before it was switched on saves its form, which says off: it never showed the
+	// switch on, so it must not switch it off.
+	old := is(false)
+	f.on()
+	now := is(true)
+	f.call(f.s.putTrafficAging, "PUT", page(old, false, `,"to":"05:00"`), 409)
+	if c := is(true); c != now {
+		t.Fatalf("%+v, was %+v", c, now)
+	}
+	f.call(f.s.putTrafficAging, "PUT", page(now, false, ``), 200)
+	is(false)
 	// A page from before that cannot switch it on again, nor change anything.
 	f.call(f.s.putTrafficAging, "PUT", page(stale, true, `,"to":"05:00"`), 409)
 	f.call(f.s.putTrafficAging, "PUT", page(stale, false, `,"to":"05:00"`), 409)

@@ -146,9 +146,10 @@ func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
 //   - a scope row with source manual that names a domain or a network. approved_by_operator is
 //     no proof here: a task that an agent starts inherits it. A row that came with the approval
 //     of a target request does not count, see MarkTargetApproval, and neither does exact_host.
-//   - a scope row with source manual for a company that has a domain or a network with
-//     approved_by_operator. Migration 0025 approved every older row, whoever wrote it, so only
-//     rows made after it count. Assets of the company never do, agents register them.
+//   - a scope row with source manual for a company that has a domain or a network that a
+//     person entered (company_scope_operator). approved_by_operator is no proof here either:
+//     migration 0025 and an older edit dialog set it for rows of agents. Assets of the company
+//     never count, agents register them.
 //   - an asset with a host that a person linked. An app has no host.
 //
 // An ICP number or a keyword leads only to what others register. Egress is copied from
@@ -156,8 +157,8 @@ func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
 // whether a host may be reached, not what the task is about, and do not say who wrote them
 // or that an agent chose the host.
 const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND COALESCE(s.reason,'') NOT LIKE '` + TargetApprovalReason + `%' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
-        OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr')
-            AND c.approved_by_operator AND c.created_at>(SELECT applied_at FROM schema_migrations WHERE version=25))))
+        OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c JOIN company_scope_operator o ON o.scope_id=c.id
+            WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr'))))
     OR EXISTS (SELECT 1 FROM task_asset_links l JOIN assets a ON a.id=l.asset_id
         WHERE l.task_id=t.id AND l.source='manual' AND a.type<>'app' AND concat(a.domain,a.ip,a.url)<>''))`
 
@@ -237,7 +238,22 @@ func agingRows(table string) string {
 	return `(SELECT concat_ws(',',count(*),sum(xmin::text::bigint)) FROM ` + table + `)`
 }
 
-// agingMark is cheap enough to be asked before every batch.
+// agingAssetsKey counts the calls of the asset API. Its assets look like those of agents.
+const agingAssetsKey = "traffic_aging_assets_entered"
+
+// AssetsEntered has to follow when a person has written assets, so that a running deletion
+// makes a new plan before it goes on.
+func (d *DB) AssetsEntered() error {
+	_, err := d.Exec(`INSERT INTO settings(key,value) VALUES($1,'1')
+ON CONFLICT(key) DO UPDATE SET value=(settings.value::bigint+1)::text, updated_at=now()`, agingAssetsKey)
+	return err
+}
+
+// agingMark is cheap enough to be asked before every batch. Every change of it costs a new
+// plan before the next deletion, so it holds what people decide, and evidence. What a running
+// task writes by itself, sometimes many times a second, belongs in agingWorkMark: a call that a
+// rule or the model approved, a target that Turbo accepted, a goal, hint, login, constraint or
+// scope row of an agent. Where the writer is not known, it counts as a person.
 var agingMark = `SELECT concat_ws('/',
  (SELECT md5(COALESCE(string_agg(concat_ws(',',id,status,paused,queued,completed_at,deleted_at,company_id,parent_ref,exploration_id,hashtext(concat_ws(E'\n',name,description,goal))),';' ORDER BY id),'')) FROM tasks),
  (SELECT sum(hashtext(agent_triggers::text)) FROM (SELECT id,enabled,interval_message,finding_message,goal_message,task_timeout_message,tool_call_message,task_create_message FROM agent_triggers) agent_triggers),
@@ -246,17 +262,20 @@ var agingMark = `SELECT concat_ws('/',
  (SELECT max(a.id) FROM tasks t CROSS JOIN LATERAL (SELECT max(id) AS id FROM activity WHERE exploration_id=t.exploration_id AND worker='user') a WHERE NOT ` + agingDone + `),
  (SELECT max(id) FROM conversation_activities WHERE kind='user'),
  (SELECT max(ordinal) FROM side_question_requests),
+ (SELECT sum(hashtext(id||title)) FROM conversations),
+ (SELECT sum(hashtext(n.id||n.payload::text)) FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id AND n.kind IN ('goal','hint') AND COALESCE(n.origin,'human')='human'),
+ (SELECT sum(hashtext(concat_ws(E'\n',id,description,goal))) FROM explorations),
  (` + agingArchiving + `),
- ` + agingRows("task_constraints") + `,` + agingRows("target_pins") + `,` + agingRows("task_intercept_rules") + `,
- ` + agingRows("task_scope") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope") + `,` + agingRows("task_relations") + `,
- ` + agingRows("task_asset_links WHERE source='manual'") + `,
+ ` + agingRows("task_constraints WHERE COALESCE(origin,'human')='human'") + `,` + agingRows("target_pins WHERE decided_by<>'turbo'") + `,` + agingRows("task_intercept_rules") + `,
+ ` + agingRows("task_scope WHERE source='manual'") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope_operator") + `,` + agingRows("settings WHERE key='"+agingAssetsKey+"'") + `,` + agingRows("task_relations") + `,
+ ` + agingRows("task_asset_links WHERE source='manual'") + `,` + agingRows("task_credentials WHERE source='user'") + `,` + agingRows("intercept_pending WHERE status='allowed' AND decided_by IN ('human','')") + `,
  ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,
  ` + agingRows("traffic_aging_releases") + `,` + agingRows("traffic_aging_restarts") + `)`
 
 var agingWorkMark = `SELECT concat_ws('/',
- (SELECT sum(hashtext(title)) FROM conversations),
  ` + agingRows("assets") + `,` + agingRows("task_asset_links") + `,` + agingRows("exploration_anchors") + `,` + agingRows("exploration_nodes") + `,
- ` + agingRows("explorations") + `,` + agingRows("task_credentials") + `,` + agingRows("coverage_ledger") + `,` + agingRows("coverage_frontier") + `,
+ ` + agingRows("coverage_ledger") + `,` + agingRows("coverage_frontier") + `,
+ ` + agingRows("task_constraints") + `,` + agingRows("target_pins") + `,` + agingRows("task_scope") + `,` + agingRows("company_scope") + `,` + agingRows("task_credentials") + `,
  ` + agingRows("intercept_pending") + `)`
 
 type rowQuerier interface {

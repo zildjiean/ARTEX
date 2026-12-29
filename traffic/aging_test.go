@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -540,6 +542,147 @@ func TestSearchDuringIndexReplacement(t *testing.T) {
 	integrity(t, tr)
 }
 
+// Not even the moment in which the replacement begins hides older traffic.
+func TestSearchWhileIndexReplacementBegins(t *testing.T) {
+	tr, _ := openTraffic(t)
+	seed(tr, "old.example.com", 60, "oldmark")
+	seed(tr, "new.example.com", 200, "newmark")
+	found(t, tr, "newmark")
+	began := make(chan struct{})
+	stop := make(chan struct{})
+	var searches, missed atomic.Int64
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, n, err := tr.Page(PageQuery{Body: "newmark-199", RespMin: -1, RespMax: -1}, 0, 10)
+				if searches.Add(1); err != nil || n != 1 {
+					missed.Add(1)
+				}
+				if rows, err := tr.query("new.example.com", "", "newmark-199", 0, 3); err != nil || len(rows) != 1 {
+					missed.Add(1)
+				}
+			}
+		}()
+	}
+	var once sync.Once
+	opt := agingAll(AgingTarget{Host: "old.example.com", UpTo: future()})
+	opt.Stop = func() string {
+		if tr.aging.oldFTS.Load() {
+			once.Do(func() { close(began) })
+		}
+		return ""
+	}
+	tr.aging.recording() // the longer pauses
+	runAging(t, tr, opt)
+	close(stop)
+	wg.Wait()
+	select {
+	case <-began:
+	default:
+		t.Fatal("the index was not replaced")
+	}
+	if missed.Load() != 0 || searches.Load() < 20 {
+		t.Fatalf("%d of %d searches missed older traffic", missed.Load(), searches.Load())
+	}
+}
+
+// The way back in the middle of a replacement: with too little disk it says so before it
+// writes anything, and otherwise it shows how far it is.
+func TestUnpackDuringIndexReplacement(t *testing.T) {
+	ctx := context.Background()
+	tr, dir := openTraffic(t)
+	seed(tr, "old.example.com", 60, "oldmark")
+	seed(tr, "keep.example.com", 200, "keepmark")
+	found(t, tr, "keepmark")
+	opt := agingAll(AgingTarget{Host: "old.example.com", UpTo: future()})
+	steps := 0
+	opt.Stop = func() string {
+		if tr.aging.oldFTS.Load() {
+			steps++
+		}
+		if steps > 3 {
+			return "test"
+		}
+		return ""
+	}
+	if res := runAging(t, tr, opt); res.Stopped != "test" || res.Reindexed >= 200 {
+		t.Fatalf("%+v", res)
+	}
+	// The dry run knows that the old index goes, and needs room only for the rest of the new one.
+	needs, old, err := agingLeft(ctx, tr.db)
+	if err != nil || needs <= 0 || old <= 0 {
+		t.Fatal(needs, old, err)
+	}
+	if e, err := tr.NewAgingEstimator(ctx, nil); err != nil || e.IndexNeeds != needs || e.File.Pending != int64(float64(needs)/agingIndexMargin)-old {
+		t.Fatalf("%+v %v, %d and %d are left", e, err, needs, old)
+	}
+	// As with a large index.
+	if err := agingSet(ctx, tr.db, agingIndexNeeds, 19<<30); err != nil {
+		t.Fatal(err)
+	}
+	done := func() (n int64) {
+		t.Helper()
+		n, err := agingGet(ctx, tr.db, agingIndexDone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := done()
+	tr.Close()
+	reopen := func() {
+		t.Helper()
+		var err error
+		if tr, err = Open(dir, "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	err = unpack(ctx, dir, &out, func() (int64, bool) { return 10 << 30, true })
+	if err == nil || !strings.Contains(err.Error(), "not enough free disk") {
+		t.Fatal(err, out.String())
+	}
+	reopen()
+	if after := done(); after != before || !tr.aging.oldFTS.Load() {
+		t.Fatalf("%d, before %d", after, before)
+	}
+	tr.Close()
+	// The disk fills up in the middle.
+	asked := 0
+	err = unpack(ctx, dir, &out, func() (int64, bool) {
+		if asked++; asked > 2 {
+			return unpackReserve - 1, true
+		}
+		return 1 << 40, true
+	})
+	if err == nil {
+		t.Fatal("went on on a full disk")
+	}
+	out.Reset()
+	if err := unpack(ctx, dir, &out, func() (int64, bool) { return 1 << 40, true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"takes hours", "new index: ", " of 200 exchanges", "old index: ", "60 exchanges unpacked"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in %s", want, out.String())
+		}
+	}
+	reopen()
+	defer tr.Close()
+	if found(t, tr, "keepmark") != 200 || tr.aging.oldFTS.Load() {
+		t.Fatal("the index is not complete")
+	}
+	integrity(t, tr)
+}
+
 // Clearing all traffic in the middle leaves nothing behind for the next run.
 func TestDeleteAllDuringIndexReplacement(t *testing.T) {
 	tr, _ := openTraffic(t)
@@ -966,17 +1109,39 @@ func TestFreePagesAreReturnedMeanwhile(t *testing.T) {
 	if _, err := tr.db.Exec(`DROP TABLE junk`); err != nil {
 		t.Fatal(err)
 	}
-	r := &agingRun{t: tr, ctx: context.Background(), pages: 256}
+	r := &agingRun{t: tr, ctx: context.Background(), pages: 256, keep: agingTrim / 2}
 	if err := r.open(); err != nil {
 		t.Fatal(err)
 	}
 	defer r.db.Close()
 	defer r.conn.Close()
 	had := free()
-	if r.late = true; had < agingTrim || r.trim() != nil || free() != had {
+	// Long when the run began: what comes on top of it goes back, the rest waits for the end.
+	if r.keep = int64(had); had < agingTrim || r.trim() != nil || free() != had {
 		t.Fatalf("%d, then %d", had, free())
 	}
-	if r.late = false; r.trim() != nil || free() > agingTrim/2 || free() == 0 {
+	if _, err := tr.db.Exec(`PRAGMA incremental_vacuum(100)`); err != nil {
+		t.Fatal(err)
+	}
+	more := func() {
+		t.Helper()
+		for _, q := range []string{`CREATE TABLE more(b BLOB)`, `CREATE TABLE some(b BLOB)`,
+			`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<40) INSERT INTO more SELECT zeroblob(4<<20) FROM n`, `DROP TABLE more`, `DROP TABLE some`} {
+			if _, err := tr.db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	more()
+	if grown := free(); grown <= had || r.trim() != nil || free() != had {
+		t.Fatalf("%d, then %d, then %d", had, grown, free())
+	}
+	// The new index has used the free pages: from then on the list stays that short.
+	if err := r.shrink(agingTrim / 4); err != nil || r.trim() != nil || r.keep != agingTrim/2 {
+		t.Fatalf("keeps %d, %v", r.keep, err)
+	}
+	more()
+	if r.trim() != nil || free() > agingTrim/2 || free() == 0 {
 		t.Fatalf("%d left", free())
 	}
 	if err := r.shrink(0); err != nil || free() != 0 {

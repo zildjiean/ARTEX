@@ -175,7 +175,7 @@ func (r *agingRun) did(n int64) {
 // leave notes the speed of the present step.
 func (r *agingRun) leave() {
 	m := &r.meter
-	if speed := m.speed(); speed > 0 {
+	if speed := m.speed(); speed > 0 && !r.opt.finish { // that one makes no pauses
 		m.speeds[m.step] = speed
 		_, _, _ = r.hold(func() error { // only for display
 			return agingSet(context.WithoutCancel(r.ctx), r.conn, agingSpeedKey(m.step), int64(math.Ceil(speed*1000)))

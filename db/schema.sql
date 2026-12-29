@@ -1819,3 +1819,11 @@ CREATE TABLE IF NOT EXISTS traffic_aging_restarts (
     task_id      BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     restarted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- Rules of a company that a person entered. company_scope.approved_by_operator does not say
+-- that: migration 0025 set it for every older rule, and the edit dialog once set it for every
+-- rule it showed. A rule without a row here, also every one from before this table, is not
+-- taken as a decision of a person about what a task may touch.
+CREATE TABLE IF NOT EXISTS company_scope_operator (
+    scope_id   BIGINT PRIMARY KEY REFERENCES company_scope(id) ON DELETE CASCADE,
+    entered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

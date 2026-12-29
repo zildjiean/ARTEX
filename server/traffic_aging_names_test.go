@@ -44,7 +44,7 @@ func (n *agingNames) found(h *agingHits) (out []string) {
 func TestAgingNamesInText(t *testing.T) {
 	thai, umlaut := ace(t, "ร้านค้า.example.com"), ace(t, "bücher.example.com")
 	n := newAgingNames([]string{"shop.example.com", "api.shop.example.com", thai, umlaut, "example.org", "xn--zz.example.net", "intranet",
-		"under_score.example.com", "192.0.2.7", "192.0.2.70", "2001:db8::7"})
+		"under_score.example.com", "192.0.2.7", "192.0.2.70", "2001:db8::7", "nas01"})
 	// A name stands for its registrable domain, the beginning of an address for all with it.
 	com := strings.Join(slices.Sorted(slices.Values([]string{"shop.example.com", "api.shop.example.com", thai, umlaut, "under_score.example.com"})), " ")
 	const net = "192.0.2.7 192.0.2.70"
@@ -104,6 +104,30 @@ func TestAgingNamesInText(t *testing.T) {
 		"2001:db8:0:1::7":                    "2001:db8::7",
 		"www.example.com":                    com,
 		"nothing here":                       "",
+		"192/8":                              net,
+		"128/1":                              net,
+		"0.0.0.0/0":                          net,
+		"200.0.0.0/4 only":                   net,
+		"192.[0-9].2.0/24":                   net,
+		"192.{0,1}.2.7":                      net,
+		"192.a.b.c":                          net,
+		"10.0.0.0 - 200.255.255.255":         net,
+		"10.0.0.0/8 to 200.0.0.0/8":          net,
+		"10.0.0.0–200.1.1.1":                 net,
+		"190-193.0.2.7":                      net,
+		"[190-193].0.2.7":                    net,
+		"{10,192}.0.2.7":                     net,
+		"จาก 10.0.0.0 ถึง 200.0.0.0":         net,
+		"between 10.0.0.0 and 200.0.0.0":     net,
+		"10.0.0.0, 200.0.0.0":                "",
+		"200.0.0.0/8":                        "",
+		"2000::/3":                           "2001:db8::7",
+		"2000:: - 2003::":                    "2001:db8::7",
+		`\\\\nas01\\share`:                   "nas01",
+		`\\nas01`:                            "nas01",
+		`{"text":"\\\\nas01\\data"}`:         "nas01",
+		`\\intranet\nas`:                     "intranet",
+		`line\nnas01`:                        "nas01",
 	} {
 		var h agingHits
 		n.text(&h, text)
@@ -161,6 +185,9 @@ func TestAgingNamesInValues(t *testing.T) {
 		{kind: "domain", value: "sho*.example.com", want: "shop.example.com " + thai},
 		{kind: "domain", value: "192.0.2.7", want: "192.0.2.7"},
 		{kind: "domain", value: "192.0.2.0/24", want: "192.0.2.7"},
+		{kind: "domain", value: "192/8", want: "192.0.2.7"},
+		{kind: "cidr", value: "10.0.0.0-200.0.0.0", want: "192.0.2.7"},
+		{kind: "domain", value: "192.0.2.[1-9]", want: "192.0.2.7", unreadable: false},
 		{kind: "cidr", value: "192.0.2.7/32", want: "192.0.2.7"},
 		{kind: "domain", value: "other.example.net"},
 		{kind: "domain", value: strings.Repeat("ร้าน", 30) + ".example.com", unreadable: true},

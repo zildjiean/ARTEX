@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { formatBytes, formatDurationMs, formatShortDateTime } from "@/lib/format";
 import type {
   TrafficAging,
+  TrafficAgingConfig,
   TrafficAgingForecast,
   TrafficAgingHolder,
   TrafficAgingReport,
@@ -80,11 +81,19 @@ function HolderLinks({ holders }: { holders: TrafficAgingHolder[] }) {
 // workText is how long some work takes, as far as that is known.
 export function workText({ seconds, measured }: TrafficAgingForecast, nights: number): string {
   const duration = formatDurationMs(seconds * 1000);
-  const time =
-    nights > 1
+  const time = !nights
+    ? t("about {duration} of work", { duration })
+    : nights > 1
       ? t("about {duration} of work, spread over {nights} daily time windows", { duration, nights })
       : t("about {duration} of work, within one daily time window", { duration });
   return measured ? time : `${time} (${t("a first guess, the speed is measured during a run")})`;
+}
+
+// nightsFor counts the daily windows that some work fills.
+function nightsFor(seconds: number, { from, to }: Pick<TrafficAgingConfig, "from" | "to">): number {
+  const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3));
+  const window = (minutes(to) - minutes(from) + 1440) % 1440;
+  return window > 0 ? Math.ceil(seconds / 60 / window) : 0;
 }
 
 // NoRoomNote: what a run leaves undone on a disk that is too small.
@@ -99,18 +108,29 @@ export function NoRoomNote({ needs, free, reserve }: { needs: number; free: numb
   );
 }
 
-// RoomAndTime is what a person should know before a large file is begun.
-export function RoomAndTime({ report }: { report: TrafficAgingReport }) {
+// RoomAndTime is what a person should know before a large file is begun. window is the one in
+// the form, which may be newer than the dry run.
+export function RoomAndTime({
+  report,
+  window,
+  noRoom = report.no_room,
+}: {
+  report: TrafficAgingReport;
+  window?: TrafficAgingConfig | null;
+  noRoom?: boolean;
+}) {
   return (
     <>
       {!!report.work?.seconds && (
         <p className="text-muted-foreground text-xs">
           {t("Time needed: {time}. Work that does not fit goes on in the next window where it stopped.", {
-            time: workText(report.work, report.nights),
+            time: workText(report.work, window ? nightsFor(report.work.seconds, window) : report.nights),
           })}
         </p>
       )}
-      {report.no_room && <NoRoomNote needs={report.temp_bytes} free={report.file.disk_free} reserve={report.reserve} />}
+      {noRoom && report.no_room && (
+        <NoRoomNote needs={report.temp_bytes} free={report.file.disk_free} reserve={report.reserve} />
+      )}
     </>
   );
 }
@@ -124,27 +144,30 @@ export function BlockedNote({ report }: { report: TrafficAgingReport }) {
     <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-700 text-xs dark:text-amber-400">
       <p className="tabular-nums">
         {t(
-          "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once it is placed or closed:",
+          "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:",
           { requests: report.blocked_requests.toLocaleString(), hosts: report.blocked_hosts.toLocaleString() },
         )}
       </p>
       <ul className="mt-1 list-disc ps-4">
         {!!unscoped?.length && (
           <li>
-            {t("Unfinished tasks without a scope set by a person")}:{" "}
+            {t("Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end")}:{" "}
             <RefLinks ids={unscoped} path="/function/tasks/detail" limit={20} />
           </li>
         )}
         {!!unclear?.length && (
           <li>
-            {t("Work that names a host ARTEX cannot read")}: <HolderLinks holders={unclear.slice(0, 20)} />
+            {t("Work that names a host ARTEX cannot read. Settled when the name is corrected or removed")}:{" "}
+            <HolderLinks holders={unclear.slice(0, 20)} />
             {unclear.length > 20 && ` +${unclear.length - 20}`}
           </li>
         )}
         {!!unplaced?.length && (
           <li>
-            {t("Findings without bound traffic that lead to no recorded host")}:{" "}
-            <RefLinks ids={unplaced} path="/function/findings/detail" limit={20} />
+            {t(
+              "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run",
+            )}
+            : <RefLinks ids={unplaced} path="/function/findings/detail" limit={20} />
           </li>
         )}
       </ul>
@@ -152,7 +175,10 @@ export function BlockedNote({ report }: { report: TrafficAgingReport }) {
   );
 }
 
-function Why({ row }: { row: TrafficAgingRow }) {
+const findingsOf = (row: TrafficAgingRow, report: TrafficAgingReport) =>
+  report.finding_lists?.[row.finding_list - 1] ?? [];
+
+function Why({ row, report }: { row: TrafficAgingRow; report: TrafficAgingReport }) {
   const next = row.next ? formatShortDateTime(row.next * 1000, { seconds: false, year: true }) : "";
   switch (row.reason) {
     case "no_task":
@@ -167,12 +193,12 @@ function Why({ row }: { row: TrafficAgingRow }) {
       return (
         <>
           {t("Not deleted: findings that may need this traffic and have none bound here")}{" "}
-          <RefLinks ids={row.findings ?? []} path="/function/findings/detail" />
+          <RefLinks ids={findingsOf(row, report)} path="/function/findings/detail" />
         </>
       );
     case "named":
       return t("Not deleted: unfinished or recent work names it or its domain ({work})", {
-        work: holderList(row.holders ?? []),
+        work: holderList(report.holder_lists?.[row.holder_list - 1] ?? []),
       });
     case "unclear":
       return t("Not deleted: it is not clear whether unfinished or recent work needs this host, see above.");
@@ -314,7 +340,7 @@ export function TrafficAgingReportDialog({
                 })}{" "}
             <RefLinks ids={unscoped} path="/function/tasks/detail" limit={unscoped.length} />.{" "}
             {t(
-              "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.",
+              "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.",
             )}
           </p>
         )}
@@ -380,10 +406,10 @@ export function TrafficAgingReportDialog({
                     </Badge>
                   </TableCell>
                   <TableCell className="min-w-64 whitespace-normal text-muted-foreground text-xs">
-                    <Why row={r} />
+                    <Why row={r} report={report} />
                   </TableCell>
                   <TableCell className="text-end">
-                    {r.reason === "finding" && confirm(r.host, r.findings ?? [])}
+                    {r.reason === "finding" && confirm(r.host, findingsOf(r, report))}
                   </TableCell>
                 </TableRow>
               ))}

@@ -437,14 +437,16 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 // scoped to kind='goal' AND state='open' so it can never mutate an intent/fact by
 // id and can never overwrite the sign-off fields of a waived goal (the payload is
 // replaced wholesale, so editing a settled goal would erase who waived it, when,
-// and why). Returns an error if no open goal with that id exists.
+// and why). Returns an error if no open goal with that id exists. Only people
+// edit goals, so it is theirs from then on: traffic aging tells their goals from those of
+// agents by the origin.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
 	payload := map[string]any{"text": text}
 	if vulnclass != "" {
 		payload["vulnclass"] = vulnclass
 	}
 	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'`, string(raw), id, s.expID)
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, origin='human' WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'`, string(raw), id, s.expID)
 	if err != nil {
 		return err
 	}
