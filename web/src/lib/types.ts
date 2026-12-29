@@ -1822,6 +1822,27 @@ export interface FindingTraffic {
   report_version: number;
   bindings: FindingTrafficBinding[];
 }
+/** One reproduction step. Untrusted plain text: never render it as HTML, Markdown or a link. */
+export interface FindingStepInput {
+  action: string;
+  url: string;
+  expected: string;
+  seen: string;
+  detail: string;
+  traffic_id: string;
+}
+export type FindingStep = Pick<FindingStepInput, "action"> &
+  Partial<FindingStepInput> & {
+    /** The linked traffic that traffic_id points to; absent when nothing linked has that ID. */
+    evidence?: { id: string; role: TrafficEvidenceRole };
+  };
+export interface FindingSteps {
+  finding_id: string;
+  version: number;
+  updated_by?: "agent" | "operator";
+  updated_at?: string;
+  steps: FindingStep[];
+}
 export interface EvidenceBodyPreview {
   content: string;
   offset: number;
