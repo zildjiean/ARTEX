@@ -2241,7 +2241,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     // List: GET /traffic
     return mockTrafficSummary(findingID);
   }
-  // Reproduction steps: GET / PUT the whole list. A finding without a preset has none, and its page shows no card.
+  // Reproduction steps: GET / PUT the whole list. A finding without a preset has none: its page shows "Add steps" instead of the card.
   if (seg[0] === "exploration" && seg[1] === "findings" && seg[3] === "steps") {
     const findingID = seg[2];
     const stored = mockFindingSteps[findingID] ?? { version: 0, steps: [] };

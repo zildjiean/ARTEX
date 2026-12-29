@@ -38,12 +38,15 @@ export function findingStepsEditorReducer(
   action: FindingStepsEditorAction,
 ): FindingStepsEditorState {
   switch (action.type) {
-    case "opened":
+    case "opened": {
+      // A finding without steps starts with one empty row.
+      const steps: FindingStep[] = action.steps.length > 0 ? action.steps : [EMPTY];
       return {
         version: action.version,
-        nextKey: action.steps.length,
-        steps: action.steps.map(({ evidence: _evidence, ...step }, key) => ({ ...EMPTY, ...step, key })),
+        nextKey: steps.length,
+        steps: steps.map(({ evidence: _evidence, ...step }, key) => ({ ...EMPTY, ...step, key })),
       };
+    }
     case "closed":
       return initialFindingStepsEditorState;
     case "added":

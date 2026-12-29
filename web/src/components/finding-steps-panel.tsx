@@ -18,7 +18,7 @@ import { EVIDENCE_ROLES } from "@/components/finding-traffic-panel";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -88,30 +88,35 @@ function StepView({ step, number }: { step: FindingStep; number: number }) {
   );
 }
 
-export function FindingStepsPanel({
-  findingId,
-  contextTask,
-  readOnly,
-  evidenceVersion,
-}: {
+export type FindingStepsState = {
   findingId: string;
   contextTask?: string;
-  readOnly?: boolean;
-  /** Reloads the steps when traffic was linked or unlinked. */
-  evidenceVersion?: number;
-}) {
+  /** null until the steps of this finding are loaded. */
+  data: FindingSteps | null;
+  error: string;
+  retry: () => void;
+  onSaved: (steps: FindingSteps) => void;
+};
+
+/**
+ * The steps of one finding, for the card and for the "Add steps" button, which
+ * sit in different places of the page. An empty `findingId` loads nothing; a new
+ * `evidenceVersion` (traffic was linked or unlinked) loads them again.
+ */
+export function useFindingSteps(findingId: string, contextTask?: string, evidenceVersion?: number): FindingStepsState {
   const [data, setData] = React.useState<FindingSteps | null>(null);
   const [error, setError] = React.useState("");
   const [reload, setReload] = React.useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the evidence version and the retry token refresh this request.
   React.useEffect(() => {
+    setError("");
+    if (!findingId) return;
     let active = true;
     api
       .findingSteps(findingId, contextTask)
       .then((value) => {
         if (!active) return;
         setData(value);
-        setError("");
       })
       .catch((e: Error) => {
         if (active) setError(e.message);
@@ -120,22 +125,61 @@ export function FindingStepsPanel({
       active = false;
     };
   }, [findingId, contextTask, evidenceVersion, reload]);
+  return {
+    findingId,
+    contextTask,
+    // Never the steps of the finding that was open before.
+    data: data?.finding_id === findingId ? data : null,
+    error,
+    retry: () => setReload((n) => n + 1),
+    onSaved: setData,
+  };
+}
 
-  if (error) {
-    return (
-      <Alert variant="destructive">
-        <AlertDescription>
-          {t("The steps could not be loaded: {error}", { error })}
-          <Button variant="link" onClick={() => setReload((n) => n + 1)}>
-            {t("Retry")}
-          </Button>
-        </AlertDescription>
-      </Alert>
-    );
-  }
-  // A finding without steps has no card.
-  if (!data || data.steps.length === 0) return null;
+/**
+ * The way to the first steps of a finding that has none, for the head of a card;
+ * nothing for any other finding.
+ */
+export function AddFindingStepsButton({ steps, readOnly }: { steps: FindingStepsState; readOnly?: boolean }) {
+  // The list the open window started from. If an agent adds steps meanwhile, the
+  // window stays with its text, and saving it reports the conflict.
+  const [editing, setEditing] = React.useState<FindingSteps | null>(null);
+  const data = editing?.finding_id === steps.findingId ? editing : steps.data;
+  if (readOnly || !data || data.steps.length > 0) return null;
+  return (
+    <CardAction>
+      <FindingStepsEditor
+        key={steps.findingId}
+        steps={steps}
+        data={data}
+        onOpenChange={(open) => setEditing(open ? data : null)}
+      />
+    </CardAction>
+  );
+}
 
+export function FindingStepsPanel({ steps, readOnly }: { steps: FindingStepsState; readOnly?: boolean }) {
+  const { data, error, retry } = steps;
+  // A finding without steps has no card. A failed reload keeps the card, and with
+  // it a window that is open.
+  return (
+    <>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t("The steps could not be loaded: {error}", { error })}
+            <Button variant="link" onClick={retry}>
+              {t("Retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {data && data.steps.length > 0 ? <StepsCard steps={steps} data={data} readOnly={readOnly} /> : null}
+    </>
+  );
+}
+
+function StepsCard({ steps, data, readOnly }: { steps: FindingStepsState; data: FindingSteps; readOnly?: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -143,9 +187,7 @@ export function FindingStepsPanel({
           <CardTitle className="text-sm">
             {t("Steps")} ({data.steps.length})
           </CardTitle>
-          {readOnly ? null : (
-            <FindingStepsEditor findingId={findingId} contextTask={contextTask} data={data} onSaved={setData} />
-          )}
+          {readOnly ? null : <FindingStepsEditor key={steps.findingId} steps={steps} data={data} />}
         </div>
         <CardDescription>{t("What to do, what should happen and what happened, in order.")}</CardDescription>
       </CardHeader>
@@ -161,27 +203,35 @@ export function FindingStepsPanel({
   );
 }
 
+/** The button and its window: "Edit steps", or "Add steps" while the finding has none. */
 function FindingStepsEditor({
-  findingId,
-  contextTask,
+  steps,
   data,
-  onSaved,
+  onOpenChange,
 }: {
-  findingId: string;
-  contextTask?: string;
+  steps: FindingStepsState;
   data: FindingSteps;
-  onSaved: (steps: FindingSteps) => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
+  const { findingId, contextTask, onSaved } = steps;
+  const adding = data.steps.length === 0;
+  const label = adding ? t("Add steps") : t("Edit steps");
   const [state, dispatch] = React.useReducer(findingStepsEditorReducer, initialFindingStepsEditorState);
   const [bindings, setBindings] = React.useState<FindingTrafficBinding[]>([]);
   const [busy, setBusy] = React.useState(false);
 
   function open() {
     dispatch({ type: "opened", version: data.version, steps: data.steps });
+    onOpenChange?.(true);
     api
       .findingTraffic(findingId, contextTask)
       .then((traffic) => setBindings(traffic.bindings))
       .catch((e: Error) => toast.error(e.message));
+  }
+
+  function close() {
+    dispatch({ type: "closed" });
+    onOpenChange?.(false);
   }
 
   async function save() {
@@ -189,7 +239,7 @@ function FindingStepsEditor({
     setBusy(true);
     try {
       onSaved(await api.saveFindingSteps(findingId, state.version, stepsToSave(state), contextTask));
-      dispatch({ type: "closed" });
+      close();
       toast.success(t("Steps updated"));
     } catch (e) {
       toast.error((e as Error).message);
@@ -201,19 +251,19 @@ function FindingStepsEditor({
   return (
     <>
       <Button variant="outline" size="sm" onClick={open}>
-        <PencilIcon data-icon="inline-start" />
-        {t("Edit steps")}
+        {adding ? <PlusIcon data-icon="inline-start" /> : <PencilIcon data-icon="inline-start" />}
+        {label}
       </Button>
       <Dialog
         open={state.version !== null}
         onOpenChange={(next) => {
-          if (!next && !busy) dispatch({ type: "closed" });
+          if (!next && !busy) close();
         }}
       >
         {/* A click beside the window must not throw an edit away. */}
         <DialogContent className="max-h-[90vh] sm:max-w-3xl" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
-            <DialogTitle>{t("Edit steps")}</DialogTitle>
+            <DialogTitle>{label}</DialogTitle>
             <DialogDescription>
               {t("Steps are plain text. After you save, the agents no longer change them.")}
             </DialogDescription>
@@ -231,10 +281,10 @@ function FindingStepsEditor({
                 onRemove={() => dispatch({ type: "removed", key: step.key })}
               />
             ))}
-            {state.steps.length === 0 ? (
+            {state.steps.length === 0 && !adding ? (
               <Alert>
                 <AlertDescription>
-                  {t("Without steps this card disappears. An agent can add steps again.")}
+                  {t("Without steps this card disappears. You or an agent can add steps again.")}
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -254,10 +304,13 @@ function FindingStepsEditor({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => dispatch({ type: "closed" })}>
+            <Button variant="outline" disabled={busy} onClick={close}>
               {t("Cancel")}
             </Button>
-            <Button disabled={busy || !stepsComplete(state)} onClick={() => void save()}>
+            <Button
+              disabled={busy || !stepsComplete(state) || (adding && state.steps.length === 0)}
+              onClick={() => void save()}
+            >
               {t("Save steps")}
             </Button>
           </DialogFooter>

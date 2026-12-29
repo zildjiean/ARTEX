@@ -47,3 +47,18 @@ test("the list stops at the limit of the server and closing forgets it", () => {
   assert.equal(full.steps.length, MAX_FINDING_STEPS);
   assert.deepEqual(reduce([{ type: "closed" }], full), initialFindingStepsEditorState);
 });
+
+test("a finding without steps opens with one empty row for the version it has", () => {
+  // Version 0: never had steps. A later version: a person emptied the list.
+  for (const version of [0, 4]) {
+    const s = reduce([{ type: "opened", version, steps: [] }]);
+    assert.equal(s.version, version);
+    assert.equal(s.steps.length, 1);
+    assert.equal(stepsComplete(s), false);
+    const saved = stepsToSave(reduce([{ type: "changed", key: 0, patch: { action: "a" } }, { type: "added" }], s));
+    assert.deepEqual(
+      saved.map((step) => step.action),
+      ["a", ""],
+    );
+  }
+});

@@ -10,7 +10,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
-import { FindingStepsPanel } from "@/components/finding-steps-panel";
+import { AddFindingStepsButton, FindingStepsPanel, useFindingSteps } from "@/components/finding-steps-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
@@ -88,6 +88,7 @@ function FindingDetailInner() {
   React.useEffect(() => {
     load();
   }, [load]);
+  const steps = useFindingSteps(finding ? id : "", contextTaskId || undefined, finding?.evidence_version);
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
@@ -204,16 +205,11 @@ function FindingDetailInner() {
                 </CardContent>
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
-              <FindingStepsPanel
-                key={`steps-${id}`}
-                findingId={id}
-                contextTask={contextTaskId || undefined}
-                readOnly={finding.inherited}
-                evidenceVersion={finding.evidence_version}
-              />
+              <FindingStepsPanel steps={steps} readOnly={finding.inherited} />
               <Card>
                 <CardHeader>
                   <CardTitle className="text-sm">{t("Evidence / PoC")}</CardTitle>
+                  <AddFindingStepsButton steps={steps} readOnly={finding.inherited} />
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
