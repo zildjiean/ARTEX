@@ -129,11 +129,12 @@ function Arrow({ edit, size }: { edit: PictureEdit; size: Size }) {
   );
 }
 
-const HANDLES = [
-  { id: "nw", className: "-top-1.5 -left-1.5 cursor-nwse-resize" },
-  { id: "ne", className: "-top-1.5 -right-1.5 cursor-nesw-resize" },
-  { id: "sw", className: "-bottom-1.5 -left-1.5 cursor-nesw-resize" },
-  { id: "se", className: "-right-1.5 -bottom-1.5 cursor-nwse-resize" },
+// Places on the picture are physical: they do not turn in a right-to-left language.
+const HANDLES: { id: string; style: React.CSSProperties }[] = [
+  { id: "nw", style: { top: -6, left: -6, cursor: "nwse-resize" } },
+  { id: "ne", style: { top: -6, right: -6, cursor: "nesw-resize" } },
+  { id: "sw", style: { bottom: -6, left: -6, cursor: "nesw-resize" } },
+  { id: "se", style: { bottom: -6, right: -6, cursor: "nwse-resize" } },
 ];
 
 /** The edit after its corner `handle` went by dx, dy. */
@@ -307,12 +308,13 @@ function Stage({
             onKeyDown={(e) => keyDown(e, edit)}
           >
             {isSelected && !drawing
-              ? HANDLES.map(({ id, className }) => (
+              ? HANDLES.map(({ id, style }) => (
                   <span
                     key={id}
                     aria-hidden="true"
                     data-handle={id}
-                    className={cn("absolute size-3 rounded-full border-2 border-white bg-foreground", className)}
+                    className="absolute size-3 rounded-full border-2 border-white bg-foreground"
+                    style={style}
                   />
                 ))
               : null}
