@@ -57,8 +57,8 @@ func reportFixture(t *testing.T, d *DB) (finding, checked int64) {
 			if _, err := d.Exec(`UPDATE xfinit_finding_pictures SET checked_at=now() WHERE id=$1`, p.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,updated_by,updated_by_id,original_sha256,copy_data,copy_sha256,copy_mime,url,real_data,real_sha256,real_mime)
-VALUES($1,1,$2,'operator',1,$3,'copy',encode(sha256($4::bytea),'hex'),'image/png','https://shop.example.com/','real',encode(sha256('real'),'hex'),'image/png')`, p.ID, state, strings.Repeat("1", 64), copySum); err != nil {
+			if _, err := d.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,updated_by,updated_by_id,original_sha256,copy_data,copy_sha256,copy_mime,url,real_data,real_sha256,real_mime,hidden)
+VALUES($1,1,$2,'operator',1,$3,'copy',encode(sha256($4::bytea),'hex'),'image/png','https://shop.example.com/','real',encode(sha256('real'),'hex'),'image/png','{Jane Sample,Jane}')`, p.ID, state, strings.Repeat("1", 64), copySum); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -70,9 +70,23 @@ VALUES($1,1,$2,'operator',1,$3,'copy',encode(sha256($4::bytea),'hex'),'image/png
 	add("unusable", "copy", 1)
 	add("checked", "changed", 1) // the copy is damaged
 	add("checked", "copy", 2)    // another original than the one that was checked
+	// Bound in another order than they were added, one of them twice.
+	for i, r := range []struct {
+		source           string
+		status, position int
+	}{{"t-1", 500, 2}, {"t-1", 403, 1}, {"t-0", 200, 0}} {
+		id := fmt.Sprintf("snapshot-%d", i)
+		if _, err := d.Exec(`INSERT INTO traffic_evidence_snapshots(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
+VALUES($1,$2,0,'https://shop.example.com/','GET',$3,'','','','',0,0)`, id, r.source, r.status); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,position) VALUES($1,$2,$3)`, f.FindingID, id, r.position); err != nil {
+			t.Fatal(err)
+		}
+	}
 	steps := []FindingStep{
 		{Action: "Open the order", URL: "https://shop.example.com/", Expected: "403", Seen: "200", Detail: "a\nb", TrafficID: "t-1", PictureID: fmt.Sprint(checked)},
-		{Action: "Open another", PictureID: fmt.Sprint(unchecked)},
+		{Action: "Open another", TrafficID: "t-9", PictureID: fmt.Sprint(unchecked)},
 		{Action: "Sign out", NoPicture: "the traffic shows it"},
 	}
 	if err := d.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, steps); err != nil {
@@ -106,19 +120,19 @@ func asRole(t *testing.T, d *DB, role string, statements ...string) (string, err
 }
 
 const (
-	stepsAsText   = `SELECT string_agg(concat_ws('|',position,action,url,expected,seen,detail,picture_id,no_picture,version),E'\n' ORDER BY position) FROM xfinit_report_steps`
-	picturesAsTxt = `SELECT string_agg(concat_ws('|',id,finding_id,sha256,convert_from(data,'UTF8'),url,"real"),E'\n' ORDER BY "real") FROM (SELECT * FROM xfinit_report_pictures_masked UNION ALL SELECT * FROM xfinit_report_pictures_real) v`
+	stepsAsText   = `SELECT string_agg(concat_ws('|',position,action,url,expected,seen,detail,picture_id,no_picture,version,COALESCE(request_no::text,'none'),COALESCE(request_status::text,'none')),E'\n' ORDER BY position) FROM xfinit_report_steps`
+	picturesAsTxt = `SELECT string_agg(concat_ws('|',id,finding_id,sha256,convert_from(data,'UTF8'),url,"real",hidden),E'\n' ORDER BY "real") FROM (SELECT * FROM xfinit_report_pictures_masked UNION ALL SELECT *,NULL FROM xfinit_report_pictures_real) v`
 )
 
 func checkPortalReads(t *testing.T, d *DB, role string, finding, checked int64) {
 	t.Helper()
 	got, err := asRole(t, d, role, stepsAsText)
-	if want := fmt.Sprintf("1|Open the order|https://shop.example.com/|403|200|a\nb|%d||1\n2|Open another|||||%d||1\n3|Sign out|||||the traffic shows it|1", checked, checked+1); err != nil || got != want {
+	if want := fmt.Sprintf("1|Open the order|https://shop.example.com/|403|200|a\nb|%d||1|2|403\n2|Open another|||||%d||1|none|none\n3|Sign out|||||the traffic shows it|1|none|none", checked, checked+1); err != nil || got != want {
 		t.Fatalf("steps:\n%s\nwant\n%s\n%v", got, want, err)
 	}
 	got, err = asRole(t, d, role, picturesAsTxt)
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	if want := fmt.Sprintf("%d|%d|%s|copy|https://shop.example.com/|f\n%d|%d|%s|real|https://shop.example.com/?token=abc|t",
+	if want := fmt.Sprintf("%d|%d|%s|copy|https://shop.example.com/|f|{\"Jane Sample\",Jane}\n%d|%d|%s|real|https://shop.example.com/?token=abc|t",
 		checked, finding, sum("copy"), checked, finding, sum("real")); err != nil || got != want {
 		t.Fatalf("pictures:\n%s\nwant\n%s\n%v", got, want, err)
 	}
@@ -251,6 +265,23 @@ func TestReportViewsFollowTheSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+
+	// The same in schema.sql, on a table of upstream.
+	conn, err := d.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	runs := 0
+	if err := schemaWithoutReportViews(t.Context(), conn, func() error {
+		runs++
+		_, err := conn.ExecContext(t.Context(), `ALTER TABLE traffic_evidence_snapshots ALTER COLUMN status TYPE BIGINT`)
+		return err
+	}); err != nil || runs != 2 {
+		t.Fatal(runs, err)
+	}
+	refreshReportViews(t.Context(), conn)
+	check()
 }
 
 // A dump as scripts/backup.sh makes it, restored into an empty database.
@@ -269,6 +300,9 @@ func TestReportViewsDumpAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := scratchDSN(t, "views_restored")
+	if err := ensureDatabase(target); err != nil {
+		t.Fatal(err)
+	}
 	load := exec.CommandContext(t.Context(), "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", target)
 	load.Stdin = strings.NewReader(string(dump))
 	if out, err := load.CombinedOutput(); err != nil {

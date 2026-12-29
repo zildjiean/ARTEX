@@ -238,13 +238,16 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 		t.Fatal(before, err)
 	}
 	// The steps as the report portal reads them.
-	if err := pg.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, []db.FindingStep{{Action: "Open", PictureID: strconv.FormatInt(p.ID, 10)}, {Action: "Sign out"}}); err != nil {
+	if err := pg.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, []db.FindingStep{{Action: "Open the order of Jane", PictureID: strconv.FormatInt(p.ID, 10)}, {Action: "Sign out"}}); err != nil {
 		t.Fatal(err)
 	}
 	checkSteps := func() {
 		t.Helper()
 		var got string
-		if err := pg.QueryRow(`SELECT string_agg(concat_ws('|',position,action,picture_id),',' ORDER BY position) FROM xfinit_report_steps WHERE finding_id=$1`, f.FindingID).Scan(&got); err != nil || got != fmt.Sprintf("1|Open|%d,2|Sign out", p.ID) {
+		if err := pg.QueryRow(`SELECT string_agg(concat_ws('|',position,action,picture_id),',' ORDER BY position) FROM xfinit_report_steps WHERE finding_id=$1`, f.FindingID).Scan(&got); err != nil || got != fmt.Sprintf("1|Open the order of Jane|%d,2|Sign out", p.ID) {
+			t.Fatal(got, err)
+		}
+		if err := pg.QueryRow(`SELECT hidden::text FROM xfinit_report_pictures_masked WHERE finding_id=$1`, f.FindingID).Scan(&got); err != nil || got != "{Jane}" {
 			t.Fatal(got, err)
 		}
 	}
@@ -261,9 +264,15 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 	if after, err = pg.ReportPictures(t.Context(), f.FindingID, true); err != nil || len(after) != 1 || after[0].Real {
 		t.Fatalf("%+v %v", after, err)
 	}
-	// Now only the copy is left, and that survives too.
+	checkSteps()
+	// Now only the copy is left, and that survives too. A restore keeps no hidden
+	// word that does not stand in the steps.
+	if _, err := pg.Exec(`UPDATE xfinit_finding_picture_checks SET hidden='{Rotterdam,Jane}' WHERE picture_id=$1`, p.ID); err != nil {
+		t.Fatal(err)
+	}
 	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
 	if again, err := pg.ReportPictures(t.Context(), f.FindingID, false); err != nil || len(again) != 1 || again[0].SHA256 != after[0].SHA256 {
 		t.Fatalf("%+v %v", again, err)
 	}
+	checkSteps()
 }

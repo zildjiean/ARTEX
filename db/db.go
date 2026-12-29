@@ -641,7 +641,9 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.
 	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
-		if err := applySchemaWithRetry(context.Background(), conn, time.Sleep); err != nil {
+		if err := schemaWithoutReportViews(context.Background(), conn, func() error {
+			return applySchemaWithRetry(context.Background(), conn, time.Sleep)
+		}); err != nil {
 			return fmt.Errorf("apply schema: %w", err)
 		}
 		// Runs on conn, the lock holder; it must not call EnsureLLM*Table,

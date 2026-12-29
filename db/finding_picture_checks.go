@@ -212,6 +212,9 @@ type PictureReview struct {
 	// the person saw, and the pictures made from it.
 	OriginalSHA256 string
 	Copy, Real     *PictureCopy
+	// Hidden is what the page showed under the hide boxes, for PictureChecked; nil
+	// when the words of the page are not known.
+	Hidden []string
 }
 
 // CheckPictureEdits refuses what does not fit on the picture.
@@ -283,6 +286,7 @@ func (d *DB) SavePictureCheck(ctx context.Context, findingID, id int64, by Pictu
 			return err
 		}
 		var original string
+		var hidden []string
 		copied, real := &PictureCopy{}, &PictureCopy{}
 		if in.State == PictureChecked {
 			if in.OriginalSHA256 != p.SHA256 {
@@ -291,16 +295,16 @@ func (d *DB) SavePictureCheck(ctx context.Context, findingID, id int64, by Pictu
 			if in.Copy == nil || in.Real == nil || !in.Copy.fits() || !in.Real.fits() {
 				return errors.New("a checked picture needs its copies")
 			}
-			original, copied, real = p.SHA256, in.Copy, in.Real
+			original, copied, real, hidden = p.SHA256, in.Copy, in.Real, in.Hidden
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_picture_checks AS c(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data)
-VALUES($1,1,$2,$3::jsonb,$4,$5,$6,$7,$8,now(),$9,$10,$11,$12,$13,$14,$15,$16,$17)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_picture_checks AS c(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,hidden)
+VALUES($1,1,$2,$3::jsonb,$4,$5,$6,$7,$8,now(),$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text[])
 ON CONFLICT(picture_id) DO UPDATE SET version=c.version+1,state=EXCLUDED.state,edits=EXCLUDED.edits,url=EXCLUDED.url,title=EXCLUDED.title,role=EXCLUDED.role,
 updated_by=EXCLUDED.updated_by,updated_by_id=EXCLUDED.updated_by_id,updated_at=EXCLUDED.updated_at,original_sha256=EXCLUDED.original_sha256,
 copy_sha256=EXCLUDED.copy_sha256,copy_mime=EXCLUDED.copy_mime,copy_width=EXCLUDED.copy_width,copy_height=EXCLUDED.copy_height,copy_data=EXCLUDED.copy_data,
-real_sha256=EXCLUDED.real_sha256,real_mime=EXCLUDED.real_mime,real_data=EXCLUDED.real_data`,
+real_sha256=EXCLUDED.real_sha256,real_mime=EXCLUDED.real_mime,real_data=EXCLUDED.real_data,hidden=EXCLUDED.hidden`,
 			id, in.State, string(edits), texts.URL, texts.Title, texts.Role, by.Name, by.ID, original,
-			copied.SHA256, copied.Mime, copied.Width, copied.Height, bytesOrNull(copied.Data), real.SHA256, real.Mime, bytesOrNull(real.Data)); err != nil {
+			copied.SHA256, copied.Mime, copied.Width, copied.Height, bytesOrNull(copied.Data), real.SHA256, real.Mime, bytesOrNull(real.Data), hidden); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET checked_at=CASE WHEN $2 THEN now() END,
@@ -327,7 +331,7 @@ func saveWithoutOriginalTx(ctx context.Context, tx *sql.Tx, current *PictureChec
 // original is no longer the one that was checked.
 func ReopenPictureTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	res, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET version=version+1,state='open',updated_by='',updated_by_id=0,updated_at=now(),
-original_sha256='',copy_sha256='',copy_mime='',copy_width=0,copy_height=0,copy_data=NULL,real_sha256='',real_mime='',real_data=NULL WHERE picture_id=$1 AND state='checked'`, id)
+original_sha256='',copy_sha256='',copy_mime='',copy_width=0,copy_height=0,copy_data=NULL,real_sha256='',real_mime='',real_data=NULL,hidden=NULL WHERE picture_id=$1 AND state='checked'`, id)
 	if err != nil {
 		return err
 	}
@@ -350,6 +354,10 @@ func (d *DB) DuePictureOriginals(ctx context.Context, now time.Time) ([]int64, e
 // DuePictureTx reads one of them again under the lock, with its copy; nil when it
 // is no longer due.
 func DuePictureTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (*FindingPicture, *PictureCopy, error) {
+	// The finding first, as a change of its steps does: OriginalDeletedTx reads them.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM findings WHERE id=(SELECT finding_id FROM xfinit_finding_pictures WHERE id=$1) FOR UPDATE`, id); err != nil {
+		return nil, nil, err
+	}
 	p, err := scanPicture(tx.QueryRowContext(ctx, `SELECT `+pictureCols+` FROM xfinit_finding_pictures WHERE id=$1 FOR UPDATE`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
@@ -373,13 +381,19 @@ WHERE p.id=$2 AND `+pictureIsDue, now, id).Scan(&c.Data, &c.SHA256, &c.Mime)
 }
 
 // OriginalDeletedTx records that the original goes, and with it everything else
-// that shows what the boxes hide.
-func OriginalDeletedTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET original_deleted_at=$2 WHERE id=$1`, id, now); err != nil {
+// that shows what the boxes hide. Hidden values that stand in the steps stay, so
+// that a masked report can hide them there. The caller has the lock of DuePictureTx.
+func OriginalDeletedTx(ctx context.Context, tx *sql.Tx, p *FindingPicture, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET original_deleted_at=$2 WHERE id=$1`, p.ID, now); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET real_sha256='',real_mime='',real_data=NULL,page=NULL WHERE picture_id=$1`, id)
-	return err
+	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET real_sha256='',real_mime='',real_data=NULL,page=NULL WHERE picture_id=$1`, p.ID); err != nil {
+		return err
+	}
+	if p.FindingID == nil {
+		return fmt.Errorf("picture %d has no finding", p.ID)
+	}
+	return pruneHiddenTx(ctx, tx, *p.FindingID)
 }
 
 // ReportPicture is a picture as a report may show it.
@@ -405,9 +419,9 @@ type ReportPicture struct {
 const reportPictureRule = `c.state='checked' AND p.checked_at IS NOT NULL AND c.original_sha256=p.sha256 AND p.finding_id IS NOT NULL AND encode(sha256(c.copy_data),'hex')=c.copy_sha256`
 
 // The bodies of the two views of pictures that the report portal reads
-// (report_views.go).
+// (report_views.go). Only the masked one has the hidden values.
 const (
-	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks
+	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks,c.hidden
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule
 	realReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule + ` AND c.real_data IS NOT NULL AND encode(sha256(c.real_data),'hex')=c.real_sha256`
@@ -417,7 +431,7 @@ FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture
 // values it falls back to the copy where the original is gone.
 func (d *DB) ReportPictures(ctx context.Context, findingID int64, real bool) ([]ReportPicture, error) {
 	read := func(view string) ([]ReportPicture, error) {
-		rows, err := d.QueryContext(ctx, `SELECT * FROM `+view+` WHERE finding_id=$1 ORDER BY captured_at,id`, findingID)
+		rows, err := d.QueryContext(ctx, `SELECT id,finding_id,captured_at,checked_at,http_status,original_sha256,sha256,mime,data,url,title,role,"real",marks FROM `+view+` WHERE finding_id=$1 ORDER BY captured_at,id`, findingID)
 		if err != nil {
 			return nil, err
 		}
@@ -452,7 +466,7 @@ const pictureChecksArchiveTable = "xfinit_finding_picture_checks"
 
 // The bytes are written as base64, half the size of the hex text of a bytea.
 const pictureChecksArchiveQuery = `SELECT c.picture_id,c.version,c.state,c.edits,c.url,c.title,c.role,c.updated_by,c.updated_by_id,c.updated_at,c.original_sha256,c.copy_sha256,c.copy_mime,c.copy_width,c.copy_height,
-encode(c.copy_data,'base64') AS copy_data,c.real_sha256,c.real_mime,encode(c.real_data,'base64') AS real_data,c.page
+encode(c.copy_data,'base64') AS copy_data,c.real_sha256,c.real_mime,encode(c.real_data,'base64') AS real_data,c.page,c.hidden
 FROM xfinit_finding_picture_checks c JOIN xfinit_finding_pictures p ON p.id=c.picture_id WHERE p.task_id=$1 ORDER BY c.picture_id`
 
 type archivedPictureCheck struct {
@@ -464,6 +478,7 @@ type archivedPictureCheck struct {
 	RealMime    string          `json:"real_mime"`
 	RealData    []byte          `json:"real_data"`
 	Page        json.RawMessage `json:"page"`
+	Hidden      []string        `json:"hidden"`
 }
 
 // restorePictureChecksTx runs after the pictures are back. A check whose copy does
@@ -482,6 +497,7 @@ func restorePictureChecksTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 					r.State = PictureOpen
 				}
 				r.CopyData, r.CopySHA256, r.CopyMime, r.CopyWidth, r.CopyHeight = nil, "", "", 0, 0
+				r.Hidden = nil
 			}
 			if !real.fits() {
 				r.RealData, r.RealSHA256, r.RealMime = nil, "", ""
@@ -494,10 +510,10 @@ func restorePictureChecksTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 			if len(r.Page) > 0 && string(r.Page) != "null" {
 				page = string(r.Page)
 			}
-			res, err := tx.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,page)
-SELECT p.id,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb FROM xfinit_finding_pictures p WHERE p.id=$1 AND p.task_id=$21`,
+			res, err := tx.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,page,hidden)
+SELECT p.id,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::text[] FROM xfinit_finding_pictures p WHERE p.id=$1 AND p.task_id=$22`,
 				r.PictureID, r.Version, r.State, string(edits), r.URL, r.Title, r.Role, r.UpdatedBy, r.UpdatedByID, r.UpdatedAt, r.OriginalSHA256, r.CopySHA256, r.CopyMime, r.CopyWidth, r.CopyHeight,
-				bytesOrNull(r.CopyData), r.RealSHA256, r.RealMime, bytesOrNull(r.RealData), page, snapshot.TaskID)
+				bytesOrNull(r.CopyData), r.RealSHA256, r.RealMime, bytesOrNull(r.RealData), page, r.Hidden, snapshot.TaskID)
 			if err != nil {
 				return err
 			}
@@ -508,7 +524,23 @@ SELECT p.id,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$
 			}
 		}
 	}
-	_, err := tx.Exec(`UPDATE xfinit_finding_pictures p SET checked_at=NULL,original_until=NULL WHERE p.task_id=$1 AND p.checked_at IS NOT NULL
-AND NOT EXISTS(SELECT 1 FROM xfinit_finding_picture_checks c WHERE c.picture_id=p.id AND c.state='checked')`, snapshot.TaskID)
-	return err
+	if _, err := tx.Exec(`UPDATE xfinit_finding_pictures p SET checked_at=NULL,original_until=NULL WHERE p.task_id=$1 AND p.checked_at IS NOT NULL
+AND NOT EXISTS(SELECT 1 FROM xfinit_finding_picture_checks c WHERE c.picture_id=p.id AND c.state='checked')`, snapshot.TaskID); err != nil {
+		return err
+	}
+	// The steps are back already, perhaps shortened to the limits.
+	var findings []byte
+	if err := tx.QueryRow(`SELECT COALESCE(jsonb_agg(DISTINCT finding_id),'[]') FROM xfinit_finding_pictures WHERE task_id=$1 AND finding_id IS NOT NULL AND original_deleted_at IS NOT NULL`, snapshot.TaskID).Scan(&findings); err != nil {
+		return err
+	}
+	var ids []int64
+	if err := json.Unmarshal(findings, &ids); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := pruneHiddenTx(context.Background(), tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

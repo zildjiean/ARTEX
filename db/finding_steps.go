@@ -265,6 +265,9 @@ ON CONFLICT (finding_id) DO UPDATE SET steps=EXCLUDED.steps,updated_by=EXCLUDED.
 		findingID, string(raw), by); err != nil {
 		return err
 	}
+	if err := pruneHiddenTx(ctx, tx, findingID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

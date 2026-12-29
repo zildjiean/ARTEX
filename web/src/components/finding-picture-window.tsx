@@ -729,6 +729,13 @@ export function PictureWindow({
                       />
                     </Field>
                   ))}
+                  {check.page_known ? null : (
+                    <p className="text-amber-800 dark:text-amber-300">
+                      {t(
+                        "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.",
+                      )}
+                    </p>
+                  )}
                   {check.steps_showing.length > 0 ? (
                     <p className="text-amber-800 dark:text-amber-300">
                       {t("A value you hid is still in the text of these steps: {steps}", {

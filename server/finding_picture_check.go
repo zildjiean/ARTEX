@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -63,11 +64,8 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 		return nil, err
 	}
 	for i, step := range steps.Steps {
-		for _, text := range []string{step.Action, step.URL, step.Expected, step.Seen, step.Detail, step.NoPicture} {
-			if hidden.ShownIn(text) {
-				out.StepsShowing = append(out.StepsShowing, i+1)
-				break
-			}
+		if slices.ContainsFunc(step.Texts(), hidden.ShownIn) {
+			out.StepsShowing = append(out.StepsShowing, i+1)
 		}
 	}
 	return out, nil

@@ -306,42 +306,38 @@ func hidePatterns(s string) string {
 	return s
 }
 
-// replaceFold replaces old in s, without regard to case. With whole, only where no
-// letter or digit is beside it.
-func replaceFold(s, old string, whole bool) string {
-	expr := `(?i)` + regexp.QuoteMeta(old)
-	re, err := regexp.Compile(expr)
-	if err != nil || old == "" {
-		return s
+// List has each phrase and word once, the longest first. It is never nil.
+func (v HiddenValues) List() []string {
+	out := []string{}
+	for _, s := range slices.Concat(v.Phrases, v.Words) {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
 	}
+	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
+}
+
+func replaceHidden(s, form string, whole bool) string {
 	var out strings.Builder
 	last := 0
-	for _, at := range re.FindAllStringIndex(s, -1) {
-		if whole {
-			before, _ := utf8.DecodeLastRuneInString(s[:at[0]])
-			after, _ := utf8.DecodeRuneInString(s[at[1]:])
-			if alnum(before) || alnum(after) {
-				continue
-			}
-		}
+	for _, at := range db.FindHidden(s, form, whole) {
 		out.WriteString(s[last:at[0]] + hiddenText)
 		last = at[1]
 	}
 	return out.String() + s[last:]
 }
 
-func alnum(r rune) bool { return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
-
 // Hide replaces the hidden values, and everything that looks like personal data
 // or a secret, in a text that goes with the copy.
 func (v HiddenValues) Hide(s string) string {
 	for _, p := range v.Phrases {
-		for _, form := range []string{p, url.PathEscape(p), url.QueryEscape(p), strings.ReplaceAll(p, " ", "-"), strings.ReplaceAll(p, " ", "_"), strings.ReplaceAll(p, " ", "")} {
-			s = replaceFold(s, form, utf8.RuneCountInString(form) < 6)
+		for _, form := range db.HiddenForms(p) {
+			s = replaceHidden(s, form, db.HiddenAsWord(form))
 		}
 	}
 	for _, w := range v.Words {
-		s = replaceFold(replaceFold(s, w, true), url.PathEscape(w), true)
+		s = replaceHidden(replaceHidden(s, w, true), url.PathEscape(w), true)
 	}
 	return hidePatterns(s)
 }
@@ -349,7 +345,7 @@ func (v HiddenValues) Hide(s string) string {
 // ShownIn reports whether a text still shows a hidden phrase.
 func (v HiddenValues) ShownIn(s string) bool {
 	return slices.ContainsFunc(v.Phrases, func(p string) bool {
-		return utf8.RuneCountInString(p) >= 4 && replaceFold(s, p, true) != s
+		return utf8.RuneCountInString(p) >= 4 && len(db.FindHidden(s, p, true)) > 0
 	})
 }
 

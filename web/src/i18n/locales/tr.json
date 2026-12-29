@@ -3233,5 +3233,6 @@
   "SHA-256 of the original": "Özgün görüntünün SHA-256 değeri",
   "SHA-256 of the copy": "Kopyanın SHA-256 değeri",
   "Check picture": "Görüntüyü kontrol et",
-  "This is the copy for a masked report.": "Bu, maskeli rapor için kopyadır."
+  "This is the copy for a masked report.": "Bu, maskeli rapor için kopyadır.",
+  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX burada neyi gizlediğinizi de bilmiyor. Adımların metinlerine kendiniz bakın: maskeli bir rapor bu sözcükleri orada değiştiremez."
 }

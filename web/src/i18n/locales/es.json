@@ -3233,5 +3233,6 @@
   "SHA-256 of the original": "SHA-256 del original",
   "SHA-256 of the copy": "SHA-256 de la copia",
   "Check picture": "Revisar imagen",
-  "This is the copy for a masked report.": "Esta es la copia para un informe enmascarado."
+  "This is the copy for a masked report.": "Esta es la copia para un informe enmascarado.",
+  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX tampoco sabe qué oculta usted aquí. Revise los textos de los pasos por su cuenta: un informe enmascarado no puede reemplazar allí esas palabras."
 }

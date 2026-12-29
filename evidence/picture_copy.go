@@ -125,7 +125,7 @@ func drawArrow(img *image.RGBA, e db.PictureEdit, thick float64) {
 // ReviewPicture saves what a signed-in person decided. For a checked picture it
 // makes the copies from the original first.
 func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.PictureReviewer, in db.PictureReview) error {
-	in.Copy, in.Real, in.OriginalSHA256 = nil, nil, ""
+	in.Copy, in.Real, in.OriginalSHA256, in.Hidden = nil, nil, "", nil
 	p, err := s.DB.GetFindingPicture(ctx, findingID, id)
 	if err != nil {
 		return err
@@ -141,6 +141,13 @@ func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.Pi
 			return err
 		}
 		in.OriginalSHA256 = p.SHA256
+		_, words, err := s.DB.GetPictureCheck(ctx, id)
+		if err != nil {
+			return err
+		}
+		if words != nil {
+			in.Hidden = ValuesUnder(words, in.Edits).List()
+		}
 	}
 	return s.DB.SavePictureCheck(ctx, findingID, id, by, in)
 }
@@ -229,7 +236,7 @@ func (s *Store) expireOriginal(ctx context.Context, id int64, now time.Time) (fi
 		if file, err = pictureName(p); err != nil {
 			return err
 		}
-		return db.OriginalDeletedTx(ctx, tx, id, now)
+		return db.OriginalDeletedTx(ctx, tx, p, now)
 	})
 	if err != nil {
 		return "", err

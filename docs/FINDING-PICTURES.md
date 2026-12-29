@@ -83,7 +83,8 @@ and the second person sees who changed it and when, with the choice to load that
 no metadata, no layers. It is the only other form of the picture; there are no thumbnails. Address, title and
 account that go with the copy are masked too: the values under the boxes, the query string, and everything
 that looks like a token, e-mail address or number. The window warns when a hidden value is still in the text of a step,
-because ARTEX does not change the steps.
+because ARTEX does not change the steps. For a picture without known words, such as one added by hand, it cannot
+warn: the window says that the person has to look at the texts of the steps.
 
 One picture is made at a time, and the size is read before a file is decoded, so a hostile file cannot take the
 memory of the panel.
@@ -93,8 +94,13 @@ memory of the panel.
 The original goes 90 days after the check. Until then the finding shows the date. The clean-up runs with the
 one for evidence, every hour, and does one picture after the other: it reads the copy, checks its hash and that
 it is an image, notes the deletion, then removes the file. After an interruption it goes on with the next run.
-Without a good copy the original stays. After it only the copy and the hashes are left, and a person can still
-say that the copy is not usable.
+Without a good copy the original stays. After it the copy, the hashes and some hidden words (below) are left, and
+a person can still say that the copy is not usable.
+
+**Hidden words.** With the check ARTEX keeps the phrases and words that the page showed under the hide boxes
+(`hidden`), so that a masked report can hide them in the steps too. When the original goes, only those stay that
+still stand in the steps of the finding at that time. Later, a word goes too as soon as an edit takes it out of the
+steps; writing it there again does not bring it back. A restore of the task applies the same rule.
 
 - Pictures that are not checked, or not usable, are not deleted by this. The finding shows how old they are.
 - An archived task is not touched by the clean-up: its originals stay in the archive until it is restored or
@@ -133,8 +139,15 @@ report, so the portal has to check that right itself.
 | `action`, `url`, `expected`, `seen`, `detail`, `no_picture` | text | empty when not given, never NULL |
 | `picture_id` | bigint | `id` in the views of pictures, or NULL |
 | `version`, `updated_at` | bigint, timestamptz | of the whole list; they change with each edit |
+| `request_no` | int | the place of the request of this step among the requests bound to the finding, from 1; NULL when it is not bound |
+| `request_status` | int | HTTP status of that request, 0 when it was not recorded; NULL when it is not bound |
 
-**`xfinit_report_pictures_masked`** and **`xfinit_report_pictures_real`**, one row per picture, same columns:
+`request_no` counts the bindings of the finding by `position, id`, the order in which ARTEX shows them. It
+changes when a person sorts or removes requests, so read it together with the requests. A step names its request
+by itself; only a bound one proves anything, so the view gives no number for the others.
+
+**`xfinit_report_pictures_masked`** and **`xfinit_report_pictures_real`**, one row per picture. The
+columns are the same, except `hidden`:
 
 | Column | Type | |
 |---|---|---|
@@ -146,6 +159,7 @@ report, so the portal has to check that right itself.
 | `url`, `title`, `role` | text | masked in the masked view, as recorded in the other |
 | `real` | boolean | which of the two views |
 | `marks` | int | number of boxes, frames and arrows |
+| `hidden` | text[] | **only in the masked view**: the phrases and words under the hide boxes, longest first; NULL when not known |
 
 How to read them:
 
@@ -154,7 +168,16 @@ How to read them:
 - A `picture_id` without a row in the view is a picture that is not checked, or no longer there. Leave the
   picture out.
 - A row is there only while the picture is checked, so read again for each report.
-- **The texts of the steps are not masked**, in no view. A masked report has to mask them itself.
+- **The texts of the steps are not masked**, in no view. A masked report has to mask them itself, with `hidden` of
+  every picture of the finding.
+- `hidden` holds the real values. Use it only to replace them in the texts of the finding; never show, log or send
+  it. Longest first, without regard to case, also in the forms of an address (`Jane%20Sample`, `Jane+Sample`,
+  `jane-sample`, `jane_sample`, `janesample`); forms of up to 5 characters only as whole words (`HiddenForms` and
+  `HiddenAsWord` in `db/finding_hidden_values.go`).
+- `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
+  the person who checked the picture was told to look at the steps. An empty list means that no known word is left.
+- After the original is gone, `hidden` has only the words that stand in the **steps**. A word that stands only in
+  another text of the finding, such as the summary, is no longer known.
 - All texts come from a model, a person or the target: show them as text, never as HTML or a link.
 - A finding without rows in `xfinit_report_steps` has no steps; its report text is all there is.
 - An older ARTEX has no views, and while an update runs they can be missing for a moment. Then make the report
@@ -162,7 +185,8 @@ How to read them:
 
 **What keeps them right** (`db/report_views.go`): each start compares the views with the text in the program and
 makes a view anew only when it differs. New migrations run without the views, because PostgreSQL refuses to
-change a column that a view uses; after them the views come back. The grants are kept, also when the start is
+change a column that a view uses; after them the views come back. `schema.sql` runs again without them when it
+fails for that reason. The grants are kept, also when the start is
 stopped in between. So a change needs no migration of its own. New columns can come at any time: name the
 columns, no `SELECT *`. An error with the views is in the log and does not stop the panel. The views are
 `security_barrier` views: a function of the role cannot see the rows that they leave out.

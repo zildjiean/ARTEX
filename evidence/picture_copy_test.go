@@ -454,3 +454,78 @@ func TestReviewNeedsDiskSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// What the boxes hide is kept for the texts of a masked report; after the original
+// only as long as it stands in the steps of the finding.
+func TestHiddenWordsForAMaskedReport(t *testing.T) {
+	s, finding := reviewFixture(t)
+	ctx := t.Context()
+	hide := []db.PictureEdit{{Kind: db.EditHide, X: 0, Y: 0, W: 60, H: 30}}
+	data, _ := noisyPicture(t, 60, 40, 21)
+	p, err := s.SavePictureWithPage(ctx, db.FindingPicture{FindingID: &finding, Source: db.PictureByServer}, data, []db.PictureWord{
+		{Text: "Jane", X: 2, Y: 2, W: 10, H: 8, Group: 1}, {Text: "Sample", Space: true, X: 14, Y: 2, W: 16, H: 8, Group: 1},
+		{Text: "Rotterdam", X: 2, Y: 15, W: 20, H: 8, Group: 2}, {Text: "Order", X: 2, Y: 31, W: 20, H: 8, Group: 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ = noisyPicture(t, 60, 40, 22)
+	byHand, err := s.SavePicture(ctx, db.FindingPicture{FindingID: &finding, Source: db.PictureByOperator}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := int64(0)
+	steps := func(texts ...string) {
+		t.Helper()
+		var list []db.FindingStep
+		for _, text := range texts {
+			list = append(list, db.FindingStep{Action: "Open it", URL: text})
+		}
+		if err := s.DB.SaveOperatorFindingSteps(ctx, finding, version, list); err != nil {
+			t.Fatal(err)
+		}
+		version++
+	}
+	check := func(when, want string) {
+		t.Helper()
+		var got string
+		if err := s.DB.QueryRow(`SELECT COALESCE(hidden::text,'unknown') FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: got %s, want %s: %v", when, got, want, err)
+		}
+		if err := s.DB.QueryRow(`SELECT COALESCE(hidden::text,'unknown') FROM xfinit_report_pictures_masked WHERE id=$1`, byHand.ID).Scan(&got); err != nil || got != "unknown" {
+			t.Errorf("%s: the picture by hand has %s: %v", when, got, err)
+		}
+	}
+	for _, id := range []int64{p.ID, byHand.ID} {
+		if err := s.ReviewPicture(ctx, finding, id, reviewerA, db.PictureReview{State: db.PictureChecked, Edits: hide}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const all = `{"Jane Sample",Rotterdam,Sample,Jane}`
+	check("checked", all)
+	steps("https://shop.example.com/u/jane%20sample", "https://shop.example.com/u/2")
+	check("steps while the original is there", all)
+
+	// Put back to not checked, the words go; the next check brings them again.
+	for i, tc := range []struct {
+		state string
+		known bool
+	}{{db.PictureOpen, false}, {db.PictureChecked, true}} {
+		if err := s.ReviewPicture(ctx, finding, p.ID, reviewerA, db.PictureReview{Version: int64(i + 1), State: tc.state, Edits: hide}); err != nil {
+			t.Fatal(err)
+		}
+		var known bool
+		if err := s.DB.QueryRow(`SELECT hidden IS NOT NULL FROM xfinit_finding_picture_checks WHERE picture_id=$1`, p.ID).Scan(&known); err != nil || known != tc.known {
+			t.Fatal(tc.state, known, err)
+		}
+	}
+	if err := s.Collect(ctx, time.Now().Add(91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	check("original gone", `{"Jane Sample",Sample,Jane}`)
+	steps("https://shop.example.com/u/1", "https://shop.example.com/u/2?name=Jane")
+	check("step edited", `{Jane}`)
+	steps("https://shop.example.com/u/1")
+	check("step deleted", `{}`)
+	steps("https://shop.example.com/u/Jane")
+	check("word written again", `{}`)
+}

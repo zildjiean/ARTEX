@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The views that the report portal reads with a read-only role of its own
@@ -28,11 +29,15 @@ type reportView struct{ name, query string }
 
 var reportViews = []reportView{
 	// One row per step, without what only ARTEX needs: traffic ids and who wrote them.
+	// request_no counts the bound requests as FindingTraffic lists them.
 	{reportStepsView, `SELECT s.finding_id,e.n::int AS position,COALESCE(e.step->>'action','') AS action,COALESCE(e.step->>'url','') AS url,
 COALESCE(e.step->>'expected','') AS expected,COALESCE(e.step->>'seen','') AS seen,COALESCE(e.step->>'detail','') AS detail,
 CASE WHEN e.step->>'picture_id' ~ '^[0-9]{1,18}$' THEN (e.step->>'picture_id')::bigint END AS picture_id,
-COALESCE(e.step->>'no_picture','') AS no_picture,s.version,s.updated_at
-FROM xfinit_finding_steps s CROSS JOIN LATERAL jsonb_array_elements(s.steps) WITH ORDINALITY AS e(step,n)`},
+COALESCE(e.step->>'no_picture','') AS no_picture,s.version,s.updated_at,r.request_no,r.request_status
+FROM xfinit_finding_steps s CROSS JOIN LATERAL jsonb_array_elements(s.steps) WITH ORDINALITY AS e(step,n)
+LEFT JOIN LATERAL (SELECT q.request_no,q.request_status FROM (SELECT row_number() OVER (ORDER BY b.position,b.id)::int AS request_no,t.status AS request_status,t.source_traffic_id
+  FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots t ON t.id=b.snapshot_id WHERE b.finding_id=s.finding_id) q
+  WHERE q.source_traffic_id=e.step->>'traffic_id' ORDER BY q.request_no LIMIT 1) r ON e.step->>'traffic_id'<>''`},
 	{maskedReportPicturesView, maskedReportPicturesQuery},
 	{realReportPicturesView, realReportPicturesQuery},
 }
@@ -88,6 +93,20 @@ func dropReportViews(ctx context.Context, conn *sql.Conn) {
 	if err != nil {
 		slog.Error("[db] the views for the report portal could not make way for the migrations", "err", err)
 	}
+}
+
+// schemaWithoutReportViews runs schema.sql, which every start does before the
+// migrations. When it wants to change a column that a view uses, it runs again
+// without the views.
+func schemaWithoutReportViews(ctx context.Context, conn *sql.Conn, schema func() error) error {
+	err := schema()
+	var pgErr *pgconn.PgError
+	// feature_not_supported for the type of a column, dependent_objects_still_exist
+	if errors.As(err, &pgErr) && (pgErr.Code == "0A000" || pgErr.Code == "2BP01") {
+		dropReportViews(ctx, conn)
+		return schema()
+	}
+	return err
 }
 
 // refreshReportViews creates what is missing or has another text, with the grants

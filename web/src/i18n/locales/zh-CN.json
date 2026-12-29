@@ -3233,5 +3233,6 @@
   "SHA-256 of the original": "原图的 SHA-256",
   "SHA-256 of the copy": "副本的 SHA-256",
   "Check picture": "检查图片",
-  "This is the copy for a masked report.": "这是用于脱敏报告的副本。"
+  "This is the copy for a masked report.": "这是用于脱敏报告的副本。",
+  "ARTEX also does not know what you hide here. Look at the texts of the steps yourself: a masked report cannot replace these words there.": "ARTEX 也不知道您在此处遮盖了什么。请自行检查各步骤的文字：脱敏报告无法在那里替换这些词。"
 }
