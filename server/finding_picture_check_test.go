@@ -178,8 +178,8 @@ func TestOnlyTheWindowChecksAPicture(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"SavePictureCheck": "ReviewPicture", "ReviewPicture": "putPictureCheck", "putPictureCheck": "registerPictureCheck",
-		"GetPictureCheck": "pictureCheckDTO putPictureCheck", // the words of the page
-		"ReportPictures":  "",                                // open to nothing yet
+		"GetPictureCheck": "pictureCheckDTO putPictureCheck ReviewPicture", // the words of the page
+		"ReportPictures":  "",                                              // open to nothing yet
 	} {
 		if got := strings.Join(callers[name], " "); got != want {
 			t.Errorf("%s is called by %q, want %q", name, got, want)
