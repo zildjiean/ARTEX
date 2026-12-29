@@ -24,6 +24,11 @@ jobs:
       - name: Build
         env: { TAG: "${{ inputs.tag }}" }
         run: |
+          if [ "$TAG" = old ]; then
+            # galaxy.ansible.com answers 503: leave out the extra tools of the bbot modules.
+            sed -i 's/^    bbot -y --install-all-deps; .*$/    true; \\/; s/^    ! grep -qE "Installing.*$/    true/' Dockerfile
+            git diff Dockerfile
+          fi
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           DOCKER_BUILDKIT=1 docker build --progress=plain -f ${{ matrix.file }} -t ${{ matrix.name }}:$TAG \
             --build-arg ARTEX_VERSION=$TAG --build-arg ARTEX_REVISION=$(git rev-parse HEAD) .
