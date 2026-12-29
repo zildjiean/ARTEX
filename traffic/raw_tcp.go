@@ -136,6 +136,7 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	c2sPrev, c2sBlob := t.spillRawDir(rec.C2SData, previewBytes)
 	s2cPrev, s2cBlob := t.spillRawDir(rec.S2CData, previewBytes)
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 

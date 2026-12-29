@@ -57,6 +57,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	respHead := fmt.Sprintf("HTTP %d\n%s", status, headerLines(toHeaderMap(e.ResponseHeaders)))
 	respCT := e.ResponseHeaders["content-type"]
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 

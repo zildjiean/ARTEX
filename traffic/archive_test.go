@@ -36,7 +36,7 @@ VALUES(?,?,?,?,?)`, id, requestHead, []byte("payload"), responseHead, []byte(`{"
 	}
 
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
-	count, err := tr.ExportHosts([]string{host, host}, archiveDir)
+	count, _, err := tr.ExportHosts([]string{host, host}, archiveDir)
 	if err != nil || count != 1 {
 		t.Fatalf("ExportHosts count=%d err=%v", count, err)
 	}
@@ -247,7 +247,7 @@ VALUES('ex-skipped-only',0,'request',5,'skipped','not rewritten: binary'),('ex-s
 	insertEx("ex-plain", 40, "/plain")
 
 	export1Dir := filepath.Join(t.TempDir(), "export1")
-	count, err := src.ExportHosts([]string{host}, export1Dir)
+	count, _, err := src.ExportHosts([]string{host}, export1Dir)
 	if err != nil || count != 4 {
 		t.Fatalf("ExportHosts = (%d, %v), want (4, nil)", count, err)
 	}
@@ -329,7 +329,7 @@ VALUES('ex-skipped-only',0,'request',5,'skipped','not rewritten: binary'),('ex-s
 
 	// Re-export from the imported store must be byte-identical.
 	export2Dir := filepath.Join(t.TempDir(), "export2")
-	if count2, err := dst.ExportHosts([]string{host}, export2Dir); err != nil || count2 != 4 {
+	if count2, _, err := dst.ExportHosts([]string{host}, export2Dir); err != nil || count2 != 4 {
 		t.Fatalf("re-export ExportHosts = (%d, %v), want (4, nil)", count2, err)
 	}
 	raw2, err := os.ReadFile(filepath.Join(export2Dir, "traffic.json"))

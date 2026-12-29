@@ -63,6 +63,7 @@ type Server struct {
 	sandboxMode   string
 	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
 
+	aging       *trafficAging     // compression and deletion of old traffic; nil without PostgreSQL
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
 	// browser is the shared Chromium the operator can watch and take over
@@ -330,6 +331,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[retester] seed: %v", err)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
+		s.aging = newTrafficAging(m.pg, m.Traffic)
+		go s.aging.loop(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -985,6 +988,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
+	s.handle(mux, "GET /api/traffic/aging", perm.Authenticated, s.getTrafficAging)
+	s.handle(mux, "GET /api/traffic/aging/listed", perm.Authenticated, s.getTrafficAgingListed)
+	s.handle(mux, "PUT /api/traffic/aging", perm.Authenticated, s.putTrafficAging)
+	s.handle(mux, "POST /api/traffic/aging/preview", perm.Authenticated, s.previewTrafficAging)
+	s.handle(mux, "POST /api/traffic/aging/run", perm.Authenticated, s.runTrafficAging)
+	s.handle(mux, "POST /api/traffic/aging/release", perm.Authenticated, s.releaseTrafficAging)
 	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
 	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
 	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
@@ -4053,6 +4062,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		"size":      size,
 		"exchanges": trafficDTOs(ex),
 		"rewrite":   tr.RewriteStats(),
+		"aging":     trafficAgingNote(tr, pq),
 	})
 }
 
@@ -4178,6 +4188,9 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	// captured; the benchmark's R2 check needs both to credit a finding that
 	// references this exchange.
 	out := map[string]any{"req": req, "resp": resp, "stream_count": count, "stream_kind": kind}
+	if packed, searchable, err := tr.AgingState(id); err == nil && packed {
+		out["packed"], out["searchable"] = true, searchable
+	}
 	if meta, merr := tr.Meta(id); merr == nil {
 		out["id"], out["ts"] = meta.ID, meta.TS
 	} else {

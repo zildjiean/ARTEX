@@ -1123,6 +1123,7 @@ export const api = {
     const matched = Number(r.headers.get("X-ARTEX-HAR-Matched") ?? "0") || 0;
     const truncated = r.headers.get("X-ARTEX-HAR-Truncated") === "true";
     const truncatedReason = r.headers.get("X-ARTEX-HAR-Truncated-Reason") ?? undefined;
+    const damaged = Number(r.headers.get("X-ARTEX-HAR-Damaged") ?? "0") || 0;
     const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objectUrl;
@@ -1131,7 +1132,7 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(objectUrl);
-    return { exported, matched, truncated, truncatedReason };
+    return { exported, matched, truncated, truncatedReason, damaged };
   },
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
@@ -1151,6 +1152,19 @@ export const api = {
   dryRunTrafficHook: (body: TamperDryRunRequest) => post<TamperDryRunResult>(`/traffic/hooks/dry-run`, body),
 
   // ---- app settings (runtime toggles) ----
+  // have is the id of the report that the page shows; the answer leaves that one out.
+  trafficAging: (have = "") =>
+    get<import("@/lib/types").TrafficAging>(`/traffic/aging${have && `?have=${encodeURIComponent(have)}`}`),
+  trafficAgingListed: () => get<import("@/lib/types").TrafficAgingListed[]>(`/traffic/aging/listed`),
+  // Only the switch, so that nothing else can stand in the way.
+  switchOffTrafficAging: () => put<import("@/lib/types").TrafficAging>(`/traffic/aging`, { enabled: false }),
+  setTrafficAging: (body: import("@/lib/types").TrafficAgingConfig & { report_id?: string }) =>
+    put<import("@/lib/types").TrafficAging>(`/traffic/aging`, body),
+  previewTrafficAging: (body: import("@/lib/types").TrafficAgingConfig) =>
+    post<unknown>(`/traffic/aging/preview`, body),
+  runTrafficAging: () => post<unknown>(`/traffic/aging/run`),
+  releaseTrafficAging: (host: string, finding_ids: number[]) =>
+    post<import("@/lib/types").TrafficAging>(`/traffic/aging/release`, { host, finding_ids }),
   settings: (signal?: AbortSignal) => get<Settings>(`/settings`, signal),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),

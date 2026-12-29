@@ -1683,3 +1683,27 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     UNIQUE (task_id, surface, risk_area, actor)
 );
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
+-- Aging of captured traffic (docs/XFINIT-PATCHES.md, patch AD). A person confirmed that the
+-- traffic of this host may be deleted although this finding has no bound traffic. Host ''
+-- stands for a finding that names no host. Findings registered later hold the host again.
+CREATE TABLE IF NOT EXISTS traffic_aging_releases (
+    finding_id   BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    host         TEXT NOT NULL,
+    confirmed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (finding_id, host)
+);
+-- Hosts that a run found deletable. A later run deletes them, see agingWait. since is the
+-- moment from which their days count, awake how long ARTEX had been running in all.
+CREATE TABLE IF NOT EXISTS traffic_aging_listed (
+    host      TEXT PRIMARY KEY,
+    since     BIGINT NOT NULL,
+    requests  BIGINT NOT NULL,
+    awake     BIGINT NOT NULL,
+    listed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- A restored task archive brings old traffic back with its old completed_at: the days of
+-- the task count from the restore.
+CREATE TABLE IF NOT EXISTS traffic_aging_restarts (
+    task_id      BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    restarted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

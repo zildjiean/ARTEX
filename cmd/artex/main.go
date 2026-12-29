@@ -28,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -130,8 +131,16 @@ func run() int {
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	)
+	trafficUnpack := flag.Bool("traffic-unpack", false, "turn compressed traffic back into plain rows, for a return to a version that cannot read them, and exit; ARTEX must be stopped")
 	flag.Parse()
 
+	if *trafficUnpack {
+		if err := traffic.Unpack(context.Background(), filepath.Join(*dataDir, "traffic"), os.Stdout); err != nil {
+			slog.Error("[traffic-unpack] failed", "err", err)
+			return 1
+		}
+		return 0
+	}
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
 	}
