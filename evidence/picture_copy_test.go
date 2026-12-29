@@ -538,3 +538,53 @@ func TestHiddenWordsForAMaskedReport(t *testing.T) {
 	steps("https://shop.example.com/u/Jane")
 	check("word written again", `{}`)
 }
+
+// The report portal cuts a tall page around the frame, so the numbers in the views
+// must fit both images.
+func TestFramesFitBothReportPictures(t *testing.T) {
+	s, finding := reviewFixture(t)
+	ctx := t.Context()
+	var page bytes.Buffer
+	if err := png.Encode(&page, image.NewGray(image.Rect(0, 0, 200, 900))); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.SavePicture(ctx, db.FindingPicture{FindingID: &finding, Source: db.PictureByOperator}, page.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := db.PictureEdit{Kind: db.EditFrame, X: 20, Y: 700, W: 100, H: 60}
+	hide := db.PictureEdit{Kind: db.EditHide, X: 10, Y: 10, W: 50, H: 20}
+	for i, tc := range []struct {
+		edits []db.PictureEdit
+		want  string
+	}{
+		{[]db.PictureEdit{hide}, `[]`},
+		{nil, `[]`},
+		{[]db.PictureEdit{hide, frame}, `[{"h": 60, "w": 100, "x": 20, "y": 700, "kind": "frame"}]`},
+	} {
+		if err := s.ReviewPicture(ctx, finding, p.ID, reviewerA, db.PictureReview{Version: int64(i), State: db.PictureChecked, Edits: tc.edits}); err != nil {
+			t.Fatal(err)
+		}
+		for _, view := range []string{"xfinit_report_pictures_masked", "xfinit_report_pictures_real"} {
+			var got string
+			if err := s.DB.QueryRow(`SELECT frames::text FROM `+view+` WHERE id=$1`, p.ID).Scan(&got); err != nil || got != tc.want {
+				t.Errorf("%s: got %s, want %s: %v", view, got, tc.want, err)
+			}
+		}
+	}
+	for _, real := range []bool{false, true} {
+		list, err := s.DB.ReportPictures(ctx, finding, real)
+		if err != nil || len(list) != 1 || list[0].Real != real {
+			t.Fatal(len(list), err)
+		}
+		img := decode(t, list[0].Data)
+		if img.Bounds().Dx() != 200 || img.Bounds().Dy() != 900 {
+			t.Fatal(real, img.Bounds())
+		}
+		for _, at := range []image.Point{{X: frame.X + 1, Y: frame.Y + 1}, {X: frame.X + frame.W - 2, Y: frame.Y + frame.H - 2}} {
+			if r, g, b, _ := img.At(at.X, at.Y).RGBA(); r>>8 < 180 || g>>8 > 90 || b>>8 > 90 {
+				t.Errorf("real %v: no frame at %v but %d %d %d", real, at, r>>8, g>>8, b>>8)
+			}
+		}
+	}
+}

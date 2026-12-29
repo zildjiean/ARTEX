@@ -419,11 +419,15 @@ type ReportPicture struct {
 const reportPictureRule = `c.state='checked' AND p.checked_at IS NOT NULL AND c.original_sha256=p.sha256 AND p.finding_id IS NOT NULL AND encode(sha256(c.copy_data),'hex')=c.copy_sha256`
 
 // The bodies of the two views of pictures that the report portal reads
-// (report_views.go). Only the masked one has the hidden values.
+// (report_views.go). Only the masked one has the hidden values. frames says where
+// the frames and arrows are. It is built key by key and leaves the hide boxes out: a
+// report must not tell where something was hidden.
 const (
-	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks,c.hidden
+	reportPictureFrames = `(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',e.edit->'kind','x',e.edit->'x','y',e.edit->'y','w',e.edit->'w','h',e.edit->'h') ORDER BY e.n),'[]'::jsonb)
+FROM jsonb_array_elements(c.edits) WITH ORDINALITY AS e(edit,n) WHERE e.edit->>'kind' IN ('frame','arrow')) AS frames`
+	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks,c.hidden,` + reportPictureFrames + `
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule
-	realReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks
+	realReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks,` + reportPictureFrames + `
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule + ` AND c.real_data IS NOT NULL AND encode(sha256(c.real_data),'hex')=c.real_sha256`
 )
 

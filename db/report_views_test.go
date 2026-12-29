@@ -57,8 +57,9 @@ func reportFixture(t *testing.T, d *DB) (finding, checked int64) {
 			if _, err := d.Exec(`UPDATE xfinit_finding_pictures SET checked_at=now() WHERE id=$1`, p.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := d.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,updated_by,updated_by_id,original_sha256,copy_data,copy_sha256,copy_mime,url,real_data,real_sha256,real_mime,hidden)
-VALUES($1,1,$2,'operator',1,$3,'copy',encode(sha256($4::bytea),'hex'),'image/png','https://shop.example.com/','real',encode(sha256('real'),'hex'),'image/png','{Jane Sample,Jane}')`, p.ID, state, strings.Repeat("1", 64), copySum); err != nil {
+			if _, err := d.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,updated_by,updated_by_id,original_sha256,copy_data,copy_sha256,copy_mime,url,real_data,real_sha256,real_mime,hidden,edits)
+VALUES($1,1,$2,'operator',1,$3,'copy',encode(sha256($4::bytea),'hex'),'image/png','https://shop.example.com/','real',encode(sha256('real'),'hex'),'image/png','{Jane Sample,Jane}',
+'[{"kind":"arrow","x":90,"y":80,"w":-30,"h":5,"label":"Jane"},{"kind":"hide","x":7,"y":7,"w":7,"h":7},{"kind":"frame","x":1,"y":2,"w":30,"h":40,"note":{"kind":"hide"}}]')`, p.ID, state, strings.Repeat("1", 64), copySum); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -121,7 +122,7 @@ func asRole(t *testing.T, d *DB, role string, statements ...string) (string, err
 
 const (
 	stepsAsText   = `SELECT string_agg(concat_ws('|',position,action,url,expected,seen,detail,picture_id,no_picture,version,COALESCE(request_no::text,'none'),COALESCE(request_status::text,'none')),E'\n' ORDER BY position) FROM xfinit_report_steps`
-	picturesAsTxt = `SELECT string_agg(concat_ws('|',id,finding_id,sha256,convert_from(data,'UTF8'),url,"real",hidden),E'\n' ORDER BY "real") FROM (SELECT * FROM xfinit_report_pictures_masked UNION ALL SELECT *,NULL FROM xfinit_report_pictures_real) v`
+	picturesAsTxt = `SELECT string_agg(concat_ws('|',id,finding_id,sha256,convert_from(data,'UTF8'),url,"real",hidden,frames),E'\n' ORDER BY "real") FROM (SELECT id,finding_id,sha256,data,url,"real",hidden,frames FROM xfinit_report_pictures_masked UNION ALL SELECT id,finding_id,sha256,data,url,"real",NULL,frames FROM xfinit_report_pictures_real) v`
 )
 
 func checkPortalReads(t *testing.T, d *DB, role string, finding, checked int64) {
@@ -130,10 +131,12 @@ func checkPortalReads(t *testing.T, d *DB, role string, finding, checked int64) 
 	if want := fmt.Sprintf("1|Open the order|https://shop.example.com/|403|200|a\nb|%d||1|2|403\n2|Open another|||||%d||1|none|none\n3|Sign out|||||the traffic shows it|1|none|none", checked, checked+1); err != nil || got != want {
 		t.Fatalf("steps:\n%s\nwant\n%s\n%v", got, want, err)
 	}
+	// In the order drawn, no hide box and no other key.
+	const frames = `[{"h": 5, "w": -30, "x": 90, "y": 80, "kind": "arrow"}, {"h": 40, "w": 30, "x": 1, "y": 2, "kind": "frame"}]`
 	got, err = asRole(t, d, role, picturesAsTxt)
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	if want := fmt.Sprintf("%d|%d|%s|copy|https://shop.example.com/|f|{\"Jane Sample\",Jane}\n%d|%d|%s|real|https://shop.example.com/?token=abc|t",
-		checked, finding, sum("copy"), checked, finding, sum("real")); err != nil || got != want {
+	if want := fmt.Sprintf("%d|%d|%s|copy|https://shop.example.com/|f|{\"Jane Sample\",Jane}|%s\n%d|%d|%s|real|https://shop.example.com/?token=abc|t|%s",
+		checked, finding, sum("copy"), frames, checked, finding, sum("real"), frames); err != nil || got != want {
 		t.Fatalf("pictures:\n%s\nwant\n%s\n%v", got, want, err)
 	}
 }
@@ -244,8 +247,10 @@ func TestReportViewsFollowTheSchema(t *testing.T) {
 	check()
 
 	// An older text with other columns.
-	if _, err := d.Exec(`DROP VIEW xfinit_report_steps; CREATE VIEW xfinit_report_steps AS SELECT 1 AS old; GRANT SELECT ON xfinit_report_steps TO "` + role + `"`); err != nil {
-		t.Fatal(err)
+	for _, v := range allReportViews {
+		if _, err := d.Exec(`DROP VIEW ` + v + `; CREATE VIEW ` + v + ` AS SELECT 1 AS old; GRANT SELECT ON ` + v + ` TO "` + role + `"`); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := restart(nil); err != nil {
 		t.Fatal(err)

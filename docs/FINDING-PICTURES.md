@@ -168,6 +168,7 @@ columns are the same, except `hidden`:
 | `url`, `title`, `role` | text | masked in the masked view, as recorded in the other |
 | `real` | boolean | which of the two views |
 | `marks` | int | number of boxes, frames and arrows |
+| `frames` | jsonb | the frames and arrows in the order drawn, each `{kind, x, y, w, h}` in pixels of the original, which has the size of both images; `[]` when there are none. An arrow goes from `x,y` to `x+w,y+h`, so `w` and `h` can be negative. Hide boxes are never in it |
 | `hidden` | text[] | **only in the masked view**: the phrases and words under the hide boxes, longest first; NULL when not known |
 
 How to read them:
