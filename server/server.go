@@ -403,6 +403,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Unguarded:           s.browserUnguarded,
 				Task:                m.sharedBrowserTask,
 				CaptureTool:         s.captureTool,
 			})

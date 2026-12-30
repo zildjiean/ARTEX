@@ -112,7 +112,7 @@ const agingFindingAssets = `SELECT f.id AS finding_id, f.task_id, x.value::bigin
     WHERE x.value ~ '^[0-9]{1,18}$'`
 
 // agingFindingExtra is what the structured steps and the pictures of finding f say (fork,
-// patches AI and AK).
+// patches AM and AO).
 const agingFindingExtra = `(SELECT string_agg(v#>>'{}',E'\n') FROM xfinit_finding_steps x, jsonb_path_query(x.steps,'$[*].*') v WHERE x.finding_id=f.id),
     (SELECT string_agg(concat_ws(E'\n',x.url,x.title),E'\n') FROM xfinit_finding_pictures x WHERE x.finding_id=f.id)`
 

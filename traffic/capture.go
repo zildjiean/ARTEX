@@ -203,8 +203,10 @@ type upstreamRoute struct {
 	redaction customToolRedaction
 	// Fingerprint pins preserve the read-only request and response the caller
 	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
-	bypassRewrites      bool
-	verifyTargetTLS     bool
+	bypassRewrites  bool
+	verifyTargetTLS bool
+	// check refuses single requests of a pinned connection (WithRequestCheck).
+	check               RequestCheck
 	reportTLSFailure    func(error)
 	reportOriginFailure func(error)
 	tlsMu               sync.Mutex
@@ -1017,10 +1019,12 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string
 	ticket := rand.Text()
 	fingerprint, isFingerprint := ctx.Value(fingerprintPinKey{}).(fingerprintPin)
 	redaction, _ := ctx.Value(customToolRedactionKey{}).(customToolRedaction)
+	check, _ := ctx.Value(requestCheckKey{}).(RequestCheck)
 	route := &upstreamRoute{
 		leg:                 &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
 		taskID:              taskID,
 		redaction:           redaction,
+		check:               check,
 		bypassRewrites:      isFingerprint,
 		verifyTargetTLS:     isFingerprint,
 		reportTLSFailure:    fingerprint.reportTLSFailure,

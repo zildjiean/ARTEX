@@ -3123,10 +3123,11 @@
   "Remove step {n}": "Remover a etapa {n}",
   "What to do": "O que fazer",
   "Request or command, and the key response": "Requisição ou comando, e a parte principal da resposta",
+  "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.": "Indisponível: a captura de tráfego está desativada e o sandbox não é obrigatório; por isso, as regras de bloqueio e o portão de destinos de rede não valeriam para o que uma página carrega. Ative a captura de tráfego ou defina ARTEX_SANDBOX=required.",
   "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "Indisponível: o navegador compartilhado está desativado neste servidor. Defina ARTEX_SHARED_BROWSER=true e reinicie.",
   "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "Indisponível: o servidor MCP \"browser\" (Playwright MCP) está desativado ou nenhum agente o vê. Ative-o em MCP e torne-o visível para o Worker.",
   "Use browser": "Usar navegador",
-  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "Desativado por padrão. Quando ativado, os agentes desta tarefa abrem páginas no navegador compartilhado, que você pode acompanhar e assumir. Apenas uma tarefa fica com o navegador por vez; as outras continuam sem ele. No modo sandbox, o controle de alvos de rede precisa estar ativado. Você pode mudar isso depois na visão geral da tarefa.",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.": "Desativado por padrão. Quando ativado, os agentes desta tarefa abrem páginas no navegador compartilhado, que você pode acompanhar e assumir. Apenas uma tarefa fica com o navegador por vez; as outras continuam sem ele. Com o portão de destinos de rede ativado, as regras de bloqueio também valem para o que uma página carrega; as regras de URL, somente enquanto a captura de tráfego está ativada. Você pode mudar isso depois na visão geral da tarefa.",
   "Off: agents of this task get no shared browser.": "Desativado: os agentes desta tarefa não recebem o navegador compartilhado.",
   "On: the next agent run of this task that finds the browser free gets it.": "Ativado: a próxima execução desta tarefa que encontrar o navegador livre o recebe.",
   "The browser is open with the profile of this task.": "O navegador está aberto com o perfil desta tarefa.",
@@ -3307,5 +3308,9 @@
   "Unfinished tasks without a scope set by a person": "Tarefas não concluídas sem escopo definido por uma pessoa",
   "Work that names a host ARTEX cannot read": "Trabalhos que citam um host que o ARTEX não consegue ler",
   "Findings without bound traffic that lead to no recorded host": "Descobertas sem tráfego vinculado que não levam a nenhum host gravado",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Adicione um escopo manualmente em Visão geral, espere a tarefa terminar ou exclua-a. Uma palavra-chave não basta, e um escopo inserido por um agente passa a contar quando você mesmo adiciona o mesmo."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Adicione um escopo manualmente em Visão geral, espere a tarefa terminar ou exclua-a. Uma palavra-chave não basta, e um escopo inserido por um agente passa a contar quando você mesmo adiciona o mesmo.",
+  "View default": "Ver padrão",
+  "Full text": "Texto completo",
+  "The saved prompt is the built-in default.": "O prompt salvo é o padrão integrado.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Vermelho: apenas no prompt salvo. Verde: apenas no padrão integrado."
 }

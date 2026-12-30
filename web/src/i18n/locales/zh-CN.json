@@ -3123,10 +3123,11 @@
   "Remove step {n}": "删除步骤 {n}",
   "What to do": "操作",
   "Request or command, and the key response": "请求或命令，以及关键响应",
+  "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.": "不可用：流量捕获已关闭且未强制使用沙箱，因此拦截规则和网络目标审批门禁不会作用于页面加载的内容。请开启流量捕获，或设置 ARTEX_SANDBOX=required。",
   "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "不可用：此服务器未开启共享浏览器。请设置 ARTEX_SHARED_BROWSER=true 并重启。",
   "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "不可用：MCP 服务器“browser”（Playwright MCP）已关闭，或没有智能体可见。请在 MCP 中开启，并设为对 Worker 可见。",
   "Use browser": "使用浏览器",
-  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "默认关闭。开启后，此任务的智能体在共享浏览器中打开页面，你可以观看并接管。同一时间只有一个任务拥有浏览器，其他任务在没有浏览器的情况下继续。沙箱模式下必须开启网络目标门控。之后可在任务概览中更改。",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.": "默认关闭。开启后，此任务的智能体在共享浏览器中打开页面，你可以观看并接管。同一时间只有一个任务拥有浏览器，其他任务在没有浏览器的情况下继续。开启网络目标审批门禁时，拦截规则也适用于页面加载的内容；针对 URL 的规则仅在流量捕获开启时适用。之后可在任务概览中更改。",
   "Off: agents of this task get no shared browser.": "关闭：此任务的智能体不会获得共享浏览器。",
   "On: the next agent run of this task that finds the browser free gets it.": "开启：此任务下一次运行时若浏览器空闲即可获得。",
   "The browser is open with the profile of this task.": "浏览器正以此任务的配置文件打开。",
@@ -3307,5 +3308,9 @@
   "Unfinished tasks without a scope set by a person": "没有由人设置范围的未完成任务",
   "Work that names a host ARTEX cannot read": "提到了 ARTEX 无法识别的主机的工作",
   "Findings without bound traffic that lead to no recorded host": "未绑定流量且不指向任何已记录主机的发现",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "请在“总览”中手动添加范围、等待任务结束，或删除该任务。仅有关键词不够；由智能体填写的范围，在您亲自添加相同范围后才算数。"
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "请在“总览”中手动添加范围、等待任务结束，或删除该任务。仅有关键词不够；由智能体填写的范围，在您亲自添加相同范围后才算数。",
+  "View default": "查看默认值",
+  "Full text": "全文",
+  "The saved prompt is the built-in default.": "已保存的提示词就是内置默认值。",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "红色：仅在已保存的提示词中。绿色：仅在内置默认值中。"
 }

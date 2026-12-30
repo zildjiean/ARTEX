@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -31,12 +32,47 @@ func (g *requestGuard) Requestheaders(f *mproxy.Flow) {
 		f.Response = refusal(http.StatusMethodNotAllowed, "the recording proxy does not forward "+f.Request.Method+"; send it with RawHTTP")
 	case ambiguousHost(f.Request):
 		f.Response = refusal(http.StatusMisdirectedRequest, "the request names two different hosts; send it with RawHTTP if that is the test")
+	case !g.t.requestAllowed(f):
+		f.Response = refusal(http.StatusForbidden, "this URL is blocked by the operator")
 	default:
 		// The sink removed Proxy-Authorization itself, after it read it.
 		proxyguard.DropHeaders(f.Request.Header, "proxy-authorization", "proxy-connection")
 		return
 	}
 	g.t.forgetFlowTask(f)
+}
+
+// RequestCheck decides on one request by the URL the client asked for. The error
+// is for the caller's own log: the page that sent the request reads only that the
+// URL is blocked, not by which rule.
+type RequestCheck func(ctx context.Context, url string) error
+
+type requestCheckKey struct{}
+
+// WithRequestCheck makes a connection pinned with ctx (PinUpstream) ask check
+// before each of its requests, also inside an intercepted tunnel. The dial of the
+// pin sees hosts only; this sees the path. It does not see what the recording
+// proxy does not read: tunnels of passthrough hosts and unencrypted WebSockets.
+func WithRequestCheck(ctx context.Context, check RequestCheck) context.Context {
+	return context.WithValue(ctx, requestCheckKey{}, check)
+}
+
+func (t *Traffic) requestAllowed(f *mproxy.Flow) bool {
+	c := flowClientConn(f)
+	if c == nil || f.Request.URL == nil {
+		return true
+	}
+	r, ok := t.routes.Load(c.Id)
+	if !ok || r.(*upstreamRoute).check == nil {
+		return true
+	}
+	u := *f.Request.URL
+	if strings.EqualFold(f.Request.Header.Get("Upgrade"), "websocket") {
+		u.Scheme = map[string]string{"https": "wss", "http": "ws"}[u.Scheme] // as the page names it
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), browserProxyDialTimeout)
+	defer cancel()
+	return r.(*upstreamRoute).check(ctx, u.String()) == nil
 }
 
 func refusal(status int, why string) *mproxy.Response {

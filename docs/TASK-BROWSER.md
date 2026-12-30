@@ -8,10 +8,32 @@ and for chats and retests, nothing changes: they run as on a server without the 
 1. `ARTEX_SHARED_BROWSER=true` in `.env`, then restart the panel. `docker-compose.yml` passes it on.
 2. The MCP server `browser` (Playwright MCP). It is seeded but **off, and no agent sees it**: turn it on under
    Function → MCP, and make it visible to the Worker under Function → Agent.
-3. With `ARTEX_SANDBOX=required`, the task needs its network target gate on, or the panel an egress proxy.
-   Targets must be in the approved scope: every request of a page is checked, resources and redirects too.
+3. Traffic capture on (the default), or `ARTEX_SANDBOX=required`. With both off nothing stands between the
+   browser and the network, so a task with the option on gets no browser at all, also no private one: its
+   runs go on without browser tools, `POST /api/browser/start` for the task answers 409, and a run that had
+   the browser is refused at its next browser call.
 
-The form of a new task and the task overview say so when 1 or 2 is missing.
+The form of a new task and the task overview say so when one of them is missing.
+
+## What a page may load
+
+Every connection of a page is checked, those of its resources, redirects and scripts too.
+
+- With the network target gate of the task on: block rules on a domain, an address or a range, and the
+  approval of a target that nobody approved yet.
+- With `ARTEX_SANDBOX=required`: the approved scope of the task as well, whether its gate is on or off. A task
+  with the gate off gets the browser too; without a scope it can open nothing, with a scope only the scope.
+- With both off: only the addresses that no task may reach (this server, the LLM gateway).
+
+Block rules on a URL (`exact_url`, `fuzzy_url`) hold for each request of the page while the gate and traffic
+capture are on. The page then gets 403 without the rule, and the block is in the log of the gate. They do
+**not** hold for what the recording proxy cannot read:
+
+- everything while traffic capture is off (sandbox required): only the URL that the agent opens is checked;
+- a WebSocket without TLS (`ws://`), and hosts that the recording proxy passes through unread.
+
+A URL rule compares text, so another spelling of the same URL gets past it. To keep a task away from a host,
+write a domain or address rule.
 
 ## One task at a time
 

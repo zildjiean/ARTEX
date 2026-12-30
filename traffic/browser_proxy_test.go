@@ -909,3 +909,73 @@ func TestBrowserProxyCloseCancelsBlockedPolicyDialAndNoiseFilter(t *testing.T) {
 		}
 	})
 }
+
+// A page can send requests that no tool call declared. The dial sees only their
+// host, so Check is asked for each of them, on every connection and in every form.
+func TestBrowserProxyChecksEachRequest(t *testing.T) {
+	t.Parallel()
+	tr, _, _ := startProxy(t)
+	var hits atomic.Int64
+	count := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/blocked/") {
+			hits.Add(1)
+		}
+		_, _ = io.WriteString(w, "ok")
+	}
+	plain := httptest.NewServer(http.HandlerFunc(count))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(count))
+	defer secure.Close()
+
+	var mu sync.Mutex
+	var asked []string
+	bp, err := StartBrowserProxy(BrowserProxyConfig{
+		Traffic: tr, TaskID: "101",
+		Check: func(_ context.Context, u string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, u)
+			if strings.Contains(u, "/blocked/") {
+				return errors.New("rule 7: the name of the rule")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bp.Close()
+	client := proxyClient(t, tr, bp.AuthURL())
+	for _, base := range []string{plain.URL, localhostURL(secure.URL)} {
+		for path, want := range map[string]int{"/open": 200, "/blocked/admin?x=1": 403, "/open/2": 200} {
+			resp, err := client.Get(base + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != want || strings.Contains(string(body), "rule 7") {
+				t.Errorf("GET %s%s: %d %q, want %d without the rule", base, path, resp.StatusCode, body, want)
+			}
+		}
+	}
+	ws := "wss://" + strings.TrimPrefix(localhostURL(secure.URL), "https://") + "/blocked/ws"
+	if c, resp, err := wsDialer(t, tr, bp.AuthURL()).Dial(ws, nil); err == nil || resp == nil || resp.StatusCode != 403 {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Errorf("WebSocket: %v %v, want 403", resp, err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d blocked requests reached the target", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 7 || asked[6] != ws {
+		t.Errorf("asked for %q", asked)
+	}
+	var rows int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE url LIKE '%/blocked/%'`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("%d refused requests recorded, %v", rows, err)
+	}
+}
