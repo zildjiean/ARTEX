@@ -185,6 +185,9 @@ Deploy notes:
   so. Steps that a person saved are not overwritten by an agent; an empty list removes the card and an agent can fill it
   again. A finding without steps has no card, only an "Add steps" button in the head of Evidence / PoC, which opens the
   same window. Steps are shown as plain text: no HTML, no Markdown, no links. They are not in the Markdown and CSV exports.
+  Traffic retention by task (patch AD) keeps every request that a step names, also one that is not bound to the finding,
+  and holds the hosts that the steps name like those in the report. It only keeps more than before, so a dry run that
+  was confirmed still counts.
 - Patch AC: no schema change, no migration, no new setting, no compose or `.env` change; only the panel image changes.
   A regular file with several hard links in `tasks/` or `sessions/` keeps its owner and mode, because a change would also reach
   its other names. The rest of the run directory is shared as before, and the log says `permission migration incomplete for`

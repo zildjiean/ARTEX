@@ -184,6 +184,9 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 		"allow rule": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO task_intercept_rules(task_id,action,kind,pattern) SELECT id,'allow','fuzzy_domain','old.' FROM tasks WHERE name='open'`)
 		}, false},
+		"finding steps": {"delete", func(f *agingFixture, _, _ int64) {
+			f.steps(f.id(`SELECT id FROM findings`), `[{"action":"open https://old.example.com/"}]`)
+		}, false},
 		"finding report":      {"delete", func(f *agingFixture, _, _ int64) { f.exec(`UPDATE findings SET report='see old.example.com'`) }, false},
 		"evidence, same size": {"delete", func(f *agingFixture, _, _ int64) { f.exec(`UPDATE findings SET evidence='on old.example.com'`) }, false},
 		"constraint": {"delete", func(f *agingFixture, _, _ int64) {
