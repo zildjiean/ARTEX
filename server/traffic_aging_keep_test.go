@@ -189,6 +189,9 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 		}, false},
 		"finding report":      {"delete", func(f *agingFixture, _, _ int64) { f.exec(`UPDATE findings SET report='see old.example.com'`) }, false},
 		"evidence, same size": {"delete", func(f *agingFixture, _, _ int64) { f.exec(`UPDATE findings SET evidence='on old.example.com'`) }, false},
+		"picture of a finding": {"delete", func(f *agingFixture, _, _ int64) {
+			f.exec(`INSERT INTO xfinit_finding_pictures(finding_id,source,sha256,mime,size,width,height,url) SELECT id,'operator',repeat('a',64),'image/png',1,1,1,'https://old.example.com/' FROM findings`)
+		}, false},
 		"constraint": {"delete", func(f *agingFixture, _, _ int64) {
 			f.exec(`INSERT INTO task_constraints(exploration_id,kind,text) SELECT exploration_id,'allow','only old.example.com' FROM tasks WHERE name='open'`)
 		}, false},

@@ -111,14 +111,18 @@ const agingFindingAssets = `SELECT f.id AS finding_id, f.task_id, x.value::bigin
     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(f.asset_ids)='array' THEN f.asset_ids ELSE '[]'::jsonb END) x(value)
     WHERE x.value ~ '^[0-9]{1,18}$'`
 
-// agingFindingExtra is what the structured steps of finding f say (fork, patch AI).
-const agingFindingExtra = `(SELECT string_agg(v#>>'{}',E'\n') FROM xfinit_finding_steps x, jsonb_path_query(x.steps,'$[*].*') v WHERE x.finding_id=f.id)`
+// agingFindingExtra is what the structured steps and the pictures of finding f say (fork,
+// patches AI and AK).
+const agingFindingExtra = `(SELECT string_agg(v#>>'{}',E'\n') FROM xfinit_finding_steps x, jsonb_path_query(x.steps,'$[*].*') v WHERE x.finding_id=f.id),
+    (SELECT string_agg(concat_ws(E'\n',x.url,x.title),E'\n') FROM xfinit_finding_pictures x WHERE x.finding_id=f.id)`
 
 // agingEvidence are the ids of the exchanges that stay when the rest of their host is
-// deleted: those copied as evidence, and those that a step names. A step can name a request
-// that is not bound, and then the store has its only copy.
+// deleted: those copied as evidence, and those that a step or a picture names, also a picture
+// that no finding has yet. They can name a request that is not bound, and then the store has
+// its only copy.
 const agingEvidence = `SELECT source_traffic_id FROM traffic_evidence_snapshots
-UNION SELECT btrim(v#>>'{}') FROM xfinit_finding_steps, jsonb_path_query(steps,'$[*].traffic_id') v`
+UNION SELECT btrim(v#>>'{}') FROM xfinit_finding_steps, jsonb_path_query(steps,'$[*].traffic_id') v
+UNION SELECT btrim(traffic_id) FROM xfinit_finding_pictures`
 
 const agingArchiving = `SELECT EXISTS(SELECT 1 FROM task_archives WHERE state IN ('archive_queued','archiving','restore_queued','restoring','delete_queued','deleting'))`
 
@@ -278,7 +282,7 @@ var agingMark = `SELECT concat_ws('/',
  ` + agingRows("task_constraints WHERE COALESCE(origin,'human')='human'") + `,` + agingRows("target_pins WHERE decided_by<>'turbo'") + `,` + agingRows("task_intercept_rules") + `,
  ` + agingRows("task_scope WHERE source='manual'") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope_operator") + `,` + agingRows("settings WHERE key='"+agingAssetsKey+"'") + `,` + agingRows("task_relations") + `,
  ` + agingRows("task_asset_links WHERE source='manual'") + `,` + agingRows("task_credentials WHERE source='user'") + `,` + agingRows("intercept_pending WHERE status='allowed' AND decided_by IN ('human','')") + `,
- ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,` + agingRows("xfinit_finding_steps") + `,
+ ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,` + agingRows("xfinit_finding_steps") + `,` + agingRows("xfinit_finding_pictures") + `,
  ` + agingRows("traffic_aging_releases") + `,` + agingRows("traffic_aging_restarts") + `)`
 
 var agingWorkMark = `SELECT concat_ws('/',
