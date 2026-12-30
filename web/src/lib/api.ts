@@ -11,7 +11,7 @@ import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
-import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
+import { ApiError, apiFetch, errorMessage, getToken, responseError } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { shouldUseChunkedUpload, type UploadOptions, uploadFilesChunked } from "@/lib/chunked-upload";
@@ -19,6 +19,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { createPolledGet } from "@/lib/polled-get";
 import { SSEStream } from "@/lib/sse";
+import type { TargetPreview, TargetSuggestion } from "@/lib/task-target";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -162,7 +163,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
   if (method === "POST") {
     return (
-      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/(?:control|goals|target)$/.test(path) ||
       /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
       /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
     );
@@ -186,7 +187,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!r.ok) {
-    throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+    throw await responseError(r, `${init?.method ?? "GET"} ${path}: ${r.status}`);
   }
   // The global posture banner reads the committed state immediately after task
   // changes, including the target-gate switch supplied by the task UI.
@@ -491,6 +492,9 @@ export const api = {
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
+    target?: string; // chosen by the operator; goes before the text
+    confirmTarget?: boolean;
+    startWithoutTarget?: boolean; // omitted: a task without a readable target waits
   }) => {
     // A pre-profile panel would silently ignore an extra field on POST /tasks.
     const heavy = input.workerMemoryProfile === "heavy";
@@ -513,6 +517,9 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+      target: input.target,
+      confirm_target: input.confirmTarget,
+      start_without_target: input.startWithoutTarget,
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     });
     const profile = task?.worker_memory_profile;
@@ -526,6 +533,41 @@ export const api = {
     }
     return task;
   },
+  // What a task with this text and these rules would start with; stores nothing.
+  previewTaskTarget: (
+    input: {
+      description: string;
+      goal: string;
+      companyIds: number[];
+      interceptRules: AssetInterceptRuleInput[];
+      coverageProfile?: CoverageProfile;
+      target?: string;
+      confirmTarget?: boolean;
+    },
+    signal?: AbortSignal,
+  ) =>
+    http<TargetPreview>("/tasks/target-preview", {
+      method: "POST",
+      signal,
+      body: JSON.stringify({
+        description: input.description,
+        goal: input.goal,
+        company_ids: input.companyIds,
+        intercept_rules: input.interceptRules,
+        coverage_profile: input.coverageProfile,
+        target: input.target,
+        confirm_target: input.confirmTarget,
+      }),
+    }),
+  // Ends the wait of a task without a target and starts it.
+  taskTargetSuggestions: (id: string, signal?: AbortSignal) =>
+    get<{ suggestions?: TargetSuggestion[] }>(`/tasks/${id}/target`, signal).then((r) => arr(r.suggestions)),
+  chooseTaskTarget: (id: string, choice: { target?: string; confirmTarget?: boolean; startWithoutTarget?: boolean }) =>
+    post<Task & { start_error?: string }>(`/tasks/${id}/target`, {
+      target: choice.target,
+      confirm_target: choice.confirmTarget,
+      start_without_target: choice.startWithoutTarget,
+    }),
   workerMemoryProfiles: (signal?: AbortSignal) =>
     http<{ standard_mib?: number; heavy_mib?: number; heavy_available?: boolean; sandbox_required?: boolean }>(
       "/sandbox/worker-memory-profiles",

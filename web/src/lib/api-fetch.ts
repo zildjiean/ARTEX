@@ -11,10 +11,12 @@ export function getToken(): string | null {
 // failures apart.
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  details: Record<string, unknown>; // the other fields of the error response
+  constructor(message: string, status: number, details: Record<string, unknown> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -38,6 +40,14 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
     // Keep the fallback.
   }
   return fallback;
+}
+
+// responseError is the ApiError of an error response, with its fields as details.
+export async function responseError(r: Response, fallback: string): Promise<ApiError> {
+  const body = r.clone();
+  const message = await errorMessage(r, fallback);
+  const details = await body.json().catch(() => null);
+  return new ApiError(message, r.status, details !== null && typeof details === "object" ? details : {});
 }
 
 // apiFetch sends a request to /api<path> with the session token. Every API

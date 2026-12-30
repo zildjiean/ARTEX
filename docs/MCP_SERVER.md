@@ -25,7 +25,7 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 ## Available Tools
 
 - Read-only: `artex_health`, `artex_list_companies`, `artex_list_tasks` (optional `company_id` filter), `artex_get_task`, `artex_list_findings`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`, `artex_list_finding_retests`, `artex_list_active_retests`
-- Operator actions: `artex_create_task` (supports optional `company_ids` and `turbo`, defaulting to `turbo: false`), `artex_start_finding_retest`, `artex_set_finding_status`
+- Operator actions: `artex_create_task` (supports optional `company_ids`, `turbo`, defaulting to `turbo: false`, and `start_without_target`: a task whose goal names no readable target waits, with `awaiting_target` in the answer, until a person chooses the target in the Web UI, unless this is `true`), `artex_start_finding_retest`, `artex_set_finding_status`
 
 ### Finding Retests (`artex_list_finding_retests`, `artex_list_active_retests`)
 

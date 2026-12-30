@@ -264,7 +264,14 @@ type TaskCreateOptions struct {
 	CompanyScopeCallerID int64
 	// Launch holds the opt-in launch settings, stored with the origin node.
 	Launch TaskLaunchOptions
+	// AwaitTarget creates the task paused with QueueModeTarget: it waits until a
+	// person chooses its target.
+	AwaitTarget bool
 }
+
+// QueueModeTarget is the queue_mode of a paused task that waits for a person to choose
+// its target. A panel that does not know it sees an ordinary paused task that never ran.
+const QueueModeTarget = "target"
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
@@ -381,9 +388,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, worker_memory_profile, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, opts.WorkerMemoryProfile, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, worker_memory_profile, coverage_profile, coverage_risk_classes, turbo, paused, paused_at, queue_mode)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18, $19, CASE WHEN $19 THEN now() END, CASE WHEN $19 THEN '`+QueueModeTarget+`' ELSE '' END)
+RETURNING id, status, paused, queue_mode, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, opts.WorkerMemoryProfile, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.AwaitTarget).Scan(&t.ID, &t.Status, &t.Paused, &t.QueueMode, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo

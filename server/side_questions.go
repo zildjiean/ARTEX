@@ -355,6 +355,10 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	}
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
+	if t, ok := s.m.Task(strconv.FormatInt(p.TaskID, 10)); ok && t.awaitsTarget() {
+		writeErr(w, 409, errTaskAwaitsTarget.Error())
+		return
+	}
 	if p.TaskID > 0 && s.engine.IsDeleting(strconv.FormatInt(p.TaskID, 10)) {
 		writeErr(w, 409, "task is being archived or deleted")
 		return

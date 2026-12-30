@@ -50,6 +50,8 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   pause_reason?: string; // why a paused task paused and what to do; task detail only, absent when the pause recorded none
+  awaiting_target?: boolean; // paused because it has no target; only a choice of the target starts it
+  waiting_reason?: string;
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }

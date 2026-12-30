@@ -239,13 +239,14 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Name:        "artex_create_task",
 				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, turbo (default false), task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Linking company_ids enables target_gate and records the operator-linked company scope. Turbo mode is off by default so target-gate prompts, command intercepts, and agent-discovered scope additions require an operator in the Web UI; pass turbo: true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions.",
 				InputSchema: obj(map[string]any{
-					"name":             str("optional display name for the task"),
-					"description":      str("target scope, context, and instructions"),
-					"goal":             str("primary security testing objective"),
-					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": fmt.Sprintf("optional company IDs to link to the task (at most %d unique IDs; enables target_gate; use artex_list_companies to discover IDs)", maxTaskCompanyCount)},
-					"turbo":            map[string]any{"type": "boolean", "description": "optional Turbo mode switch (default false; pass true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions)"},
-					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
-					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
+					"name":                 str("optional display name for the task"),
+					"description":          str("target scope, context, and instructions"),
+					"goal":                 str("primary security testing objective"),
+					"company_ids":          map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": fmt.Sprintf("optional company IDs to link to the task (at most %d unique IDs; enables target_gate; use artex_list_companies to discover IDs)", maxTaskCompanyCount)},
+					"turbo":                map[string]any{"type": "boolean", "description": "optional Turbo mode switch (default false; pass true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions)"},
+					"task_mode":            map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
+					"coverage_profile":     map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
+					"start_without_target": map[string]any{"type": "boolean", "description": "optional (default false): a task whose goal names no readable target is created, but waits until a person chooses the target in the Web UI (awaiting_target in the answer). Pass true only for a task that needs no target; it then starts at once"},
 				}, "description", "goal"),
 				Annotations: wr,
 			},
@@ -464,15 +465,16 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id, nil)
 	case "artex_create_task":
 		var a struct {
-			Name            string  `json:"name"`
-			Description     string  `json:"description"`
-			Goal            string  `json:"goal"`
-			CompanyIDs      []int64 `json:"company_ids"`
-			Turbo           *bool   `json:"turbo"`
-			TaskMode        string  `json:"task_mode"`
-			CoverageProfile string  `json:"coverage_profile"`
+			Name               string  `json:"name"`
+			Description        string  `json:"description"`
+			Goal               string  `json:"goal"`
+			CompanyIDs         []int64 `json:"company_ids"`
+			Turbo              *bool   `json:"turbo"`
+			TaskMode           string  `json:"task_mode"`
+			CoverageProfile    string  `json:"coverage_profile"`
+			StartWithoutTarget bool    `json:"start_without_target"`
 		}
-		if err := decodeStrictObjectArgs(rawArgs, &a, "name", "description", "goal", "company_ids", "turbo", "task_mode", "coverage_profile"); err != nil {
+		if err := decodeStrictObjectArgs(rawArgs, &a, "name", "description", "goal", "company_ids", "turbo", "task_mode", "coverage_profile", "start_without_target"); err != nil {
 			return "", err
 		}
 		if strings.TrimSpace(a.Description) == "" || strings.TrimSpace(a.Goal) == "" {
@@ -497,6 +499,9 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		if p := strings.TrimSpace(a.CoverageProfile); p != "" {
 			payload["coverage_profile"] = p
+		}
+		if a.StartWithoutTarget {
+			payload["start_without_target"] = true
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/tasks", payload)
 	case "artex_list_findings":

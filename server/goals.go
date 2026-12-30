@@ -32,16 +32,31 @@ type goalSpec struct {
 //     then engine.Run once done; with skipGoals the goal is seeded as typed here and that step makes no LLM call — the engine starts only after the goal nodes are ready, avoiding a race where the planner runs before the goals exist.
 //
 // Asynchronous (goroutine) so the caller returns immediately; both paths behave the same: the task exists in seconds and goals decompose in the background.
-func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals bool) {
+//
+// A task without a root waits for a person instead (target_wait.go).
+func (s *Server) launchTask(t *Task, seedText string, plan startPlan, seedFirstIntent, skipGoals bool, by string) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	root := rootText(seedText, s.allowRuleTargets(t)...)
-	if s.blockedRoot(t, root) {
-		root = ""
+	if t.awaitsTarget() {
+		s.awaitTarget(t, plan.reason)
+		s.engine.decInflight(t.ID)
+		return
 	}
-	s.seed(t, root)
+	switch c := plan.chosen; {
+	case c != nil:
+		s.seedTarget(t, c.scheme, c.host, c.port, "chosen by the operator")
+		s.recordChosenTarget(t, c, by, plan.confirmed)
+	default:
+		s.seed(t, plan.root)
+		if plan.target == "" && plan.byChoice {
+			s.recordStartWithoutTarget(t, by)
+		}
+	}
 	if startFingerprint(seedText) {
+		if plan.chosen != nil {
+			seedText = plan.chosen.url.String() // not another URL of the text
+		}
 		s.fingerprintTaskAsync(t, seedText)
 	}
 	if seedFirstIntent {
@@ -284,6 +299,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	lifecycle := t.lifecycleSnapshot()
 	if mode == "bootstrap" && (probeCtx.Err() != nil || lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.Started(t.ID)) {
 		return lifecycle.Queued, nil
+	}
+	if lifecycle.awaitsTarget() {
+		return false, errTaskAwaitsTarget
 	}
 	if stopGen != t.stopGen.Load() {
 		return false, fmt.Errorf("task %s stopped during admission; refresh and retry", t.ID)
@@ -981,52 +999,34 @@ func (s *Server) otherProfileAdvice(rt *taskLLMRuntime) string {
 	return "choose another LLM profile for the task"
 }
 
-// blockedRoot reports whether a block rule, global or of the task, covers the root.
-// Rules that cannot be read count as a hit: no root is the safe answer.
-func (s *Server) blockedRoot(t *Task, root string) bool {
-	_, host, _, ok := parseTarget(root)
-	if !ok || t == nil || s.m == nil || s.m.pg == nil {
-		return false
-	}
-	taskID, err := parseTaskID(t.ID)
-	if err != nil {
-		return false
-	}
-	global, err := s.m.pg.ListAssetInterceptRules()
-	if err != nil {
-		return true
-	}
-	block, _, err := s.m.pg.Assets().TaskInterceptRulesSplit(taskID)
-	if err != nil {
-		return true
+// blockedByRules reports whether a block rule, global or one of the task, covers a target.
+// Global rules that cannot be read count as a hit: no root is the safe answer.
+func (s *Server) blockedByRules(host, target string, block []db.AssetInterceptRule) bool {
+	var global []db.AssetInterceptRule
+	if s.m != nil && s.m.pg != nil {
+		var err error
+		if global, err = s.m.pg.ListAssetInterceptRules(); err != nil {
+			return true
+		}
 	}
 	domains, ips := []string{host}, []string(nil)
 	if net.ParseIP(host) != nil {
 		domains, ips = nil, domains
 	}
-	_, _, hit := db.MatchAssetInterceptRules(slices.Concat(global, block), domains, ips, []string{root})
+	_, _, hit := db.MatchAssetInterceptRules(slices.Concat(global, block), domains, ips, urlSpellings(target))
 	return hit
 }
 
-// allowRuleTargets returns the targets that the operator's enabled task allow
-// rules name exactly. They are the explicit scope and win over the free text, where
-// the goal may mention other hosts (resolvers, OSINT services) before or after the
-// target.
-func (s *Server) allowRuleTargets(t *Task) []ruleTarget {
-	if t == nil || s.m == nil {
-		return nil
+// urlSpellings returns the ways to write the URL of a target that a rule can use: with and
+// without the default port, and with and without the last slash.
+func urlSpellings(target string) []string {
+	out := []string{target}
+	if scheme, host, port, ok := parseTarget(target); ok {
+		u := targetURL(scheme, host, port)
+		out = append(out, u, u+"/")
+		if p := ":" + strconv.Itoa(port); !strings.HasSuffix(u, p) {
+			out = append(out, u+p, u+p+"/")
+		}
 	}
-	as := s.m.Assets()
-	if as == nil {
-		return nil
-	}
-	taskID, err := parseTaskID(t.ID)
-	if err != nil {
-		return nil
-	}
-	rules, err := as.ListTaskInterceptRules(taskID)
-	if err != nil {
-		return nil
-	}
-	return exactAllowTargets(rules)
+	return out
 }

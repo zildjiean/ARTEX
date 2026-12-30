@@ -202,3 +202,32 @@ test("undoing edits while creating leaves no submitted draft to send twice", () 
     assert.equal(next.open, reopen);
   }
 });
+
+test("a confirmed target is asked for again when the target, the text or the rules change", () => {
+  const confirmed = reduce([
+    { type: "formFieldChanged", patch: { goal: "Never test docs.example.org.", target: "docs.example.org" } },
+    { type: "formFieldChanged", patch: { confirmTarget: true } },
+  ]);
+  assert.equal(confirmed.form.confirmTarget, true);
+  assert.equal(reduce([{ type: "formFieldChanged", patch: { name: "Shop" } }], confirmed).form.confirmTarget, true);
+  for (const action of [
+    { type: "formFieldChanged", patch: { target: "www.example.org" } },
+    { type: "formFieldChanged", patch: { goal: "Never test www.example.org." } },
+    { type: "formFieldChanged", patch: { companyIDs: [1] } },
+    { type: "filesUploaded", manifestLines: ["- /a (1 B)"] },
+    {
+      type: "templateApplied",
+      template: { description: "", goal: "", categoryID: undefined, interceptRules: [] },
+    },
+  ]) {
+    assert.equal(reduce([action], confirmed).form.confirmTarget, false, JSON.stringify(action));
+  }
+});
+
+test("taskCreated clears the choice of the target", () => {
+  const draft = reduce([
+    { type: "formFieldChanged", patch: { target: "shop.example.com", confirmTarget: true, startWithoutTarget: true } },
+  ]);
+  const { form } = reduce([{ type: "taskCreated", submitted: draft.form }], draft);
+  assert.deepEqual([form.target, form.confirmTarget, form.startWithoutTarget], ["", false, false]);
+});

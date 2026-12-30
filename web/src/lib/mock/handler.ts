@@ -986,12 +986,33 @@ function sendMockWorkerMessage(
   };
 }
 
+function mockChosenTarget(target: string): string {
+  if (!/^(https?:\/\/)?[a-z0-9.-]+(:\d+)?(\/\S*)?$/i.test(target)) {
+    throw new ApiError("enter one host, IP address or http(s) URL", 400, { code: "target_invalid" });
+  }
+  return /^https?:/i.test(target) ? target : `https://${target}`;
+}
+
+// The first host name in the text; the real reading also knows rules and exclusions.
+function mockTargetPreview(b: Record<string, unknown>) {
+  const typed = String(b.target ?? "").trim();
+  const read = /(https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(:\d+)?/i.exec(`${b.description ?? ""} ${b.goal ?? ""}`);
+  const target = typed || (read?.[0] ?? "");
+  return {
+    target: target && mockChosenTarget(target),
+    waits: !target,
+    reason: target ? "" : "no_target",
+    suggestions: [],
+  };
+}
+
 function controlMockTask(id: string, action: "pause" | "resume"): BatchControlItem {
   const task = mockTasks.find((item) => item.id === id);
   if (!task) return { id, ok: false, error: "task not found" };
   if (task.status === "done" || task.status === "failed" || task.status === "timeout") {
     return { id, ok: false, status: task.status, error: "a task in a final state cannot be controlled" };
   }
+  if (task.awaiting_target) return { id, ok: false, status: task.status, error: "the task waits for a target" };
   if (action === "pause") {
     if (task.paused || task.status === "paused") {
       return { id, ok: false, status: task.status, error: "task is already paused" };
@@ -1229,6 +1250,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       ids: text ? mockTasks.filter((task) => foldText(task.goal).includes(text)).map((task) => task.id) : [],
     };
   }
+  if (path === "/tasks/target-preview" && m === "POST") return mockTargetPreview(b);
+  if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "target" && m === "GET") {
+    return {
+      suggestions: [{ target: "https://shop.example.com" }, { target: "https://docs.example.org", excluded: true }],
+    };
+  }
+  if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "target" && m === "POST") {
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    if (!task?.awaiting_target) throw new ApiError("the task does not wait for a target", 409);
+    if (b.target) mockChosenTarget(String(b.target));
+    task.awaiting_target = false;
+    task.waiting_reason = undefined;
+    controlMockTask(task.id, "resume");
+    return publicMockTask(task);
+  }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
     while (mockTasks.some((item) => item.id === `t-new-${suffix}`)) suffix++;
@@ -1245,6 +1281,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (categoryID !== undefined && !category) throw new Error("task category not found");
     const requestedTargetGate = typeof b.target_gate === "boolean" ? b.target_gate : undefined;
     const hasScope = companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0);
+    const waits = mockTargetPreview(b).target === "" && b.start_without_target !== true;
     const created: Task & { target_gate_opt_out?: boolean } = {
       id,
       name: String(b.name ?? ""),
@@ -1252,13 +1289,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       category_name: category?.name,
       description: String(b.description ?? "New task"),
       goal: String(b.goal ?? ""),
-      status: "created",
+      status: waits ? "paused" : "created",
+      awaiting_target: waits,
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
       turbo: b.turbo === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
-      paused: false,
+      paused: waits,
       active: true,
       in_flight: 0,
       findings: { critical: 0, high: 0, medium: 0, low: 0 },

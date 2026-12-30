@@ -52,6 +52,29 @@ func snapshotCompanyEgress(ex egressExecer, taskID int64, companyIDs []int64) er
 	return err
 }
 
+// CompanyApprovedScope returns the entries that snapshotCompanyEgress would freeze for a
+// task that is linked to these companies now.
+func (d *DB) CompanyApprovedScope(ctx context.Context, companyIDs []int64) (out []ScopeEgress, err error) {
+	rows, err := d.QueryContext(ctx, `
+SELECT CASE WHEN kind='domain' THEN 'domain' ELSE 'cidr' END, CASE WHEN kind='domain' THEN lower(trim(domain)) ELSE net::text END
+FROM company_scope
+WHERE company_id=ANY($1::bigint[]) AND approved_by_operator AND kind IN ('domain','ip','cidr')
+  AND COALESCE(domain, net::text, '') <> ''
+ORDER BY id`, companyIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e ScopeEgress
+		if err := rows.Scan(&e.Kind, &e.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // CompanyEgressForTask returns the frozen entries one operator-approved company
 // grant gave this task. A company without entries grants no egress.
 func (d *DB) CompanyEgressForTask(taskID, companyID int64) ([]ScopeEgress, error) {

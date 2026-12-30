@@ -80,6 +80,10 @@ type TaskDTO struct {
 	Planning *PlanningDTO `json:"planning,omitempty"`
 	// Why a paused task paused; task detail only, absent when the pause recorded no reason.
 	PauseReason string `json:"pause_reason,omitempty"`
+	// The task is paused because it has no target, and only POST /api/tasks/{id}/target
+	// starts it. WaitingReason says so in words.
+	AwaitingTarget bool   `json:"awaiting_target,omitempty"`
+	WaitingReason  string `json:"waiting_reason,omitempty"`
 }
 
 // PlanningDTO is a task's planner_progress row: state, why, the consecutive
@@ -157,7 +161,13 @@ func taskDTO(t *Task, status string) TaskDTO {
 		sourceIDs = append(sourceIDs, i64s(id))
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
+	waiting := ""
+	if lifecycle.awaitsTarget() {
+		waiting = "The task has no target. " + waitingHint
+	}
 	return TaskDTO{
+		AwaitingTarget:      waiting != "",
+		WaitingReason:       waiting,
 		ID:                  t.ID,
 		ExplorationID:       t.ExpID,
 		Name:                lifecycle.Name,

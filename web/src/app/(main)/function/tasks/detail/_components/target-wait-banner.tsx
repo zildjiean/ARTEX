@@ -1,0 +1,138 @@
+"use client";
+
+import * as React from "react";
+
+import { CrosshairIcon } from "lucide-react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
+import { api } from "@/lib/api";
+import { refusalText, type TargetRefusal, type TargetSuggestion, targetRefusal } from "@/lib/task-target";
+
+import { TargetSuggestions } from "../../_components/task-target-field";
+
+// TargetWaitBanner ends the wait of a task without a target: a person names the target, or
+// starts the task without one. A host that the text excludes or that is outside the scope
+// needs a second click; a block rule is final.
+export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStarted: () => void }) {
+  const id = React.useId();
+  const [target, setTarget] = React.useState("");
+  const [refusal, setRefusal] = React.useState<TargetRefusal | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [suggestions, setSuggestions] = React.useState<TargetSuggestion[]>([]);
+  React.useEffect(() => {
+    const ctl = new AbortController();
+    api.taskTargetSuggestions(taskId, ctl.signal).then(
+      (found) => {
+        if (!ctl.signal.aborted) setSuggestions(found);
+      },
+      () => {}, // the field works without them
+    );
+    return () => ctl.abort();
+  }, [taskId]);
+
+  const start = async (choice: Parameters<typeof api.chooseTaskTarget>[1]) => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const task = await api.chooseTaskTarget(taskId, choice);
+      if (task.start_error) {
+        toast.error(t("The choice is stored, but the task did not start: {error}", { error: task.start_error }));
+      } else {
+        toast.success(task.queued ? t("Task queued") : t("Task started"));
+      }
+      onStarted();
+    } catch (error) {
+      const refused = targetRefusal(error);
+      setRefusal(refused);
+      if (!refused) toast.error(t("Operation failed: {error}", { error: (error as Error).message }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby={`${id}-title`}
+      className="grid shrink-0 gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-amber-900 text-sm dark:text-amber-200"
+    >
+      <div className="flex items-start gap-2">
+        <CrosshairIcon className="mt-0.5 size-4 shrink-0" />
+        <div className="min-w-0">
+          <h2 id={`${id}-title`} className="font-semibold">
+            {t("This task waits for a target")}
+          </h2>
+          <p className="text-xs">
+            {t(
+              "No target could be read, so no agent runs and no request goes out. Choose the target, or start the task without one.",
+            )}
+          </p>
+        </div>
+      </div>
+      <TargetSuggestions
+        suggestions={suggestions}
+        picked={target}
+        disabled={busy}
+        onPick={(picked) => {
+          setTarget(picked);
+          setRefusal(null);
+        }}
+      />
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (target.trim()) void start({ target: target.trim() });
+        }}
+      >
+        <Input
+          className="h-8 min-w-0 basis-full bg-background text-foreground sm:max-w-sm sm:flex-1 sm:basis-auto"
+          aria-label={t("Target")}
+          placeholder="https://shop.example.com"
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          value={target}
+          disabled={busy}
+          aria-invalid={refusal !== null}
+          aria-describedby={refusal ? `${id}-refusal` : undefined}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            setRefusal(null);
+          }}
+        />
+        <Button type="submit" disabled={busy || !target.trim()}>
+          {t("Start with this target")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="text-foreground"
+          disabled={busy}
+          onClick={() => void start({ startWithoutTarget: true })}
+        >
+          {t("Start without a target")}
+        </Button>
+      </form>
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-xs empty:hidden">
+        {refusal && (
+          <span id={`${id}-refusal`} className="min-w-0 break-words">
+            {refusalText(refusal)}
+          </span>
+        )}
+        {refusal?.code === "target_confirm" && (
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => void start({ target: target.trim(), confirmTarget: true })}
+          >
+            {t("Use this target anyway")}
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}

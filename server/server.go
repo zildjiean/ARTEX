@@ -572,7 +572,9 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		if lifecycle.Paused || lifecycle.Status == "paused" {
 			s.concMu.Lock()
-			if state := t.lifecycleSnapshot(); state.Paused || state.Status == "paused" {
+			if state := t.lifecycleSnapshot(); state.awaitsTarget() {
+				s.engine.holdExecution(t.ID, agent.AbortPausedOnReload) // it never ran: nothing to clean up
+			} else if state.Paused || state.Status == "paused" {
 				if err := s.engine.pause(t.ID, agent.AbortPausedOnReload); err != nil {
 					t.localPauseIncomplete = true
 				}
@@ -1271,6 +1273,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "GET /api/tasks/search", perm.Authenticated, s.searchTaskGoals)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
+	s.handle(mux, "POST /api/tasks/target-preview", perm.Authenticated, s.previewTarget)
 	// Older panels ignore unknown JSON fields. A distinct route makes a
 	// heavy create fail closed during a mixed-version rollout.
 	s.handle(mux, "POST /api/tasks-heavy", perm.Authenticated, s.createTask)
@@ -1348,6 +1351,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
+	s.handle(mux, "GET /api/tasks/{id}/target", perm.Authenticated, s.targetSuggestions)
+	s.handle(mux, "POST /api/tasks/{id}/target", perm.Authenticated, s.chooseTargetHandler) // ends the wait of a task without a target
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
 	s.handle(mux, "DELETE /api/tasks/{id}/timeout", perm.Authenticated, s.clearTaskTimeoutHandler)
@@ -2458,6 +2463,9 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// A task without a target waits for a person, unless start_without_target is set
+	// or the goal has the marker [targetless].
+	startOptions
 }
 
 type taskCredentialReq struct {
@@ -2497,7 +2505,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("hypothesis_branches must be 0 or between %d and %d", db.MinBranches, db.MaxBranches))
 		return
 	}
-	if err := goalGateCheck(req.Goal); err != nil {
+	// A goal without a target is no error here: the task waits for one.
+	if err := goalGateCheck(req.Goal); err != nil && !errors.Is(err, errGoalNamesNoTarget) {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -2573,7 +2582,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			t.Description = rewritten
 		}
 	}
-	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
+	plan, err := s.planStart(ctx, req.Description, req.Goal, req.startOptions, interceptRules, req.CompanyIDs, isAndroidProfile(req.CoverageProfile))
+	if err != nil {
+		writeTargetError(w, err)
+		return
+	}
+	opts := db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
@@ -2589,7 +2603,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Turbo:               req.Turbo != nil && *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
-	}, finalizeTask)
+	}
+	seedFirstIntent := req.SeedFirstIntent != nil && *req.SeedFirstIntent
+	skipGoals := strings.EqualFold(strings.TrimSpace(req.TaskMode), db.TaskModeCTF)
+	if req.SkipGoalDecomposition != nil {
+		skipGoals = *req.SkipGoalDecomposition
+	}
+	req.Goal = plan.prepareStart(req.Description, req.Goal, &opts, seedFirstIntent, skipGoals)
+	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, opts, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
@@ -2613,13 +2634,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	req.Description = t.Description
 	// No scope from the goal text (unlike upstream, see seedInitialOperatorScope):
 	// only the operator puts a host in the scope of a task.
-	skipGoals := t.ctf()
-	if req.SkipGoalDecomposition != nil {
-		skipGoals = *req.SkipGoalDecomposition
-	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, taskText(req.Description, req.Goal), req.SeedFirstIntent != nil && *req.SeedFirstIntent, skipGoals)
+	s.launchTask(t, taskText(req.Description, req.Goal), plan, seedFirstIntent, skipGoals, orUnknown(s.approver(r)))
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -3145,16 +3162,17 @@ func (s *Server) seed(t *Task, text string) {
 		log.Printf("[seed] task %s: no permitted target in the task text or its allow rules; no root asset created (configure scope manually)", t.ID)
 		return
 	}
-	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: the target is the LLM gateway; no root asset created", t.ID)
-		return
-	}
+	s.seedTarget(t, scheme, host, port, "initialized from the task description or goal")
+}
 
-	u := scheme + "://" + host
-	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
-		u += ":" + strconv.Itoa(port)
+// seedTarget makes the host the root asset of the task.
+func (s *Server) seedTarget(t *Task, scheme, host string, port int, why string) bool {
+	// P0-1 guard: never treat the configured LLM gateway as a target.
+	if s.isLLMGateway(host) {
+		log.Printf("[seed] task %s: the target is the LLM gateway; no root asset created", t.ID)
+		return false
 	}
+	u := targetURL(scheme, host, port)
 	var rootID int64
 	if as := s.m.Assets(); as != nil {
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
@@ -3166,7 +3184,7 @@ func (s *Server) seed(t *Task, text string) {
 			rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
 		}
 		if rootID > 0 {
-			_ = as.SetTaskAssetSource(taskID, rootID, "task", "initialized from the task description or goal", nil)
+			_ = as.SetTaskAssetSource(taskID, rootID, "task", why, nil)
 		}
 	}
 	// anchor the seeded assets to this task's begin root as lineage/provenance
@@ -3184,6 +3202,7 @@ func (s *Server) seed(t *Task, text string) {
 	// No Notify here: whether the first round fires is decided solely by engine.Run's HasActiveIntent (seed-intent tasks
 	// skip the first round). seed runs before Run; a Notify here would buffer into the channel and be consumed when plannerLoop
 	// starts, bypassing Run's gate → seed tasks would wrongly fire a first round.
+	return rootID > 0
 }
 
 // seedFirstIntent writes ONE open intent (summary = description + goal) into the task's
@@ -6025,6 +6044,9 @@ func (s *Server) lockChatAdmission(t *Task, heavy bool) (func(), error) {
 // one it answers with the rule handler and returns mode "rule" and the reply.
 // It fails with errTaskChatDeleting or errTaskChatBusy.
 func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
+	if t.awaitsTarget() {
+		return "", "", errTaskAwaitsTarget
+	}
 	heavyChat := t.isHeavy()
 	stopGen := t.stopGen.Load()
 	useLLM := s.taskRuntimeAvailable(t, "mainagent")

@@ -308,18 +308,24 @@ func TestBlockedHostIsNoRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.m.pg.DeleteTask(task.ID) })
-	tk := &Task{ID: strconv.FormatInt(task.ID, 10)}
 	root := rootText("Target: " + host)
-	if root == "" || g.s.blockedRoot(tk, root) {
+	blocked := func(host string) bool {
+		block, _, err := as.TaskInterceptRulesSplit(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.s.blockedByRules(host, "https://"+host, block)
+	}
+	if root == "" || blocked(host) {
 		t.Fatalf("root %q is blocked without a rule", root)
 	}
 	if _, err := as.CreateTaskInterceptRule(task.ID, "block", "exact_domain", host, "", true); err != nil {
 		t.Fatal(err)
 	}
-	if !g.s.blockedRoot(tk, root) {
+	if !blocked(host) {
 		t.Error("a block rule of the task does not cover the root")
 	}
-	if g.s.blockedRoot(tk, "https://other-"+host) {
+	if blocked("other-" + host) {
 		t.Error("the rule covers another host")
 	}
 	rule, err := g.m.pg.CreateAssetInterceptRule("domain_suffix", "*.other-"+host, "", true)
@@ -327,7 +333,7 @@ func TestBlockedHostIsNoRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = g.m.pg.DeleteAssetInterceptRule(rule.ID) })
-	if !g.s.blockedRoot(tk, "https://www.other-"+host) {
+	if !blocked("www.other-" + host) {
 		t.Error("a global block rule does not cover the root")
 	}
 }

@@ -65,6 +65,11 @@ export type CreateTaskForm = {
   targetGateMode: "auto" | "on" | "off";
   /** Turbo mode: approvals of this task are accepted automatically; off by default. */
   turbo: boolean;
+  /** Target typed by the operator when none could be read, and its confirmation (excluded or outside the scope). */
+  target: string;
+  confirmTarget: boolean;
+  /** Start although no target could be read; otherwise such a task waits for one. */
+  startWithoutTarget: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
@@ -136,6 +141,9 @@ export const initialCreateTaskForm: CreateTaskForm = {
   interceptRules: [],
   targetGateMode: "auto",
   turbo: false,
+  target: "",
+  confirmTarget: false,
+  startWithoutTarget: false,
   credentials: [],
 };
 
@@ -151,10 +159,21 @@ function withForm(state: CreateTaskSheetState, patch: Partial<CreateTaskForm>): 
   return { ...state, form: { ...state.form, ...patch } };
 }
 
+// What a confirmed target was held against. A change of it asks again.
+const CONFIRMED_FIELDS = ["target", "description", "goal", "companyIDs", "interceptRules"] as const;
+
 export function createTaskSheetReducer(
   state: CreateTaskSheetState,
   action: CreateTaskSheetAction,
 ): CreateTaskSheetState {
+  const next = reduceCreateTaskSheet(state, action);
+  if (next.form.confirmTarget && CONFIRMED_FIELDS.some((field) => next.form[field] !== state.form[field])) {
+    return withForm(next, { confirmTarget: false });
+  }
+  return next;
+}
+
+function reduceCreateTaskSheet(state: CreateTaskSheetState, action: CreateTaskSheetAction): CreateTaskSheetState {
   if (isRequestAction<CreateTaskRequest>(action))
     return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {

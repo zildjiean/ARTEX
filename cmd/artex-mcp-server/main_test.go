@@ -1406,3 +1406,31 @@ func TestSetFindingStatusToolSchemaAndValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateTaskStartWithoutTarget(t *testing.T) {
+	var got []any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, body["start_without_target"])
+		_, _ = w.Write([]byte(`{"id":"13","awaiting_target":true,"waiting_reason":"The task has no target."}`))
+	}))
+	defer ts.Close()
+	client, err := newAPIClient(ts.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newMCPServer(client)
+	for _, args := range []string{
+		`{"description":"shop","goal":"audit"}`,
+		`{"description":"shop","goal":"audit","start_without_target":true}`,
+	} {
+		answer, err := s.callTool(t.Context(), "artex_create_task", json.RawMessage(args))
+		if err != nil || !strings.Contains(answer, "waiting_reason") {
+			t.Fatalf("%s: %q, %v", args, answer, err)
+		}
+	}
+	if len(got) != 2 || got[0] != nil || got[1] != true {
+		t.Fatalf("start_without_target sent: %v", got)
+	}
+}

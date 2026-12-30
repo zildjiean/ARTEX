@@ -19,6 +19,10 @@ type TaskLaunchOptions struct {
 	// MinBranches to MaxBranches. nil = the deployment default
 	// (ARTEX_HYPOTHESIS_TOURNAMENT), 0 = off for this task.
 	HypothesisBranches *int `json:"hypothesis_branches,omitempty"`
+	// WaitingSeedIntent and WaitingSkipGoals keep seed_first_intent and
+	// skip_goal_decomposition of a task that waits for its target (AwaitTarget).
+	WaitingSeedIntent bool `json:"waiting_seed_intent,omitempty"`
+	WaitingSkipGoals  bool `json:"waiting_skip_goals,omitempty"`
 }
 
 // MaxBootstrapGraceSeconds bounds TaskLaunchOptions.BootstrapGraceSeconds.
