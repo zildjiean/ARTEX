@@ -3235,5 +3235,9 @@
   "Unfinished tasks without a scope set by a person": "Tarefas não concluídas sem escopo definido por uma pessoa",
   "Work that names a host ARTEX cannot read": "Trabalhos que citam um host que o ARTEX não consegue ler",
   "Findings without bound traffic that lead to no recorded host": "Descobertas sem tráfego vinculado que não levam a nenhum host gravado",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Adicione um escopo manualmente em Visão geral, espere a tarefa terminar ou exclua-a. Uma palavra-chave não basta, e um escopo inserido por um agente passa a contar quando você mesmo adiciona o mesmo."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Adicione um escopo manualmente em Visão geral, espere a tarefa terminar ou exclua-a. Uma palavra-chave não basta, e um escopo inserido por um agente passa a contar quando você mesmo adiciona o mesmo.",
+  "View default": "Ver padrão",
+  "Full text": "Texto completo",
+  "The saved prompt is the built-in default.": "O prompt salvo é o padrão integrado.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Vermelho: apenas no prompt salvo. Verde: apenas no padrão integrado."
 }

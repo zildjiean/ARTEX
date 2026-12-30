@@ -3235,5 +3235,9 @@
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "Tugas belum selesai tanpa cakupan yang ditetapkan seseorang. Selesai dengan cakupan seperti itu atau saat tugas berakhir",
   "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "Pekerjaan yang menyebut host yang tidak dapat dibaca ARTEX. Selesai setelah nama itu diperbaiki atau dihapus",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "Temuan tanpa trafik terikat yang tidak mengarah ke host yang terekam. Menutupnya saja tidak cukup: ikat trafiknya, atau pilih “Izinkan penghapusan” di tabel uji coba",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Tambahkan cakupan secara manual di Ikhtisar, tunggu tugas selesai, atau hapus tugas itu. Kata kunci tidak cukup. Cakupan atau aturan perusahaan yang dimasukkan agen, dan aturan perusahaan dari sebelum versi ini, baru dihitung setelah Anda sendiri menambahkan yang sama."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Tambahkan cakupan secara manual di Ikhtisar, tunggu tugas selesai, atau hapus tugas itu. Kata kunci tidak cukup. Cakupan atau aturan perusahaan yang dimasukkan agen, dan aturan perusahaan dari sebelum versi ini, baru dihitung setelah Anda sendiri menambahkan yang sama.",
+  "View default": "Lihat bawaan",
+  "Full text": "Teks lengkap",
+  "The saved prompt is the built-in default.": "Prompt yang tersimpan adalah bawaan sistem.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Merah: hanya di prompt yang tersimpan. Hijau: hanya di bawaan sistem."
 }
