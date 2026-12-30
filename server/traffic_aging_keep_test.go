@@ -655,8 +655,8 @@ func TestTrafficAgingChangesDuringASlowCheck(t *testing.T) {
 		do      string
 		deleted int64
 	}{
-		"nothing":      {``, 160},
-		"switched off": {`UPDATE settings SET value=replace(value,'"enabled":true','"enabled":false') WHERE key='` + settingAging + `'`, 32},
+		"nothing":                       {``, 160},
+		"switched off":                  {`UPDATE settings SET value=replace(value,'"enabled":true','"enabled":false') WHERE key='` + settingAging + `'`, 32},
 		"a running task takes the host": {`INSERT INTO task_asset_links(task_id,asset_id) SELECT t.id,a.id FROM tasks t, assets a WHERE t.name='open' AND a.domain='old.example.com'`, 32},
 		"a message names the host":      {`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','look at old.example.com again' FROM tasks WHERE name='open'`, 32},
 	} {
