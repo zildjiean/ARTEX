@@ -43,7 +43,7 @@ VALUES(?,?,?,?,?)`, id, requestHead, []byte("payload"), responseHead, []byte(`{"
 	}
 
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
-	count, err := tr.ExportHosts([]string{host, host}, archiveDir)
+	count, _, err := tr.ExportHosts([]string{host, host}, archiveDir)
 	if err != nil || count != 1 {
 		t.Fatalf("ExportHosts count=%d err=%v", count, err)
 	}
@@ -120,7 +120,7 @@ func TestTrafficArchiveExportVerifiesBinaryBlob(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			count, err := src.ExportHosts([]string{host}, dir)
+			count, _, err := src.ExportHosts([]string{host}, dir)
 			if err == nil || count != 0 || !strings.Contains(err.Error(), "checksum mismatch: "+hash) {
 				t.Fatalf("ExportHosts = (%d, %v), want a checksum error for %s", count, err, hash)
 			}
@@ -137,7 +137,7 @@ func TestTrafficArchiveExportVerifiesBinaryBlob(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if count, err := src.ExportHosts([]string{host}, dir); err != nil || count != 1 {
+	if count, _, err := src.ExportHosts([]string{host}, dir); err != nil || count != 1 {
 		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
 	}
 	dst, err := Open(t.TempDir(), "127.0.0.1:0")
@@ -200,7 +200,7 @@ func TestTrafficArchiveRestoreKeepsSpilledBodySearchable(t *testing.T) {
 			}
 
 			archiveDir := filepath.Join(t.TempDir(), "traffic")
-			if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
+			if count, _, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
 				t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
 			}
 			raw, err := os.ReadFile(filepath.Join(archiveDir, "traffic.json"))
@@ -291,7 +291,7 @@ func TestTrafficArchiveRoundTripPreservesCapturedContentTypeForFTS(t *testing.T)
 	}
 
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
-	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
+	if count, _, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
 		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
 	}
 	dst, err := Open(t.TempDir(), "127.0.0.1:0")
@@ -514,7 +514,7 @@ func TestTrafficArchiveRestoreIndexesSpilledGzipText(t *testing.T) {
 	}
 
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
-	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
+	if count, _, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
 		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
 	}
 	dst, err := Open(t.TempDir(), "127.0.0.1:0")
@@ -957,7 +957,7 @@ VALUES('ex-skipped-only',0,'request',5,'skipped','not rewritten: binary'),('ex-s
 	insertEx("ex-plain", 40, "/plain")
 
 	export1Dir := filepath.Join(t.TempDir(), "export1")
-	count, err := src.ExportHosts([]string{host}, export1Dir)
+	count, _, err := src.ExportHosts([]string{host}, export1Dir)
 	if err != nil || count != 4 {
 		t.Fatalf("ExportHosts = (%d, %v), want (4, nil)", count, err)
 	}
@@ -1039,7 +1039,7 @@ VALUES('ex-skipped-only',0,'request',5,'skipped','not rewritten: binary'),('ex-s
 
 	// Re-export from the imported store must be byte-identical.
 	export2Dir := filepath.Join(t.TempDir(), "export2")
-	if count2, err := dst.ExportHosts([]string{host}, export2Dir); err != nil || count2 != 4 {
+	if count2, _, err := dst.ExportHosts([]string{host}, export2Dir); err != nil || count2 != 4 {
 		t.Fatalf("re-export ExportHosts = (%d, %v), want (4, nil)", count2, err)
 	}
 	raw2, err := os.ReadFile(filepath.Join(export2Dir, "traffic.json"))
@@ -1257,7 +1257,7 @@ func TestArchiveRoundTripMultiLineContentEncoding(t *testing.T) {
 	check(src, "recorded")
 
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
-	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 4 {
+	if count, _, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 4 {
 		t.Fatalf("ExportHosts = (%d, %v), want (4, nil)", count, err)
 	}
 	dst, err := Open(t.TempDir(), "127.0.0.1:0")

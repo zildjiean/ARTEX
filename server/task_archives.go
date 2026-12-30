@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -224,13 +225,29 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if snapshot.ExplorationID != task.ExplorationID {
 		return errors.New("the task's exploration record changed during the archive snapshot")
 	}
-	if s.m.traffic != nil && len(snapshot.Hosts) > 0 {
+	damagedWarning := ""
+	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_traffic", 38)
-		trafficCount, err := s.m.traffic.ExportHosts(snapshot.Hosts, filepath.Join(fileStage.payload, "traffic"))
+		// Once the task is archived it no longer keeps these hosts from being deleted.
+		held, err := agingHeldByTask(s.ctx, s.m.pg, s.m.traffic, job.TaskID, snapshot.Hosts)
+		if err != nil {
+			return fmt.Errorf("could not find out which traffic the task still needs, so it is not archived: %w", err)
+		}
+		trafficCount, damaged, err := s.m.traffic.ExportHosts(append(held, snapshot.Hosts...), filepath.Join(fileStage.payload, "traffic"))
 		if err != nil {
 			return err
 		}
 		snapshot.DataCounts["traffic"] = trafficCount
+		if len(damaged) > 0 {
+			// What is left of them is not in the package, so their hosts stay in the store.
+			ids := make([]string, 0, len(damaged))
+			for _, x := range damaged {
+				ids = append(ids, x.ID)
+				snapshot.ExclusiveHosts = slices.DeleteFunc(snapshot.ExclusiveHosts, func(h string) bool { return h == x.Host })
+			}
+			damagedWarning = fmt.Sprintf("%d damaged exchanges are not in the archive, their hosts stay in the traffic store: %s", len(ids), strings.Join(ids[:min(len(ids), 20)], ", "))
+			log.Printf("[task-archive] task %s: %s", taskID, damagedWarning)
+		}
 	}
 	archivePath := taskArchivePath(s.m.dir, job.ID, taskID)
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(snapshot)
@@ -291,6 +308,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		}
 	}
 	committed = true
+	_ = s.m.pg.AppendTaskArchiveWarning(job.ID, damagedWarning) // the step above clears older ones
 	removePackage = s.archiveStore != nil
 	if remoteJournal != "" {
 		// The journal also covers a crash after database commit but before local
@@ -409,6 +427,9 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 				_ = llmRecordsFile.Close()
 			}
 		}()
+	}
+	if err := s.m.pg.RestartTrafficAging(job.TaskID); err != nil {
+		return err
 	}
 	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_traffic", 35)

@@ -225,7 +225,7 @@ func (s *ExplorationStore) UpdateConstraint(id int64, kind, text string) error {
 		s.db.constraints.beginWrite(s.expID)
 	}
 	res, err := s.db.Exec(`
-UPDATE task_constraints SET kind=$1, text=$2, updated_at=clock_timestamp()
+UPDATE task_constraints SET kind=$1, text=$2, origin='human', updated_at=clock_timestamp()
 WHERE id=$3 AND exploration_id=$4`, kind, text, id, s.expID)
 	if err != nil {
 		if kind == "deny" {

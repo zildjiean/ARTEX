@@ -62,6 +62,7 @@ type SignalReport struct {
 	Host            string          `json:"host"`
 	Scanned         int             `json:"scanned"`
 	ScanTruncated   bool            `json:"scan_truncated,omitempty"`
+	Damaged         int             `json:"damaged,omitempty"` // left out because their stored content is damaged
 	SignalCount     int             `json:"signal_count"`
 	SignalTruncated bool            `json:"signal_truncated,omitempty"`
 	Signals         []PassiveSignal `json:"signals"`
@@ -86,6 +87,7 @@ type signalCacheEntry struct {
 	maxRowID      int64
 	rowCount      int64
 	scanned       int
+	damaged       int
 	scanTruncated bool
 	signals       []PassiveSignal
 	marks         map[string]string
@@ -195,7 +197,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
 		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount && t.streamsUnchanged(ctx, cached) {
-			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), decoyScan{
+			return sliceSignalReport(displayHost, cached.scanned, cached.damaged, cached.scanTruncated, cached.signals, limit), decoyScan{
 				marks:         cached.marks,
 				truncated:     cached.scanTruncated,
 				baselineHosts: cached.baselineHosts,
@@ -210,7 +212,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 
 	q := `SELECT ` + signalRowColumns + `
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
@@ -220,6 +222,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 	scanTruncated := false
 	timedOut := false
+	damaged := 0
 	parsed := make([]*signalRow, 0, 128)
 	jsDecodeBudget := signalJSDecodeBudget
 	for rows.Next() {
@@ -240,6 +243,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				break
 			}
 			return SignalReport{}, decoyScan{}, err
+		}
+		if x.damaged() {
+			damaged++
+			continue
 		}
 		row := t.parseSignalRow(ctx, x, signalHostLabel(x.host, displayHost, port), false, &jsDecodeBudget)
 		blobFallback = blobFallback || row.blobMissing
@@ -296,6 +303,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				maxRowID:      maxRowID,
 				rowCount:      rowCount,
 				scanned:       scanned,
+				damaged:       damaged,
 				scanTruncated: scanTruncated,
 				signals:       signals,
 				marks:         marks,
@@ -307,7 +315,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		t.sigCacheMu.Unlock()
 	}
 
-	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), decoyScan{
+	return sliceSignalReport(displayHost, scanned, damaged, scanTruncated, signals, limit), decoyScan{
 		marks:         marks,
 		truncated:     scanTruncated,
 		baselineHosts: baselineHosts,
@@ -386,7 +394,7 @@ func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
 	return where, args
 }
 
-func sliceSignalReport(displayHost string, scanned int, scanTruncated bool, all []PassiveSignal, limit int) SignalReport {
+func sliceSignalReport(displayHost string, scanned, damaged int, scanTruncated bool, all []PassiveSignal, limit int) SignalReport {
 	total := len(all)
 	truncated := false
 	out := all
@@ -399,6 +407,7 @@ func sliceSignalReport(displayHost string, scanned int, scanTruncated bool, all 
 	return SignalReport{
 		Host:            displayHost,
 		Scanned:         scanned,
+		Damaged:         damaged,
 		ScanTruncated:   scanTruncated,
 		SignalCount:     total,
 		SignalTruncated: truncated,
@@ -535,7 +544,7 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 		src = f
 	} else {
 		if len(inline) == signalMaxBodyParse { // cut by the query of the scan
-			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&inline); err != nil {
+			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&inline); err != nil {
 				return ""
 			}
 		}

@@ -836,7 +836,7 @@ func (st *leadState) parse(ctx context.Context, ids []int64) ([]*signalRow, erro
 	}
 	rows, err := t.db.QueryContext(ctx, `SELECT `+signalRowColumns+`
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN `+lenientBodiesSQL+` b ON b.id = e.id
 WHERE e.rowid IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -847,6 +847,10 @@ WHERE e.rowid IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
 		x, err := scanSignalExchange(rows)
 		if err != nil {
 			return nil, err
+		}
+		if x.damaged() {
+			out = append(out, damagedSignalRow(x)) // read, so that it is not asked for again
+			continue
 		}
 		out = append(out, t.parseSignalRow(ctx, x, x.host, true, nil))
 		if ctx.Err() != nil {
@@ -1014,7 +1018,7 @@ func (st *leadState) result(tgt leadTarget, display string, ticket uint64, oobGe
 	}
 	rows := make([]*signalRow, 0, len(refs))
 	for _, r := range refs {
-		if r.row != nil {
+		if r.row != nil && !r.row.damaged {
 			rows = append(rows, r.row)
 		}
 	}

@@ -54,6 +54,7 @@ func (t *Traffic) RecordRawUDPDatagram(rec RawUDPCapture, previewBytes int) (str
 		ts = time.Now().UTC()
 	}
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 

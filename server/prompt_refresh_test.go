@@ -3,46 +3,23 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/Autumn-27/artex/agent"
 )
 
-// The defaults of this build. When one changes, put its former sum into
-// shippedPrompts and the new one here; else databases keep the old text.
-func TestDefaultPromptSums(t *testing.T) {
-	defaults := agent.BuiltinPromptSeeds()
-	defaults["reporter"] = agent.ReporterDefaultPrompt
-	defaults["retester"] = agent.RetesterDefaultPrompt
-	for key, want := range map[string]string{
-		"auto":      "0ebc29209d98a3d79d17d93ec613e52f2393dbff1b5d03abd158d99a0b9ea18b",
-		"goals":     "cf51a95afa3b88aefb3ccf842fab84bcc3f0e4016c275a1bd2fcc86a88e31ad4",
-		"mainagent": "df1221b3c91778b351945d9bc8ef36a8d46fcb3e1235ed74e75fafc8e8abbf17",
-		"pentest":   "4d1468e0212389049ddeca46f2ed60516ad169888e4ed053d7f7e27e6bca6c2b",
-		"planner":   "78b5f2dc74106bbff0dbe34a7ac880a88a2cd3421f162eee902d531837b1b6c3",
-		"worker":    "ff3ecdf9ecc94ad5fb3e538ebd7e916d323b18a5f0ba6b39bb3c1f11b1f642ca",
-		"reporter":  "93b8f52e170f2281765fd692765169755d3d300e3eca8bcccfa559e674650837",
-		"retester":  "0a218222cb487d1a439f8ae3c790f7a0bdbbbe2c0068f0637b61d67d1d786c98",
-	} {
-		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(defaults[key]))); got != want {
-			t.Errorf("the default %s prompt changed: its sum is %s, not %s", key, got, want)
-		}
-		if shippedPrompts[key][want] {
-			t.Errorf("the current default %s prompt is listed as an earlier one", key)
-		}
-	}
-	if !strings.Contains(defaults["planner"], firstRequestRule) {
+func TestPlannerDefaultHasTheFirstRequestRule(t *testing.T) {
+	if !strings.Contains(defaultPrompts()["planner"], firstRequestRule) {
 		t.Error("the default planner prompt lacks the sentence about the first request")
 	}
 }
 
-// A start with an earlier default in the database brings the current one as a
-// new version; a prompt that a person saved stays, whatever its text.
+// A start gives every agent whose prompt nobody edited the current default as a new
+// version. A prompt that a person saved stays, whatever its text and whatever the flags of
+// earlier versions say, and the log names it.
 func TestPromptRefresh(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
@@ -50,7 +27,7 @@ func TestPromptRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	start := func(key string) string { // a start of the server, returns what it logged about the prompt
+	start := func() string { // a start of the server, returns what it logged about prompts
 		t.Helper()
 		var logged bytes.Buffer
 		prev := log.Writer()
@@ -61,17 +38,17 @@ func TestPromptRefresh(t *testing.T) {
 		log.SetOutput(prev)
 		var lines []string
 		for line := range strings.Lines(logged.String()) {
-			if strings.Contains(line, "] "+key+" prompt") {
+			if strings.Contains(line, "[prompts]") {
 				lines = append(lines, line)
 			}
 		}
 		return strings.Join(lines, "")
 	}
-	defaults := agent.BuiltinPromptSeeds()
-	defaults["reporter"] = agent.ReporterDefaultPrompt
-	defaults["retester"] = agent.RetesterDefaultPrompt
-	start("planner")
-	for _, key := range []string{"planner", "worker", "reporter", "retester"} {
+	start()
+	defaults := defaultPrompts()
+	keys := slices.Sorted(maps.Keys(defaults))
+	ids := map[string]int64{}
+	for _, key := range keys {
 		a, err := m.pg.GetAgentByKey(key)
 		if err != nil || a == nil {
 			t.Fatal(key, a, err)
@@ -80,55 +57,62 @@ func TestPromptRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ids[key] = a.ID
 		t.Cleanup(func() { _, _ = m.pg.SavePrompt(a.ID, before, "restore test fixture", "system") })
-		// The real earlier texts are known by their sums only; this one stands for them.
-		current, old := defaults[key], "The default "+key+" prompt of an earlier build."
-		sum := fmt.Sprintf("%x", sha256.Sum256([]byte(old)))
-		shippedPrompts[key][sum] = true
-		t.Cleanup(func() { delete(shippedPrompts[key], sum) })
+	}
 
-		for _, c := range []struct {
-			name, text, by, want string
-			logs                 string
-		}{
-			{"earlier default", old, "system", current, "replaced the unchanged earlier default"},
-			{"current default", current, "system", current, ""},
-			{"edited", old + "\nMy rule.", "ui", old + "\nMy rule.", "was edited and is kept"},
-			{"current default with an edit", current + "\nMy rule.", "ui", current + "\nMy rule.", "was edited and is kept"},
-			{"earlier default brought back in the UI", old, "ui", old, "was edited and is kept"},
-			{"unknown text of the system", "Another prompt", "system", "Another prompt", "was edited and is kept"},
-			{"reset by the earlier build after a downgrade", old, "system", current, "replaced the unchanged earlier default"},
-		} {
-			t.Run(key+"/"+c.name, func(t *testing.T) {
-				version, err := m.pg.SavePrompt(a.ID, c.text, "test", c.by)
-				if err != nil {
+	const keptLine = "are kept: "
+	for _, c := range []struct {
+		name, by  string
+		text      func(def string) string
+		refreshed bool
+		listed    bool
+	}{
+		{"earlier default", "system", func(string) string { return "The default prompt of an earlier build." }, true, false},
+		{"current default", "system", func(def string) string { return def }, false, false},
+		{"edited", "ui", func(string) string { return "The default prompt of an earlier build.\nMy rule." }, false, true},
+		{"current default with an edit", "ui", func(def string) string { return def + "\nMy rule." }, false, true},
+		{"current default saved by a person", "ui", func(def string) string { return def }, false, false},
+		{"nobody knows who wrote it", "", func(string) string { return "Another prompt" }, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// As on a database of an earlier version: no flag of a later one is set.
+			if _, err := m.pg.Exec(`DELETE FROM settings WHERE key ~ '_prompt_.*v[0-9]+$'`); err != nil {
+				t.Fatal(err)
+			}
+			versions := map[string]int{}
+			for _, key := range keys {
+				if versions[key], err = m.pg.SavePrompt(ids[key], c.text(defaults[key]), "test", c.by); err != nil {
 					t.Fatal(err)
 				}
-				replaced := 0
-				if c.want != c.text {
-					replaced = 1
-				}
-				for i, logs := range []string{c.logs, c.logs} {
-					if i == 1 && replaced == 1 {
-						logs = "" // the second start has nothing to do
+			}
+			for n := range 2 { // the second start has nothing to do
+				got := start()
+				listed := got[strings.Index(got, keptLine)+1:]
+				for _, key := range keys {
+					want, version := c.text(defaults[key]), versions[key]
+					if c.refreshed {
+						want, version = defaults[key], version+1
 					}
-					got := start(key)
-					if (logs == "") != (got == "") || !strings.Contains(got, logs) || strings.Count(got, "\n") > 1 {
-						t.Errorf("start %d logged %q, want one line with %q", i+1, got, logs)
-					}
-					versions, err := m.pg.ListPromptVersions(a.ID)
+					all, err := m.pg.ListPromptVersions(ids[key])
 					if err != nil {
 						t.Fatal(err)
 					}
-					if text, _ := m.pg.CurrentPrompt(a.ID); text != c.want || versions[0].Version != version+replaced {
-						t.Errorf("start %d: version %d, want %d; right text: %v", i+1, versions[0].Version, version+replaced, text == c.want)
+					if text, _ := m.pg.CurrentPrompt(ids[key]); text != want || all[0].Version != version {
+						t.Errorf("start %d, %s: version %d, want %d; right text: %v", n+1, key, all[0].Version, version, text == want)
 					}
-					if versions[replaced].Template != c.text {
-						t.Errorf("start %d: the former prompt is not in the history", i+1)
+					if c.refreshed && all[1].Template != c.text(defaults[key]) {
+						t.Errorf("%s: the former prompt is not in the history", key)
+					}
+					if said := strings.Contains(got, "] "+key+" prompt: nobody had edited"); said != (c.refreshed && n == 0) {
+						t.Errorf("start %d, %s: the log says refreshed: %v", n+1, key, said)
+					}
+					if said := strings.Contains(got, keptLine) && strings.Contains(listed, key); said != c.listed {
+						t.Errorf("start %d, %s: the log says kept: %v, want %v: %s", n+1, key, said, c.listed, got)
 					}
 				}
-			})
-		}
+			}
+		})
 	}
 }
 

@@ -50,10 +50,10 @@ func TestPutSettingsRejectsBeforeWrite(t *testing.T) {
 		{"noise profile with bad triage threshold", `{"noise_profile":"quiet","triage_min_confidence":2}`},
 		{"noise profile with negative triage profile", `{"noise_profile":"quiet","triage_profile_id":-1}`},
 		{"noise profile with bad retention", `{"noise_profile":"quiet","traffic_retention_days":-1}`},
-		{"retention with zero workers", `{"traffic_retention_days":7,"workers":0}`},
+		{"retention with zero workers", `{"traffic_retention_days":0,"workers":0}`},
 		{"noise profile with negative workers", `{"noise_profile":"quiet","workers":-1}`},
 		{"workers with bad global proxy scheme", `{"workers":4,"global_proxy":"ftp://proxy.example"}`},
-		{"retention with global proxy missing a scheme", `{"traffic_retention_days":7,"global_proxy":"proxy.example:8080"}`},
+		{"retention with global proxy missing a scheme", `{"traffic_retention_days":0,"global_proxy":"proxy.example:8080"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			egress.SetProfile(off)
@@ -157,7 +157,7 @@ func TestPutSettingsRejectsUnstorableText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			egress.SetProfile(off)
 			s, raw := settingsTestServer(t)
-			body := `{"noise_profile":"quiet","traffic_retention_days":7,"workers":4,"llm_record":true,"` + tc.field + `":"` + tc.value + `"}`
+			body := `{"noise_profile":"quiet","traffic_retention_days":0,"workers":4,"llm_record":true,"` + tc.field + `":"` + tc.value + `"}`
 			rec := httptest.NewRecorder()
 			s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(body)))
 			if rec.Code != http.StatusBadRequest {
@@ -182,7 +182,7 @@ func TestPutSettingsStoreFailureChangesNothing(t *testing.T) {
 	prev := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	off, _ := egress.ProfileByName("off")
-	const body = `{"traffic_retention_days":7,"noise_profile":"quiet","constraints_inject_planner":false,
+	const body = `{"traffic_retention_days":0,"noise_profile":"quiet","constraints_inject_planner":false,
 		"constraints_inject_worker":false,"triage_min_confidence":0.9,"triage_profile_id":0,"noa_compaction":true,
 		"workers":8,"task_concurrency_enabled":true,"task_concurrency_limit":2,"python_interpreter":"/opt/python3",
 		"llm_record":true,"llm_pool_enabled":true,"llm_pool_bind_fallback":true,"agent_traffic_binding":false,

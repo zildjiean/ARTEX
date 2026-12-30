@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -258,6 +259,10 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-ARTEX-HAR-Truncated", strconv.FormatBool(meta.Truncated))
 	w.Header().Set("X-ARTEX-HAR-Exported", strconv.Itoa(meta.Exported))
 	w.Header().Set("X-ARTEX-HAR-Matched", strconv.Itoa(meta.TotalMatched))
+	if n := len(meta.Damaged); n > 0 {
+		slog.Warn("[traffic] damaged exchanges are left out of a HAR export", "count", n, "ids", meta.Damaged[:min(n, 20)])
+		w.Header().Set("X-ARTEX-HAR-Damaged", strconv.Itoa(n))
+	}
 	if meta.Truncated {
 		w.Header().Set("X-ARTEX-HAR-Truncated-Reason", meta.TruncatedReason)
 	}

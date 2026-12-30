@@ -24,6 +24,9 @@ func checkCATree(dir string) error {
 // alone.
 const noFollow = 0
 
+// noBlock: there are no named pipes in a directory off unix.
+const noBlock = 0
+
 // openCADir opens dir/_ca as a root.
 func openCADir(dir string) (*os.Root, error) {
 	return os.OpenRoot(filepath.Join(dir, "_ca"))

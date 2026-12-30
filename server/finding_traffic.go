@@ -47,7 +47,7 @@ func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID i
 	err := r.Traffic.DB().QueryRowContext(ctx,
 		`SELECT COALESCE(e.host, ''), COALESCE(e.method, ''), COALESCE(e.url, ''), COALESCE(e.status, 0), COALESCE(b.req_head, '')
 		 FROM exchanges e
-		 LEFT JOIN exchange_bodies b ON b.id = e.id
+		 LEFT JOIN `+traffic.BodiesSQL+` b ON b.id = e.id
 		 WHERE e.id = ? AND e.task_id = ?`,
 		strings.TrimSpace(trafficID), strconv.FormatInt(taskID, 10),
 	).Scan(&host, &method, &rawURL, &status, &reqHead)

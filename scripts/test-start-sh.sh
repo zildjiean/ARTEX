@@ -97,4 +97,16 @@ else
   fi
 fi
 
+# 3. A mode that does one thing and exits is not started again after an error.
+stop_all
+rm -f "$tmp"/runs "$tmp"/pid.* "$tmp"/events "$tmp"/log
+echo 9 > "$tmp/crashes"
+code=0
+"$sh" "$tmp/start.sh" -data /tmp -traffic-unpack > "$tmp/log" 2>&1 || code=$?
+if [ "$code" -eq 1 ] && [ "$(runs)" -eq 1 ]; then
+  echo "PASS: a failed one-time command ends with its exit code"
+else
+  report "one-time command, exit code $code"
+fi
+
 exit "$fail"

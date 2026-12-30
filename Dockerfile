@@ -255,6 +255,7 @@ ARG BBOT_VERSION=3.1.0
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 COPY requirements-bbot-meteorjson.lock /tmp/requirements-bbot-meteorjson.lock
 # arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
+# --install-all-deps exits 0 when a dependency failed: its status file says which one did.
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
@@ -270,6 +271,7 @@ RUN set -eux; \
       sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
     fi; \
     bbot -y --install-all-deps; \
+    /opt/bbot/bin/python -c 'import json; d = json.load(open("/root/.bbot/cache/depsinstaller/setup_status.json")); bad = [k for k, v in d.items() if v is not True]; assert d and not bad, bad'; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
       printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
     fi; \
