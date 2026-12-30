@@ -153,7 +153,7 @@ there are.
 
 The window stays open after "Save as checked" while it has any warning. A line above the buttons then has the most
 important one and the number of the others. It covers nothing, can be closed, and goes with the next change, because it speaks
-of what was saved. The keyboard goes on from there.
+of what was saved. The keyboard goes on from there. When the window closes, it goes on at the picture in the finding.
 
 The window also warns when
 - the text under a box is not fully known: the box cuts a word, lies on no known text, on a password, a list or an

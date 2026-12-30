@@ -107,20 +107,25 @@ export function PictureFigure({
   const showCopy = picture.copy_sha256 !== "" && (picture.state === "checked" || !!picture.original_deleted_at);
   const image = usePictureURL(picture, context.findingId, context.contextTask, showCopy);
   const name = t("Picture {n}", { n: number });
+  const button = React.useRef<HTMLButtonElement>(null);
   return (
     <figure className="flex min-w-0 flex-col gap-2">
-      {image.status === "ready" ? (
+      {image.status !== "failed" ? (
+        // It stays while another picture loads: after a check it has the keyboard focus.
         <button
+          ref={button}
           type="button"
           className="overflow-hidden rounded-md border bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring"
           aria-label={t("Open picture {n}", { n: number })}
           onClick={() => setOpen(true)}
         >
-          {/* biome-ignore lint/performance/noImgElement: an object URL of stored evidence, not a static asset. */}
-          <img src={image.url} alt={name} className="max-h-72 w-full object-cover object-top" />
+          {image.status === "ready" ? (
+            // biome-ignore lint/performance/noImgElement: an object URL of stored evidence, not a static asset.
+            <img src={image.url} alt={name} className="max-h-72 w-full object-cover object-top" />
+          ) : (
+            <Skeleton className="h-48 w-full" />
+          )}
         </button>
-      ) : image.status === "loading" ? (
-        <Skeleton className="h-48 w-full" />
       ) : (
         <p className="rounded-md border p-3 text-muted-foreground text-sm">
           {t("The picture could not be loaded: {error}", { error: image.error })}
@@ -164,6 +169,7 @@ export function PictureFigure({
           context={context}
           image={image}
           onClose={() => setOpen(false)}
+          returnFocus={() => button.current?.focus()}
         />
       ) : null}
     </figure>

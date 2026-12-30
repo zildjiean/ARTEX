@@ -712,6 +712,7 @@ export function PictureWindow({
   context,
   image,
   onClose,
+  returnFocus,
 }: {
   picture: FindingPicture;
   number: number;
@@ -719,6 +720,8 @@ export function PictureWindow({
   /** What the card shows: the original, or the copy of a checked picture. */
   image: PictureImage;
   onClose: () => void;
+  /** The window has no trigger of its own, so the card says where the keyboard goes on. */
+  returnFocus: () => void;
 }) {
   const { findingId, contextTask, readOnly, onSaved } = context;
   const originalGone = !!picture.original_deleted_at;
@@ -853,6 +856,10 @@ export function PictureWindow({
       <DialogContent
         className="max-h-[94dvh] sm:max-w-[min(96vw,100rem)]"
         onInteractOutside={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          returnFocus();
+        }}
         onEscapeKeyDown={(e) => {
           e.preventDefault();
           close();
@@ -1157,13 +1164,14 @@ export function PictureWindow({
                   />
                   {t("I looked at the whole picture and read the texts")}
                 </label>
+                {/* Always there: a screen reader reads out only what changes in it. */}
+                <p aria-live="polite" className="wrap-anywhere empty:sr-only">
+                  {masked.error ? t("The texts could not be loaded: {error}", { error: masked.error }) : null}
+                </p>
                 {masked.error ? (
-                  <p className="flex flex-wrap items-center gap-2">
-                    {t("The texts could not be loaded: {error}", { error: masked.error })}
-                    <Button size="sm" variant="outline" onClick={masked.retry}>
-                      {t("Retry")}
-                    </Button>
-                  </p>
+                  <Button size="sm" variant="outline" className="self-start" onClick={masked.retry}>
+                    {t("Retry")}
+                  </Button>
                 ) : (
                   <Button
                     size="sm"
