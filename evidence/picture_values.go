@@ -29,6 +29,7 @@ type wordRun struct {
 	parts []wordPart
 	// ending: these are the letters of one Korean word, and it may end in a particle.
 	ending bool
+	field  bool // one word of an input field
 }
 
 type wordPart struct {
@@ -99,7 +100,7 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 			// The page does not say where a word in a field stands.
 			if fields := strings.Fields(w.Text); len(fields) > 1 {
 				for _, f := range fields {
-					out.runs = append(out.runs, wordRun{parts: []wordPart{{PictureWord: db.PictureWord{Text: f}}}})
+					out.runs = append(out.runs, wordRun{parts: []wordPart{{PictureWord: db.PictureWord{Text: f}}}, field: true})
 				}
 			}
 		}
@@ -164,6 +165,12 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 	slices.SortStableFunc(out.Phrases, longFirst)
 	slices.SortStableFunc(out.Words, longFirst)
 	return out
+}
+
+// Complete reports whether every word under the boxes is hidden by itself, so that a
+// masked report can hide it in every text.
+func (v HiddenValues) Complete() bool {
+	return !v.Unsure && !v.Joined && !slices.ContainsFunc(v.runs, func(r wordRun) bool { return r.field && !smallWord(r.parts[0].Text) })
 }
 
 func textOf(parts []wordPart) string {

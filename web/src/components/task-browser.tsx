@@ -82,7 +82,7 @@ export function TaskBrowserField({
           "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.",
         )}
       </p>
-      {problem && <p className="text-amber-600 text-xs dark:text-amber-400">{problem}</p>}
+      {problem && <p className="text-amber-800 text-xs dark:text-amber-300">{problem}</p>}
     </div>
   );
 }
@@ -117,8 +117,10 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
 
   let note: React.ReactNode = t("Off: agents of this task get no shared browser.");
   if (on) note = t("On: the next agent run of this task that finds the browser free gets it.");
-  if (on && has) note = t("The browser is open with the profile of this task.");
-  if (on && waits)
+  if (on && problem)
+    note = null; // it says why no run gets it
+  else if (on && has) note = t("The browser is open with the profile of this task.");
+  else if (on && waits)
     note = status?.task ? (
       <>
         {t("Another task has the browser:")} <BrowserTaskLink task={status.task} />
@@ -132,8 +134,8 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
           <GlobeIcon className="size-4 text-sky-500" /> {t("Shared browser")}
-          {on && has && <Badge variant="secondary">{t("Has the browser")}</Badge>}
-          {on && waits && (
+          {on && has && !problem && <Badge variant="secondary">{t("Has the browser")}</Badge>}
+          {on && waits && !problem && (
             <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
               {t("Waiting for the browser")}
             </Badge>
@@ -152,7 +154,7 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
       <CardContent className="flex flex-wrap items-center gap-2 text-sm">
         <Switch
           id={`task-use-browser-${taskId}`}
-          aria-describedby={`task-use-browser-note-${taskId}`}
+          aria-describedby={`task-use-browser-note-${taskId} task-use-browser-problem-${taskId}`}
           checked={on === true}
           disabled={busy || typeof on !== "boolean" || finished}
           onCheckedChange={(next) => void change(next)}
@@ -163,7 +165,11 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
         <span id={`task-use-browser-note-${taskId}`} className="text-muted-foreground text-xs">
           {note}
         </span>
-        {problem && <span className="w-full text-amber-600 text-xs dark:text-amber-400">{problem}</span>}
+        {problem && (
+          <span id={`task-use-browser-problem-${taskId}`} className="w-full text-amber-800 text-xs dark:text-amber-300">
+            {problem}
+          </span>
+        )}
         {error && (
           <span role="alert" className="w-full text-red-600 text-xs dark:text-red-400">
             {error}

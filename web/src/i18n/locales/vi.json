@@ -3241,6 +3241,7 @@
   "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.": "ARTEX không biết hết văn bản nằm dưới các ô che của bạn. Hãy tự xem lại địa chỉ, tiêu đề và tài khoản, các bước và những văn bản khác của phát hiện.",
   "A value you hid is part of a longer word in these fields and stays there: {fields}": "Giá trị bạn đã che là một phần của từ dài hơn trong các trường này và vẫn còn ở đó: {fields}",
   "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}": "Một giá trị rất ngắn đã được che trong các trường này, có thể nằm trong một từ khác. Hãy kiểm tra xem chúng còn đọc được không: {fields}",
+  "Warnings in the picture window besides this one: {count}": "Cảnh báo khác trong cửa sổ hình ảnh: {count}",
   "Words that can still be read": "Những từ vẫn còn đọc được",
   "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.": "Các ô che của bạn phủ lên nhiều từ viết liền nhau. ARTEX chỉ che chúng trong văn bản ở nơi chúng đứng liền nhau.",
   "None of them stands alone in the texts now. A text that is written later can still have one.": "Hiện không có từ nào đứng riêng trong các văn bản. Văn bản viết sau này vẫn có thể chứa một từ như vậy.",

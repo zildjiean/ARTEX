@@ -150,7 +150,7 @@ func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.Pi
 		}
 		in.OriginalSHA256 = p.SHA256
 		if hidden != nil {
-			unsure := hidden.Unsure || hidden.Joined
+			unsure := !hidden.Complete()
 			in.Hidden, in.HiddenUnsure = hidden.List(), &unsure
 		}
 	}

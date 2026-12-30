@@ -113,42 +113,15 @@ const TEXT_FIELDS: { field: keyof PictureTexts; label: string; max: number }[] =
 const fieldLabels = (fields: PictureTextField[]) =>
   TEXT_FIELDS.filter(({ field }) => fields.includes(field)).map(({ label }) => label);
 
-/** Where a value that is hidden in the picture still stands, or may stand. */
+/** Where a value that is hidden in the picture still stands, or may stand. What a masked report leaves there comes first. */
 function stillShown(check: PictureCheck): string[] {
   const out: string[] = [];
   const labels = (fields: PictureTextField[]) => fieldLabels(fields).join(", ");
   const kinds = (texts: FindingTextKind[]) => texts.map((kind) => TEXT_KINDS[kind]).join(", ");
-  if (check.boxes_unsure) {
-    out.push(
-      t(
-        "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.",
-      ),
-    );
-  }
   if (check.fields_left.length > 0) {
     out.push(
       t("A value you hid is part of a longer word in these fields and stays there: {fields}", {
         fields: labels(check.fields_left),
-      }),
-    );
-  }
-  if (check.fields_cut.length > 0) {
-    out.push(
-      t(
-        "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}",
-        { fields: labels(check.fields_cut) },
-      ),
-    );
-  }
-  if (check.steps_showing.length > 0) {
-    out.push(
-      t("A value you hid is still in the text of these steps: {steps}", { steps: check.steps_showing.join(", ") }),
-    );
-  }
-  if (check.texts_showing.length > 0) {
-    out.push(
-      t("A value you hid is still in these texts of the finding: {texts}", {
-        texts: kinds(check.texts_showing),
       }),
     );
   }
@@ -164,6 +137,33 @@ function stillShown(check: PictureCheck): string[] {
       t("A value you hid is part of a longer word in these texts of the finding and stays there: {texts}", {
         texts: kinds(check.texts_left),
       }),
+    );
+  }
+  if (check.boxes_unsure) {
+    out.push(
+      t(
+        "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.",
+      ),
+    );
+  }
+  if (check.steps_showing.length > 0) {
+    out.push(
+      t("A value you hid is still in the text of these steps: {steps}", { steps: check.steps_showing.join(", ") }),
+    );
+  }
+  if (check.texts_showing.length > 0) {
+    out.push(
+      t("A value you hid is still in these texts of the finding: {texts}", {
+        texts: kinds(check.texts_showing),
+      }),
+    );
+  }
+  if (check.fields_cut.length > 0) {
+    out.push(
+      t(
+        "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}",
+        { fields: labels(check.fields_cut) },
+      ),
     );
   }
   if (check.words_many > 0) {
@@ -461,11 +461,30 @@ const JOINED = t(
   "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.",
 );
 
+/** All warnings of a save, the words that can still be read first. */
+function toastWarnings(check: PictureCheck): string[] {
+  const words = check.words_left.map((word) => word.text).join(", ");
+  return [
+    // One box in the window, so one warning.
+    ...(words ? [`${t("Words that can still be read")}: ${words}`] : []),
+    ...(!words && check.words_joined ? [JOINED] : []),
+    ...stillShown(check),
+  ];
+}
+
 const isBoxOf = (word: PictureWordLeft) => (e: PictureEdit) =>
   e.kind === "hide" && e.x === word.x && e.y === word.y && e.w === word.w && e.h === word.h;
 
 /** The words under the hide boxes that the texts still show. A box over one word alone hides it too. */
-function WordsLeft({ check, edits, onHide }: { check: PictureCheck; edits: PictureEdit[]; onHide: (word: PictureWordLeft) => void }) {
+function WordsLeft({
+  check,
+  edits,
+  onHide,
+}: {
+  check: PictureCheck;
+  edits: PictureEdit[];
+  onHide: (word: PictureWordLeft) => void;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
       <h3 className="flex items-center gap-2 font-medium">
@@ -581,15 +600,24 @@ export function PictureWindow({
         return;
       }
       toast.success(next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report"));
-      if (next === "checked" && saved.check.words_left.length > 0) {
-        // The window stays, with all warnings in it: here a person can hide them.
+      const [first, ...more] = toastWarnings(saved.check);
+      if (first) {
+        // One toast: of several the oldest would not be seen.
+        toast.warning(first, {
+          duration: 15_000,
+          description:
+            more.length > 0
+              ? t("Warnings in the picture window besides this one: {count}", { count: more.length })
+              : undefined,
+        });
+      }
+      if (next === "checked" && first) {
+        // The window stays and has all warnings: here a person can still hide something.
         setCheck(saved.check);
         setLooked(false);
         dispatch({ type: "loaded", check: saved.check });
         return;
       }
-      for (const warning of stillShown(saved.check)) toast.warning(warning, { duration: 15_000 });
-      if (next === "checked" && saved.check.words_joined) toast.warning(JOINED, { duration: 15_000 });
       onClose();
     } catch (e) {
       if (e instanceof PictureConflictError) setConflict(e.current);
@@ -774,6 +802,13 @@ export function PictureWindow({
                     onHide={({ x, y, w, h }) => dispatch({ type: "added", size, edit: { kind: "hide", x, y, w, h } })}
                   />
                 ) : null}
+                {stillShown(check).length > 0 ? (
+                  <ul className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-amber-800 dark:text-amber-300">
+                    {stillShown(check).map((warning) => (
+                      <li key={warning}>{warning}</li>
+                    ))}
+                  </ul>
+                ) : null}
                 <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <p>
@@ -887,11 +922,6 @@ export function PictureWindow({
                       )}
                     </p>
                   )}
-                  {stillShown(check).map((warning) => (
-                    <p key={warning} className="text-amber-800 dark:text-amber-300">
-                      {warning}
-                    </p>
-                  ))}
                 </Section>
               </>
             ) : null}

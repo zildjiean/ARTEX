@@ -3241,6 +3241,7 @@
   "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.": "ARTEX kennt nicht den ganzen Text unter Ihren Verdeckungen. Prüfen Sie Adresse, Titel und Konto, die Schritte und die anderen Texte des Befunds selbst.",
   "A value you hid is part of a longer word in these fields and stays there: {fields}": "Ein verdeckter Wert ist in diesen Feldern Teil eines längeren Worts und bleibt dort stehen: {fields}",
   "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}": "In diesen Feldern wurde ein sehr kurzer Wert verdeckt, vielleicht mitten in einem anderen Wort. Prüfen Sie, ob sie noch lesbar sind: {fields}",
+  "Warnings in the picture window besides this one: {count}": "Weitere Warnungen im Bildfenster: {count}",
   "Words that can still be read": "Wörter, die noch lesbar sind",
   "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.": "Ihre Verdeckungen liegen über mehreren Wörtern, die zusammengeschrieben sind. ARTEX verdeckt sie in den Texten nur dort, wo sie zusammen stehen.",
   "None of them stands alone in the texts now. A text that is written later can still have one.": "Keines davon steht jetzt allein in den Texten. Ein später geschriebener Text kann trotzdem eines enthalten.",

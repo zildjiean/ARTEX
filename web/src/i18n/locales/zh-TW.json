@@ -3241,6 +3241,7 @@
   "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.": "ARTEX 不完全了解遮蓋框下的文字。請自行查看地址、標題和賬號、步驟以及該漏洞的其他文字。",
   "A value you hid is part of a longer word in these fields and stays there: {fields}": "您遮蓋的值在以下欄位中是某個較長單字的一部分，仍保留在那裡：{fields}",
   "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}": "以下欄位中遮蓋了一個很短的值，可能位於另一個詞之中。請檢查它們是否仍可閱讀：{fields}",
+  "Warnings in the picture window besides this one: {count}": "圖片視窗中的其他警告：{count}",
   "Words that can still be read": "仍可讀到的詞",
   "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.": "您的遮蓋框蓋住了連寫在一起的多個詞。ARTEX 只在它們連在一起出現時才在文字中遮蓋。",
   "None of them stands alone in the texts now. A text that is written later can still have one.": "目前文字中沒有單獨出現其中任何一個詞。之後寫入的文字仍可能包含它們。",

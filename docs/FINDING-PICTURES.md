@@ -111,8 +111,8 @@ without a space. The browser gives the single words, but not which of them is th
 take `ลูกค้า` out of the whole report. So ARTEX hides them only where they stand together, and the window always says
 so. It lists each of these words that can still be read, with the places: address, title, account, steps and texts
 of the finding. "Hide this word too" draws a box over that word alone, and a word with a box of its own is hidden
-everywhere; so does a box that a person draws over the name. The window stays open after "Save as checked" while the
-list has words. There is no such warning when every word is hidden by itself, or is a form of address (`คุณ`, `さん`).
+everywhere; so does a box that a person draws over the name. The window stays open after "Save as checked" while it
+has any warning; the message beside it has the most important one and the number of the others. There is no such warning when every word is hidden by itself, or is a form of address (`คุณ`, `さん`).
 For words in an input field, and for a Korean name with a particle (`김철수는`), the page gives no place: the window
 names them, and the person changes the text.
 
@@ -275,7 +275,8 @@ How to read them:
   if everything were hidden: say so, and let a person read the texts first. The words that are missing are not in the
   view; the picture window lists them. It is the state at the time of the check and stays without the original. It
   stays true after "Hide this word too", because the other words are still not hidden by themselves; it becomes false
-  with a box over the secret alone. False does not cover a name inside a longer word, or one that was in no picture.
+  with a box over the secret alone. False does not cover a name inside a longer word, a Korean name whose particle was
+  under the box too, or a name that was in no picture.
 - After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
   "Hidden words". Heads and bodies of the bound requests are not among them, nor is the description of the task:
   a word that stands only there is no longer known.

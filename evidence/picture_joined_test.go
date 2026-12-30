@@ -98,7 +98,7 @@ func TestABoxOverANameAndOtherWords(t *testing.T) {
 
 func TestWhenAllWordsAreHiddenOneByOne(t *testing.T) {
 	for _, page := range []string{"สมชาย", "คุณ|สมชาย", "田中|さん", "สมชาย|,|สมหญิง", "Jane|:"} {
-		if v := ValuesUnder(together(page), hideAll); v.Joined || v.Unsure {
+		if v := ValuesUnder(together(page), hideAll); v.Joined || v.Unsure || !v.Complete() {
 			t.Errorf("%s: %+v", page, v)
 		}
 	}
@@ -118,8 +118,11 @@ func TestWhenAllWordsAreHiddenOneByOne(t *testing.T) {
 // What the browser cannot part has no box, but it has a warning.
 func TestNamesThatThePageDoesNotPart(t *testing.T) {
 	v := ValuesUnder([]db.PictureWord{{Field: "field", Text: "Jane Sample", X: 10, Y: 50, W: 400, H: 20}}, hideAll)
-	if got := v.Reviewer()("Order of Jane").Parts; len(got) != 1 || got[0] != (LeftWord{Text: "Jane"}) {
+	if got := v.Reviewer()("Order of Jane").Parts; len(got) != 1 || got[0] != (LeftWord{Text: "Jane"}) || v.Complete() {
 		t.Errorf("%+v", got)
+	}
+	if v = ValuesUnder([]db.PictureWord{{Field: "field", Text: "Jane", X: 10, Y: 50, W: 400, H: 20}}, hideAll); !v.Complete() {
+		t.Errorf("%+v", v)
 	}
 	v = ValuesUnder(line(1, 50, "", "김철수는"), hideAll)
 	if got := v.Reviewer()("김철수의 주문").Parts; len(got) != 1 || got[0] != (LeftWord{Text: "김철수"}) {
