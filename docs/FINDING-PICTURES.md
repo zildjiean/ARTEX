@@ -96,17 +96,33 @@ known words, such as one added by hand, it cannot warn: the window says that the
 
 **Where a hidden value counts** (`db/finding_text_fold.go`, one rule for the texts of the copy, the warnings and
 the hidden words below). Case, invisible characters, kinds of spaces, dashes and quotes, and the order of marks on
-a letter do not matter, and `%E0%B8%AA`, `\u0e2a` and `&#3626;` are read as the characters they stand for, up to
-three deep. A value of up to five characters counts only as a word of its own, not where a letter or digit is right
+a letter do not matter, and two `เ` count as `แ`. Escapes are read as the characters they stand for, up to three
+deep, so also JSON inside JSON: `%E0%B8%AA`, `%CA` (TIS-620), `%u0E2A`, `\u0e2a`, `\u{e2a}`, `\xe0\xb8\xaa`, `\\`,
+`&#3626;` and `&#3626`. Not recognised, and without a warning, are a name with tags, spaces or signs between its
+letters, named entities without `;`, `%E9` in Latin-1, other encodings such as Base64, and another transcription of
+the name. A value of up to five characters counts only as a word of its own, not where a letter or digit is right
 beside it. That does not hold when the value or its neighbour is written in a script without spaces (Thai, Lao,
 Khmer, Burmese, Chinese, Japanese and some more, also Korean): there it always counts, even inside another word.
 Marks on the last letter belong to the value. Values of one or two characters count too, but from a longer phrase
 only a Chinese character, two letters of such a script, or two characters with a capital or a digit.
 
+**Words that are written together.** A box often covers more than the secret: `ลูกค้าสมชาย` is a label and a name
+without a space. The browser gives the single words, but not which of them is the secret, and hiding each would
+take `ลูกค้า` out of the whole report. So ARTEX hides them only where they stand together, and the window always says
+so. It lists each of these words that can still be read, with the places: address, title, account, steps and texts
+of the finding. "Hide this word too" draws a box over that word alone, and a word with a box of its own is hidden
+everywhere; so does a box that a person draws over the name. The window stays open after "Save as checked" while the
+list has words. There is no such warning when every word is hidden by itself, or is a form of address (`คุณ`, `さん`).
+For words in an input field, and for a Korean name with a particle (`김철수는`), the page gives no place: the window
+names them, and the person changes the text.
+
 The window also warns when
 - the text under a box is not fully known: the box cuts a word, lies on no known text or on a password, the text
   of the page was too long, or it covers a long run without spaces, in which nothing says where the name is;
-- a hidden value stays inside a longer word of the address, title or account (`Ann` in `Annual`);
+- a hidden value of three or more characters stays inside a longer word of the address, title, account, steps or
+  another text of the finding (`Ann` in `Annual`, a name with a prefix or an ending);
+- eight or more different hidden words stand in the finding: a box over a whole sentence or table takes ordinary
+  words out of a masked report. ARTEX hides them all the same;
 - a value of up to three characters was hidden inside a text without spaces, perhaps in another word.
 
 While a task goes into an archive or comes back, a check is refused, like every other change.
@@ -192,7 +208,7 @@ changes when a person sorts or removes requests, so read it together with the re
 by itself; only a bound one proves anything, so the view gives no number for the others.
 
 **`xfinit_report_pictures_masked`** and **`xfinit_report_pictures_real`**, one row per picture. The
-columns are the same, except `hidden`:
+columns are the same, except `hidden` and `hidden_unsure`:
 
 | Column | Type | |
 |---|---|---|
@@ -206,6 +222,7 @@ columns are the same, except `hidden`:
 | `marks` | int | number of boxes, frames and arrows |
 | `frames` | jsonb | the frames and arrows in the order drawn, each `{kind, x, y, w, h}` in pixels of the original, which has the size of both images; `[]` when there are none. An arrow goes from `x,y` to `x+w,y+h`, so `w` and `h` can be negative. Hide boxes are never in it |
 | `hidden` | text[] | **only in the masked view**: the phrases and words under the hide boxes, longest first; NULL when not known |
+| `hidden_unsure` | boolean | **only in the masked view**: true when something under the boxes is not in `hidden` by itself, so a name can still stand in the texts; false when all of it is; NULL when `hidden` is NULL, or not known |
 
 **`xfinit_report_pictures_archived`**, for reports that the portal made before and keeps. An archive takes the
 pictures out of the other views, and with them the news that a picture was checked again or withdrawn. This view
@@ -254,6 +271,11 @@ How to read them:
   use them all. **A reader that takes every short value only where no letter is beside it leaves Thai names readable.**
 - `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
   the person who checked the picture was told to look at the texts of the finding. An empty list means that no known word is left.
+- **Only `hidden_unsure = false` means that `hidden` is complete.** With true or NULL a masked report must not look as
+  if everything were hidden: say so, and let a person read the texts first. The words that are missing are not in the
+  view; the picture window lists them. It is the state at the time of the check and stays without the original. It
+  stays true after "Hide this word too", because the other words are still not hidden by themselves; it becomes false
+  with a box over the secret alone. False does not cover a name inside a longer word, or one that was in no picture.
 - After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
   "Hidden words". Heads and bodies of the bound requests are not among them, nor is the description of the task:
   a word that stands only there is no longer known.

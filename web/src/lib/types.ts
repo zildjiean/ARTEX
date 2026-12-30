@@ -2170,6 +2170,26 @@ export interface PictureCheck {
   fields_left: PictureTextField[];
   /** Texts out of which a very short hidden value was taken, perhaps out of another word. */
   fields_cut: PictureTextField[];
+  /** Steps and other texts of the finding with a hidden value inside a longer word. */
+  steps_left: number[];
+  texts_left: FindingTextKind[];
+  /** A hide box covers several words that are written together; they are hidden only together. */
+  words_joined: boolean;
+  /** Words under a hide box that can still be read, and where. */
+  words_left: PictureWordLeft[];
+  /** Number of hidden words that a masked report loses; 0 when they are few. */
+  words_many: number;
+}
+/** `w` is 0 when a box over that place would not hide the word alone. */
+export interface PictureWordLeft {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fields: PictureTextField[];
+  steps: number[];
+  texts: FindingTextKind[];
 }
 export type PictureTextField = "url" | "title" | "role";
 export interface PictureReview {

@@ -39,7 +39,7 @@ function setupProblem(status: SharedBrowserStatus | undefined): string {
     );
   if (status.unguarded)
     return t(
-      "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.",
+      "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on. ARTEX_SANDBOX=required lets it start too, but without traffic capture URL rules do not hold for what a page loads.",
     );
   return "";
 }

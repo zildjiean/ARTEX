@@ -49,7 +49,7 @@ func (b *sharedBrowser) taskWants(id int64) bool {
 }
 
 // sharedBrowserUnguarded is why a task gets no browser at all in that state.
-const sharedBrowserUnguarded = "\"Use browser\" does not start while traffic capture is off and the sandbox is not required: block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required."
+const sharedBrowserUnguarded = "\"Use browser\" does not start while traffic capture is off and the sandbox is not required: block rules and the network target gate would not hold for what a page loads. Turn traffic capture on. ARTEX_SANDBOX=required lets it start too, but without traffic capture URL rules do not hold for what a page loads."
 
 func (b *sharedBrowser) unguarded() bool { return b.cfg.Unguarded != nil && b.cfg.Unguarded() }
 

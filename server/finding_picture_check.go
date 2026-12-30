@@ -45,6 +45,53 @@ type pictureCheckDTO struct {
 	// longer word, FieldsCut those out of which a very short one was taken.
 	FieldsLeft []string `json:"fields_left"`
 	FieldsCut  []string `json:"fields_cut"`
+	// StepsLeft and TextsLeft are the steps and the other texts of the finding with a
+	// hidden value inside a longer word: a masked report leaves it there.
+	StepsLeft []int    `json:"steps_left"`
+	TextsLeft []string `json:"texts_left"`
+	// WordsJoined: a box covers several words that are written together, and ARTEX hides
+	// them together only. WordsLeft are those that can still be read, and where.
+	WordsJoined bool       `json:"words_joined"`
+	WordsLeft   []wordLeft `json:"words_left"`
+	// WordsMany is the number of hidden words that a masked report loses, 0 when they
+	// are few.
+	WordsMany int `json:"words_many"`
+}
+
+type wordLeft struct {
+	evidence.LeftWord
+	Fields []string `json:"fields"`
+	Steps  []int    `json:"steps"`
+	Texts  []string `json:"texts"`
+}
+
+const maxWordsLeft = 50
+
+// addPlace notes that the word is in a field, a step or a text of the kind.
+func (c *pictureCheckDTO) addPlace(w evidence.LeftWord, field string, step int, kind string) {
+	i := slices.IndexFunc(c.WordsLeft, func(o wordLeft) bool { return o.Text == w.Text })
+	if i < 0 {
+		if len(c.WordsLeft) >= maxWordsLeft {
+			return
+		}
+		i = len(c.WordsLeft)
+		c.WordsLeft = append(c.WordsLeft, wordLeft{LeftWord: w, Fields: []string{}, Steps: []int{}, Texts: []string{}})
+	}
+	to := &c.WordsLeft[i]
+	switch {
+	case field != "":
+		addOnce(&to.Fields, field)
+	case step > 0:
+		addOnce(&to.Steps, step)
+	default:
+		addOnce(&to.Texts, kind)
+	}
+}
+
+func addOnce[T comparable](list *[]T, v T) {
+	if !slices.Contains(*list, v) {
+		*list = append(*list, v)
+	}
 }
 
 func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*pictureCheckDTO, error) {
@@ -57,7 +104,7 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	if err != nil {
 		return nil, err
 	}
-	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, TextsShowing: []string{}, FieldsLeft: []string{}, FieldsCut: []string{}, PageKnown: words != nil,
+	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, TextsShowing: []string{}, FieldsLeft: []string{}, FieldsCut: []string{}, StepsLeft: []int{}, TextsLeft: []string{}, WordsLeft: []wordLeft{}, PageKnown: words != nil,
 		CheckedAt: p.CheckedAt, OriginalUntil: p.OriginalUntil, OriginalDeletedAt: p.OriginalDeletedAt}
 	if check.Version == 0 {
 		var none evidence.HiddenValues
@@ -68,7 +115,8 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	}
 	out.Suggestions = evidence.SuggestPictureBoxes(words, p.Width, p.Height)
 	hidden := evidence.ValuesUnder(words, check.Edits)
-	out.BoxesUnsure = hidden.Unsure
+	out.BoxesUnsure, out.WordsJoined = hidden.Unsure, hidden.Joined
+	review := hidden.Reviewer()
 	for _, f := range []struct{ name, text, recorded string }{{"url", out.URL, p.URL}, {"title", out.Title, p.Title}, {"role", out.Role, p.Role}} {
 		if hidden.LeftIn(f.text) {
 			out.FieldsLeft = append(out.FieldsLeft, f.name)
@@ -76,22 +124,46 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 		if strings.Contains(f.text, "***") && hidden.CutFrom(f.recorded) {
 			out.FieldsCut = append(out.FieldsCut, f.name)
 		}
+		for _, w := range review(f.text).Parts {
+			out.addPlace(w, f.name, 0, "")
+		}
 	}
-	shown := hidden.ShownIn()
 	texts, err := s.m.pg.FindingTexts(ctx, findingID)
 	if err != nil {
 		return nil, err
 	}
+	var printed []string
 	for _, text := range texts {
-		switch {
-		case text.Kind == db.PictureOriginalText || !shown(text.Text):
-		case text.Step > 0:
-			if !slices.Contains(out.StepsShowing, text.Step) {
-				out.StepsShowing = append(out.StepsShowing, text.Step)
-			}
-		case !slices.Contains(out.TextsShowing, text.Kind):
-			out.TextsShowing = append(out.TextsShowing, text.Kind)
+		if text.Kind == db.PictureOriginalText {
+			continue
 		}
+		// The texts of this copy are above, as fields.
+		if text.Kind == "picture" && (text.Text == out.URL || text.Text == out.Title || text.Text == out.Role) {
+			continue
+		}
+		printed = append(printed, text.Text)
+		found := review(text.Text)
+		for _, w := range found.Parts {
+			out.addPlace(w, "", text.Step, text.Kind)
+		}
+		if text.Step > 0 {
+			if found.Shown {
+				addOnce(&out.StepsShowing, text.Step)
+			}
+			if found.Left {
+				addOnce(&out.StepsLeft, text.Step)
+			}
+			continue
+		}
+		if found.Shown {
+			addOnce(&out.TextsShowing, text.Kind)
+		}
+		if found.Left {
+			addOnce(&out.TextsLeft, text.Kind)
+		}
+	}
+	if n := hidden.WordsIn(printed); n >= evidence.ManyWords {
+		out.WordsMany = n
 	}
 	return out, nil
 }

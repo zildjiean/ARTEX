@@ -299,7 +299,7 @@ func TestCaptureWithChromium(t *testing.T) {
 func checkThaiWords(t *testing.T, p *capturedPage) {
 	t.Helper()
 	for _, tc := range []struct{ sentence, name string }{{"คำสั่งซื้อของสมชายในวันนี้", "สมชาย"}, {"注文は田中さんのものです", "田中"}} {
-		text, box, pieces := "", image.Rectangle{}, 0
+		text, box, whole, pieces := "", image.Rectangle{}, image.Rectangle{}, 0
 		from := strings.Index(tc.sentence, tc.name)
 		for _, w := range p.Words {
 			if !strings.Contains(tc.sentence, w.Text) || !strings.HasPrefix(tc.sentence[len(text):], w.Text) {
@@ -313,6 +313,7 @@ func checkThaiWords(t *testing.T, p *capturedPage) {
 				box = box.Union(image.Rect(w.X, w.Y, w.X+w.W, w.Y+w.H))
 			}
 			text += w.Text
+			whole = whole.Union(image.Rect(w.X, w.Y, w.X+w.W, w.Y+w.H))
 		}
 		if text != tc.sentence || pieces < 3 || box.Empty() {
 			t.Fatalf("%q in %d pieces, %v", text, pieces, box)
@@ -321,6 +322,11 @@ func checkThaiWords(t *testing.T, p *capturedPage) {
 		t.Logf("%q: %+v", tc.name, v)
 		if got := v.Hide(tc.sentence); strings.Contains(got, tc.name) || !strings.Contains(got, "***") || v.Hide("ส่งให้"+tc.name+"แล้ว") != "ส่งให้***แล้ว" {
 			t.Errorf("%q", got)
+		}
+		// Over the whole sentence nothing says which word is the name.
+		v = evidence.ValuesUnder(p.Words, []db.PictureEdit{{Kind: db.EditHide, X: whole.Min.X, Y: whole.Min.Y, W: whole.Dx(), H: whole.Dy()}})
+		if left := v.Reviewer()("(" + tc.name + ")").Parts; !v.Joined || len(left) == 0 {
+			t.Errorf("%q: joined %v, left %+v", tc.sentence, v.Joined, left)
 		}
 	}
 }

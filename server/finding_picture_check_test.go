@@ -308,3 +308,94 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 		t.Fatal(hidden, err)
 	}
 }
+
+// QA N1: a box over a name and the word beside it. Nothing said that the name alone
+// still stood in the title, the steps and the texts.
+func TestABoxOverTwoWordsWarns(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	pg := s.m.pg
+	words := []db.PictureWord{{Text: "ลูกค้า", X: 2, Y: 2, W: 12, H: 5, Group: 1}, {Text: "สมชาย", X: 14, Y: 2, W: 12, H: 5, Group: 1}}
+	p, err := s.evidenceStore().SavePictureWithPage(t.Context(), db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByServer, Title: "บัญชีสมชาย"}, smallPNG(t, 60), words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, []db.FindingStep{{Action: "Open"}, {Action: "Read", Seen: "คำสั่งซื้อของสมชาย"}, {Action: "ดูลูกค้า"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`UPDATE findings SET summary='เห็นของสมชายได้',report='ลูกค้าสมชาย' WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID)
+	put := func(version int, boxes string) (out checkAnswer) {
+		t.Helper()
+		w := req("PUT", path, fmt.Sprintf(`{"version":%d,"state":"checked","edits":[%s],"title":"บัญชีสมชาย"}`, version, boxes))
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+			t.Fatal(w.Code, w.Body, err)
+		}
+		return out
+	}
+	portal := func() (out string) {
+		t.Helper()
+		if err := pg.QueryRow(`SELECT concat_ws('|',title,hidden,COALESCE(hidden_unsure::text,'none')) FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const both = `{"kind":"hide","x":1,"y":1,"w":26,"h":7}`
+	c := put(0, both).Check
+	if got := fmt.Sprintf("%+v", c.WordsLeft); !c.WordsJoined || got != "[{LeftWord:{Text:ลูกค้า X:2 Y:2 W:12 H:5} Fields:[] Steps:[3] Texts:[]} {LeftWord:{Text:สมชาย X:14 Y:2 W:12 H:5} Fields:[title] Steps:[2] Texts:[summary]}]" &&
+		got != "[{LeftWord:{Text:สมชาย X:14 Y:2 W:12 H:5} Fields:[title] Steps:[2] Texts:[summary]} {LeftWord:{Text:ลูกค้า X:2 Y:2 W:12 H:5} Fields:[] Steps:[3] Texts:[]}]" {
+		t.Fatalf("joined %v, left %s", c.WordsJoined, got)
+	}
+	if got := portal(); got != "บัญชีสมชาย|{ลูกค้าสมชาย}|true" {
+		t.Fatal(got)
+	}
+	// The box that the window draws over the word.
+	c = put(1, both+`,{"kind":"hide","x":14,"y":2,"w":12,"h":5}`).Check
+	if len(c.WordsLeft) != 1 || c.WordsLeft[0].Text != "ลูกค้า" || !c.WordsJoined {
+		t.Fatalf("%+v", c)
+	}
+	const picked = "บัญชี***|{ลูกค้าสมชาย,สมชาย}|true"
+	if got := portal(); got != picked {
+		t.Fatal(got)
+	}
+	archiveAndRestoreTask(t, s, findingTaskID(t, s, f.FindingID))
+	if got := portal(); got != picked {
+		t.Fatalf("after a restore: %s", got)
+	}
+	if err := s.evidenceStore().Collect(t.Context(), time.Now().Add(91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := portal(); got != picked {
+		t.Fatalf("without the original: %s", got)
+	}
+}
+
+// A box over the name alone leaves nothing open.
+func TestABoxOverTheNameAlone(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	words := []db.PictureWord{{Text: "ลูกค้า", X: 2, Y: 2, W: 12, H: 5, Group: 1}, {Text: "Jane", X: 14, Y: 2, W: 12, H: 5, Group: 1}}
+	p, err := s.evidenceStore().SavePictureWithPage(t.Context(), db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByServer}, smallPNG(t, 60), words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SaveOperatorFindingSteps(t.Context(), f.FindingID, 0, []db.FindingStep{{Action: "Open jane1990"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(`UPDATE findings SET summary='the Janes' WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	var got checkAnswer
+	w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":14,"y":2,"w":12,"h":5}]}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	c := got.Check
+	if c.WordsJoined || c.BoxesUnsure || len(c.WordsLeft)+len(c.StepsShowing)+len(c.TextsShowing)+c.WordsMany != 0 || fmt.Sprint(c.StepsLeft, c.TextsLeft) != "[1] [summary]" {
+		t.Fatalf("%+v", c)
+	}
+	var unsure bool
+	if err := s.m.pg.QueryRow(`SELECT hidden_unsure FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&unsure); err != nil || unsure {
+		t.Fatal(unsure, err)
+	}
+}

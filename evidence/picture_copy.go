@@ -122,7 +122,7 @@ func drawArrow(img *image.RGBA, e db.PictureEdit, thick float64) {
 // makes the copies from the original first. What is hidden in the picture is hidden in
 // its texts too, also when the person left it there.
 func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.PictureReviewer, in db.PictureReview) error {
-	in.Copy, in.Real, in.OriginalSHA256, in.Hidden = nil, nil, "", nil
+	in.Copy, in.Real, in.OriginalSHA256, in.Hidden, in.HiddenUnsure = nil, nil, "", nil, nil
 	p, err := s.DB.GetFindingPicture(ctx, findingID, id)
 	if err != nil {
 		return err
@@ -150,7 +150,8 @@ func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.Pi
 		}
 		in.OriginalSHA256 = p.SHA256
 		if hidden != nil {
-			in.Hidden = hidden.List()
+			unsure := hidden.Unsure || hidden.Joined
+			in.Hidden, in.HiddenUnsure = hidden.List(), &unsure
 		}
 	}
 	return s.DB.SavePictureCheck(ctx, findingID, id, by, in)

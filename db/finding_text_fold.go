@@ -99,6 +99,10 @@ func FoldText(s string) FoldedText {
 			continue
 		}
 		for _, r := range norm.NFKD.String(string(f.r)) {
+			if n := len(out); n > 0 && out[n-1].r == r && (r == 'เ' || r == 'ເ') {
+				out[n-1] = foldedRune{r + 1, out[n-1].from, f.to} // two of them look like the one letter แ
+				continue
+			}
 			out = append(out, foldedRune{unicode.ToLower(unicode.ToUpper(r)), f.from, f.to})
 		}
 	}
@@ -132,78 +136,195 @@ func markOrder(r rune) int {
 	return int(norm.NFD.PropertiesString(string(r)).CCC())<<21 + int(r)
 }
 
-// unescapeRunes reads %E0%B8%AA, \u0e2a and &#3626; once.
+// thaiByte reads a byte of TIS-620, the old Thai encoding.
+func thaiByte(b byte) rune {
+	if b >= 0xa1 && b <= 0xda || b >= 0xdf && b <= 0xfb {
+		return 0x0e00 + rune(b) - 0xa0
+	}
+	return -1
+}
+
+// latinByte reads a byte of Latin-1.
+func latinByte(b byte) rune {
+	if b >= 0xa0 {
+		return rune(b)
+	}
+	return -1
+}
+
+type sizedRune struct {
+	r    rune // -1: no character
+	size int  // in bytes
+}
+
+// decodeBytes reads UTF-8. When most of the bytes are none, old reads each of them.
+func decodeBytes(buf []byte, old func(byte) rune) (out []sizedRune) {
+	good, bad := 0, 0
+	for i := 0; i < len(buf); {
+		r, n := utf8.DecodeRune(buf[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			r = -1
+			bad++
+		case n > 1:
+			good += n
+		}
+		out = append(out, sizedRune{r, n})
+		i += n
+	}
+	if bad <= good {
+		return out
+	}
+	single := make([]sizedRune, 0, len(buf))
+	for _, b := range buf {
+		r := rune(b)
+		if b >= utf8.RuneSelf {
+			if r = old(b); r < 0 {
+				return out
+			}
+		}
+		single = append(single, sizedRune{r, 1})
+	}
+	return single
+}
+
+// unescapeRunes reads one level of %E0%B8%AA, %u0E2A, \u0e2a, \u{e2a}, \xe0\xb8\xaa,
+// \\, &#3626; and &#3626.
 func unescapeRunes(in []foldedRune) (out []foldedRune, changed bool) {
-	hexAt := func(i, n int) (int64, bool) {
-		if i+n > len(in) {
+	at := func(i int) rune {
+		if i < len(in) {
+			return in[i].r
+		}
+		return -1
+	}
+	number := func(i, n, base int) (int64, bool) {
+		if n < 1 || n > 8 || i+n > len(in) {
 			return 0, false
 		}
 		var digits [8]byte
 		for k := range n {
 			r := in[i+k].r
-			if r >= utf8.RuneSelf || r == '+' || r == '-' || r == '_' {
+			if r >= utf8.RuneSelf || !alnum(r) {
 				return 0, false
 			}
 			digits[k] = byte(r)
 		}
-		v, err := strconv.ParseInt(string(digits[:n]), 16, 32)
+		v, err := strconv.ParseInt(string(digits[:n]), base, 64)
 		return v, err == nil
 	}
 	add := func(r rune, from, to int) {
 		out, changed = append(out, foldedRune{r, in[from].from, in[to-1].to}), true
 	}
 	out = make([]foldedRune, 0, len(in))
-	for i := 0; i < len(in); {
-		switch in[i].r {
-		case '%':
-			var buf []byte
-			for k := i; len(buf) < utf8.UTFMax && k < len(in) && in[k].r == '%'; k += 3 {
-				v, ok := hexAt(k+1, 2)
-				if !ok {
-					break
-				}
-				buf = append(buf, byte(v))
+	// Each returns how many characters it read at i, or 0.
+	bytesAt := func(i int, sign string, old func(byte) rune) int {
+		size := len(sign) + 2
+		var buf []byte
+		for k := i; at(k) == rune(sign[0]) && (len(sign) == 1 || at(k+1) == rune(sign[1])); k += size {
+			v, ok := number(k+len(sign), 2, 16)
+			if !ok {
+				break
 			}
-			if r, n := utf8.DecodeRune(buf); n > 0 && r != utf8.RuneError {
-				add(r, i, i+3*n)
-				i += 3 * n
-				continue
+			buf = append(buf, byte(v))
+		}
+		from := i
+		for _, c := range decodeBytes(buf, old) {
+			to := from + c.size*size
+			if c.r < 0 {
+				out = append(out, in[from:to]...)
+			} else {
+				add(c.r, from, to)
 			}
-		case '\\':
-			if i+1 < len(in) && in[i+1].r == 'u' {
-				if v, ok := hexAt(i+2, 4); ok {
-					n := 6
-					if v >= 0xd800 && v < 0xdc00 && i+7 < len(in) && in[i+6].r == '\\' && in[i+7].r == 'u' {
-						if low, ok := hexAt(i+8, 4); ok && low >= 0xdc00 && low < 0xe000 {
-							v, n = 0x10000+(v-0xd800)<<10+(low-0xdc00), 12
-						}
-					}
-					add(rune(v), i, i+n)
-					i += n
-					continue
-				}
-			}
-		case '&':
-			end := i + 1
-			for end < len(in) && end-i < 34 && in[end].r < utf8.RuneSelf && (alnum(in[end].r) || in[end].r == '#') {
-				end++
-			}
-			if end < len(in) && in[end].r == ';' && end > i+1 {
-				var raw strings.Builder
-				for _, f := range in[i : end+1] {
-					raw.WriteRune(f.r)
-				}
-				if text := html.UnescapeString(raw.String()); text != raw.String() {
-					for _, r := range text {
-						add(r, i, end+1)
-					}
-					i = end + 1
-					continue
-				}
+			from = to
+		}
+		return from - i
+	}
+	utf16At := func(i int) int {
+		v, ok := number(i+2, 4, 16)
+		if !ok {
+			return 0
+		}
+		n := 6
+		if v >= 0xd800 && v < 0xdc00 && at(i+6) == at(i) && at(i+7) == 'u' {
+			if low, ok := number(i+8, 4, 16); ok && low >= 0xdc00 && low < 0xe000 {
+				v, n = 0x10000+(v-0xd800)<<10+(low-0xdc00), 12
 			}
 		}
-		out = append(out, in[i])
-		i++
+		add(rune(v), i, i+n)
+		return n
+	}
+	codeAt := func(v int64, ok bool, i, n int) int {
+		if !ok || v == 0 || !utf8.ValidRune(rune(min(v, utf8.MaxRune+1))) {
+			return 0
+		}
+		add(rune(v), i, i+n)
+		return n
+	}
+	entityAt := func(i int) int {
+		end := i + 1
+		for end < len(in) && end-i < 34 && in[end].r < utf8.RuneSelf && (alnum(in[end].r) || in[end].r == '#') {
+			end++
+		}
+		if at(end) == ';' && end > i+1 {
+			var raw strings.Builder
+			for _, f := range in[i : end+1] {
+				raw.WriteRune(f.r)
+			}
+			if text := html.UnescapeString(raw.String()); text != raw.String() {
+				for _, r := range text {
+					add(r, i, end+1)
+				}
+				return end + 1 - i
+			}
+		}
+		if at(i+1) != '#' {
+			return 0
+		}
+		from, base, digits := i+2, 10, "0123456789"
+		if at(from) == 'x' || at(from) == 'X' {
+			from, base, digits = from+1, 16, "0123456789abcdefABCDEF"
+		}
+		n := 0
+		for n < 7 && from+n < len(in) && strings.ContainsRune(digits, in[from+n].r) {
+			n++
+		}
+		v, ok := number(from, n, base)
+		return codeAt(v, ok, i, from+n-i)
+	}
+	for i := 0; i < len(in); {
+		n := 0
+		switch next := at(i + 1); in[i].r {
+		case '%':
+			if next == 'u' {
+				n = utf16At(i)
+			} else {
+				n = bytesAt(i, "%", thaiByte)
+			}
+		case '\\':
+			switch {
+			case next == '\\':
+				add('\\', i, i+2)
+				n = 2
+			case next == 'x':
+				n = bytesAt(i, `\x`, latinByte)
+			case next == 'u' && at(i+2) == '{':
+				size := 0
+				for size < 7 && at(i+3+size) != '}' {
+					size++
+				}
+				v, ok := number(i+3, size, 16)
+				n = codeAt(v, ok && at(i+3+size) == '}', i, size+4)
+			case next == 'u':
+				n = utf16At(i)
+			}
+		case '&':
+			n = entityAt(i)
+		}
+		if n == 0 {
+			out = append(out, in[i])
+			n = 1
+		}
+		i += n
 	}
 	return out, changed
 }

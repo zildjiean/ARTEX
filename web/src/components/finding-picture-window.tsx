@@ -61,6 +61,8 @@ import type {
   PictureEdit,
   PictureState,
   PictureSuggestion,
+  PictureTextField,
+  PictureWordLeft,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -108,13 +110,14 @@ const TEXT_FIELDS: { field: keyof PictureTexts; label: string; max: number }[] =
   { field: "role", label: t("Account"), max: 60 },
 ];
 
+const fieldLabels = (fields: PictureTextField[]) =>
+  TEXT_FIELDS.filter(({ field }) => fields.includes(field)).map(({ label }) => label);
+
 /** Where a value that is hidden in the picture still stands, or may stand. */
 function stillShown(check: PictureCheck): string[] {
   const out: string[] = [];
-  const labels = (fields: string[]) =>
-    TEXT_FIELDS.filter(({ field }) => fields.includes(field))
-      .map(({ label }) => label)
-      .join(", ");
+  const labels = (fields: PictureTextField[]) => fieldLabels(fields).join(", ");
+  const kinds = (texts: FindingTextKind[]) => texts.map((kind) => TEXT_KINDS[kind]).join(", ");
   if (check.boxes_unsure) {
     out.push(
       t(
@@ -145,8 +148,30 @@ function stillShown(check: PictureCheck): string[] {
   if (check.texts_showing.length > 0) {
     out.push(
       t("A value you hid is still in these texts of the finding: {texts}", {
-        texts: check.texts_showing.map((kind) => TEXT_KINDS[kind]).join(", "),
+        texts: kinds(check.texts_showing),
       }),
+    );
+  }
+  if (check.steps_left.length > 0) {
+    out.push(
+      t("A value you hid is part of a longer word in these steps and stays there: {steps}", {
+        steps: check.steps_left.join(", "),
+      }),
+    );
+  }
+  if (check.texts_left.length > 0) {
+    out.push(
+      t("A value you hid is part of a longer word in these texts of the finding and stays there: {texts}", {
+        texts: kinds(check.texts_left),
+      }),
+    );
+  }
+  if (check.words_many > 0) {
+    out.push(
+      t(
+        "Your boxes cover {count} different words that the finding uses. A masked report loses all of them. Make the boxes smaller if they cover more than the secret.",
+        { count: check.words_many },
+      ),
     );
   }
   return out;
@@ -432,6 +457,64 @@ function Section({ title, action, children }: { title: string; action?: React.Re
   );
 }
 
+const JOINED = t(
+  "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.",
+);
+
+const isBoxOf = (word: PictureWordLeft) => (e: PictureEdit) =>
+  e.kind === "hide" && e.x === word.x && e.y === word.y && e.w === word.w && e.h === word.h;
+
+/** The words under the hide boxes that the texts still show. A box over one word alone hides it too. */
+function WordsLeft({ check, edits, onHide }: { check: PictureCheck; edits: PictureEdit[]; onHide: (word: PictureWordLeft) => void }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+      <h3 className="flex items-center gap-2 font-medium">
+        <TriangleAlertIcon className="size-4 shrink-0 text-amber-700 dark:text-amber-400" />
+        {t("Words that can still be read")}
+      </h3>
+      {check.words_joined ? <p>{JOINED}</p> : null}
+      <p>
+        {check.words_left.length > 0
+          ? t(
+              "If one of these is secret, hide it too. It is then replaced everywhere. If a name is cut into parts, draw one box over the whole name.",
+            )
+          : t("None of them stands alone in the texts now. A text that is written later can still have one.")}
+      </p>
+      <ul className="flex max-h-60 flex-col gap-2 overflow-y-auto">
+        {check.words_left.map((word) => (
+          <li key={word.text} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="me-auto min-w-0 wrap-anywhere">
+              <bdi className="font-medium">{word.text}</bdi>
+              <span className="block text-muted-foreground text-xs">
+                {[
+                  ...fieldLabels(word.fields),
+                  ...(word.steps.length > 0 ? [t("Steps {steps}", { steps: word.steps.join(", ") })] : []),
+                  ...word.texts.map((kind) => TEXT_KINDS[kind]),
+                ].join(" · ")}
+              </span>
+            </span>
+            {word.w === 0 ? (
+              <span className="text-xs">{t("Change this text yourself")}</span>
+            ) : edits.some(isBoxOf(word)) ? (
+              <span className="text-xs">{t("Hidden when you save")}</span>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t("Hide this word too: {word}", { word: word.text })}
+                onClick={() => onHide(word)}
+              >
+                <EyeOffIcon data-icon="inline-start" />
+                {t("Hide this word too")}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function PictureWindow({
   picture,
   number,
@@ -498,7 +581,15 @@ export function PictureWindow({
         return;
       }
       toast.success(next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report"));
+      if (next === "checked" && saved.check.words_left.length > 0) {
+        // The window stays, with all warnings in it: here a person can hide them.
+        setCheck(saved.check);
+        setLooked(false);
+        dispatch({ type: "loaded", check: saved.check });
+        return;
+      }
       for (const warning of stillShown(saved.check)) toast.warning(warning, { duration: 15_000 });
+      if (next === "checked" && saved.check.words_joined) toast.warning(JOINED, { duration: 15_000 });
       onClose();
     } catch (e) {
       if (e instanceof PictureConflictError) setConflict(e.current);
@@ -676,6 +767,13 @@ export function PictureWindow({
           <div className="flex min-w-0 flex-col gap-5">
             {canEdit && check ? (
               <>
+                {check.words_joined || check.words_left.length > 0 ? (
+                  <WordsLeft
+                    check={check}
+                    edits={state.edits}
+                    onHide={({ x, y, w, h }) => dispatch({ type: "added", size, edit: { kind: "hide", x, y, w, h } })}
+                  />
+                ) : null}
                 <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <p>

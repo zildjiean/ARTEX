@@ -13,9 +13,27 @@ import (
 // words of them. What does not fit well into one of these is hidden too, and Unsure
 // tells the person to look: a box that cuts a word or lies on no known text, and a
 // long run of a script without spaces, where nothing says which part is the name.
+//
+// Joined: a box covers several words of the page that are written together. They are
+// hidden together only, because one of them may be an ordinary word. PartsLeft says
+// where one of them still stands.
 type HiddenValues struct {
 	Phrases, Words []string
 	Unsure         bool
+	Joined         bool
+	runs           []wordRun
+}
+
+// wordRun are the words of the page under a box between two spaces.
+type wordRun struct {
+	parts []wordPart
+	// ending: these are the letters of one Korean word, and it may end in a particle.
+	ending bool
+}
+
+type wordPart struct {
+	db.PictureWord
+	boxes []int // that cover it, each by itself
 }
 
 // maxNameLength is the number of letters above which such a run is hardly one name.
@@ -31,7 +49,7 @@ var (
 func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 	out := HiddenValues{Unsure: db.PictureTextCut(words) && slices.ContainsFunc(edits, func(e db.PictureEdit) bool { return e.Kind == db.EditHide })}
 	touched := make([]bool, len(edits))
-	covered := func(w db.PictureWord) (yes bool) {
+	covered := func(w db.PictureWord) (yes bool, boxes []int) {
 		cut := false
 		for i, e := range edits {
 			if e.Kind != db.EditHide || w.W <= 0 || w.H <= 0 {
@@ -52,45 +70,65 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 				}
 			case across*down >= .4:
 				yes, touched[i] = true, true
+				boxes = append(boxes, i)
 				cut = cut || across < .75 && strings.ContainsFunc(w.Text, db.UnspacedScript)
 			case across >= .2 && down >= .4 || x*y*2 >= e.W*e.H:
 				touched[i], cut = true, true
 			}
 		}
 		out.Unsure = out.Unsure || cut || yes && utf8.RuneCountInString(w.Text) >= db.MaxPictureWordLength
-		return yes
+		return yes, boxes
 	}
+	type value struct {
+		list *[]string
+		s    string
+	}
+	known := map[value]bool{}
 	add := func(list *[]string, s string) {
-		if !slices.Contains(*list, s) {
+		if !known[value{list, s}] {
+			known[value{list, s}] = true
 			*list = append(*list, s)
 		}
 	}
 	for _, w := range words {
-		if w.Field != "" && covered(w) && w.Text != "" {
+		if w.Field == "" {
+			continue
+		}
+		if yes, _ := covered(w); yes && w.Text != "" {
 			out.addPhrase(w.Text, add)
+			// The page does not say where a word in a field stands.
+			if fields := strings.Fields(w.Text); len(fields) > 1 {
+				for _, f := range fields {
+					out.runs = append(out.runs, wordRun{parts: []wordPart{{PictureWord: db.PictureWord{Text: f}}}})
+				}
+			}
 		}
 	}
 	for _, b := range textBlocks(words) {
-		phrase, run := "", ""
-		var runs []string
+		phrase := ""
+		var run []wordPart
+		var runs [][]wordPart
 		endRun := func() {
-			if run != "" {
+			if len(run) > 0 {
 				runs = append(runs, run)
 			}
-			run = ""
+			run = nil
 		}
 		end := func() {
 			endRun()
 			if phrase != "" {
 				out.addPhrase(phrase, add)
 				for _, r := range runs {
-					out.addWord(r, len(runs) == 1, add)
+					out.addWord(textOf(r), len(runs) == 1, add)
+					out.addPicked(r, add)
+					out.runs = append(out.runs, wordRun{parts: r})
 				}
 			}
 			phrase, runs = "", nil
 		}
 		for _, w := range b.words {
-			if !covered(w) {
+			yes, boxes := covered(w)
+			if !yes {
 				end()
 				continue
 			}
@@ -101,17 +139,81 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 				}
 			}
 			phrase += w.Text
-			run += w.Text
+			run = append(run, wordPart{w, boxes})
 		}
 		end()
 	}
 	for i, e := range edits {
 		out.Unsure = out.Unsure || e.Kind == db.EditHide && !touched[i]
 	}
+	out.runs = slices.DeleteFunc(out.runs, func(r wordRun) bool {
+		n, left := 0, false
+		for _, p := range r.parts {
+			if s := strings.TrimFunc(p.Text, func(r rune) bool { return !partOfWord(r) }); s != "" {
+				n++
+				left = left || !formOfAddress(s) && !known[value{&out.Words, s}] && !known[value{&out.Phrases, s}]
+			}
+		}
+		out.Joined = out.Joined || left && n > 1
+		return !left
+	})
+	for _, w := range out.Words {
+		out.addKorean(w)
+	}
 	longFirst := func(a, b string) int { return len(b) - len(a) }
 	slices.SortStableFunc(out.Phrases, longFirst)
 	slices.SortStableFunc(out.Words, longFirst)
 	return out
+}
+
+func textOf(parts []wordPart) string {
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(p.Text)
+	}
+	return b.String()
+}
+
+// addPicked takes the words that a box covers by itself inside a longer run: with a
+// second box over the name alone a person says which of the words is the secret.
+func (v *HiddenValues) addPicked(run []wordPart, add addValue) {
+	if len(run) < 2 {
+		return
+	}
+	var boxes []int
+	for _, p := range run {
+		boxes = append(boxes, p.boxes...)
+	}
+	slices.Sort(boxes)
+	for _, box := range slices.Compact(boxes) {
+		for i := 0; i < len(run); i++ {
+			j := i
+			for j < len(run) && slices.Contains(run[j].boxes, box) {
+				j++
+			}
+			if j > i && j-i < len(run) {
+				v.addWord(textOf(run[i:j]), true, add)
+			}
+			i = max(i, j)
+		}
+	}
+}
+
+// addKorean: the browser does not part a name from the particle after it, as in 김철수는.
+func (v *HiddenValues) addKorean(word string) {
+	letters := []rune(word)
+	if len(letters) < 3 || len(letters) > maxNameLength || slices.ContainsFunc(letters, func(r rune) bool { return !unicode.Is(unicode.Hangul, r) }) {
+		return
+	}
+	run := wordRun{ending: true}
+	for _, r := range letters {
+		run.parts = append(run.parts, wordPart{PictureWord: db.PictureWord{Text: string(r)}})
+	}
+	v.runs = append(v.runs, run)
+}
+
+func formOfAddress(s string) bool {
+	return slices.Contains(titlesBefore, s) || slices.Contains(titlesAfter, s) || slices.Contains(titlesBefore, s+".")
 }
 
 type addValue func(list *[]string, s string)
@@ -147,7 +249,7 @@ func (v *HiddenValues) addWord(s string, alone bool, add addValue) {
 		}
 		return
 	}
-	if slices.Contains(titlesBefore, s) || slices.Contains(titlesAfter, s) || slices.Contains(titlesBefore, s+".") {
+	if formOfAddress(s) {
 		if alone {
 			add(&v.Words, s)
 		}
@@ -212,9 +314,10 @@ func unspacedWord(s string) bool {
 
 // List has each phrase and word once, the longest first. It is never nil.
 func (v HiddenValues) List() []string {
-	out := []string{}
+	out, known := []string{}, map[string]bool{}
 	for _, s := range slices.Concat(v.Phrases, v.Words) {
-		if !slices.Contains(out, s) {
+		if !known[s] {
+			known[s] = true
 			out = append(out, s)
 		}
 	}
@@ -232,10 +335,19 @@ func hiddenForms(values []string) []db.HiddenForm {
 
 // Hide replaces the hidden values, and everything that looks like personal data
 // or a secret, in a text that goes with the copy.
-func (v HiddenValues) Hide(s string) string {
+func (v HiddenValues) Hide(s string) string { return hidePatterns(v.replacer()(s)) }
+
+// replacer replaces the hidden values only, as a masked report does with the texts of
+// the finding.
+func (v HiddenValues) replacer() func(string) string {
+	forms := hiddenForms(v.List())
+	return func(s string) string { return replaceForms(s, forms) }
+}
+
+func replaceForms(s string, forms []db.HiddenForm) string {
 	text := db.FoldText(s)
 	var places [][2]int
-	for _, form := range hiddenForms(v.List()) {
+	for _, form := range forms {
 		places = append(places, text.Find(form)...)
 	}
 	slices.SortFunc(places, func(a, b [2]int) int { return a[0] - b[0] })
@@ -249,20 +361,29 @@ func (v HiddenValues) Hide(s string) string {
 		out.WriteString(s[last:from] + hiddenText)
 		last = to
 	}
-	return hidePatterns(out.String() + s[last:])
+	return out.String() + s[last:]
+}
+
+// notable leaves the small words of a longer phrase out.
+func (v HiddenValues) notable() []string {
+	values := slices.Clone(v.Phrases)
+	for _, w := range v.Words {
+		if !smallWord(w) {
+			values = append(values, w)
+		}
+	}
+	return values
+}
+
+func smallWord(s string) bool {
+	return db.TextLength(s) <= 3 && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsLower(r) })
 }
 
 // ShownIn returns a test whether a text still shows a hidden value, by the rule that
 // Hide has. The small words of a longer phrase, as in "the order of", do not count:
 // nearly every text has them.
 func (v HiddenValues) ShownIn() func(string) bool {
-	values := slices.Clone(v.Phrases)
-	for _, w := range v.Words {
-		if db.TextLength(w) > 3 || strings.ContainsFunc(w, func(r rune) bool { return !unicode.IsLower(r) }) {
-			values = append(values, w)
-		}
-	}
-	forms := hiddenForms(values)
+	forms := hiddenForms(v.notable())
 	return func(s string) bool {
 		text := db.FoldText(s)
 		return slices.ContainsFunc(forms, func(form db.HiddenForm) bool { return len(text.Find(form)) > 0 })
@@ -271,11 +392,123 @@ func (v HiddenValues) ShownIn() func(string) bool {
 
 // LeftIn reports whether a text of the copy still has a hidden value inside a longer
 // word. It stays there, because "Ann" is not hidden in "Annual": a person must look.
-func (v HiddenValues) LeftIn(s string) bool {
-	text := db.FoldText(s)
-	return slices.ContainsFunc(v.List(), func(value string) bool {
-		return db.TextLength(value) >= 3 && slices.ContainsFunc(db.HiddenForms(value), func(form db.HiddenForm) bool { return len(text.FindInside(form)) > 0 })
-	})
+func (v HiddenValues) LeftIn(s string) bool { return leftIn(v.List())(s) }
+
+func leftIn(values []string) func(string) bool {
+	forms := hiddenForms(slices.DeleteFunc(slices.Clone(values), func(s string) bool {
+		return db.TextLength(s) < 2 || utf8.RuneCountInString(s) < 3 // with the vowels of Hindi, which are marks
+	}))
+	return func(s string) bool {
+		text := db.FoldText(s)
+		return slices.ContainsFunc(forms, func(form db.HiddenForm) bool { return len(text.FindInside(form)) > 0 })
+	}
+}
+
+// LeftWord is a word under a hide box that is not hidden by itself, with its place on
+// the picture. W is 0 when a box over that place would not hide the word alone.
+type LeftWord struct {
+	Text string `json:"text"`
+	X    int    `json:"x"`
+	Y    int    `json:"y"`
+	W    int    `json:"w"`
+	H    int    `json:"h"`
+}
+
+// commonHan are words of one character that nearly every text has.
+const commonHan = "的了是在和與与有不為为"
+
+func oneLetter(s string) bool { return db.TextLength(s) == 1 && !strings.Contains(commonHan, s) }
+
+// partsLeft returns a function that finds the words of the runs in a text in which the
+// hidden values are replaced already. Single letters that stand together there are one
+// word: the browser cuts a name that it does not know.
+func (v HiddenValues) partsLeft() func(string) []LeftWord {
+	forms := map[string][]db.HiddenForm{}
+	return func(s string) (out []LeftWord) {
+		text := db.FoldText(s)
+		has := func(s string) bool {
+			f, ok := forms[s]
+			if !ok {
+				f = db.HiddenForms(s)
+				forms[s] = f
+			}
+			return slices.ContainsFunc(f, func(form db.HiddenForm) bool { return len(text.Find(form)) > 0 })
+		}
+		for _, run := range v.runs {
+			for i := 0; i < len(run.parts) && (i == 0 || !run.ending); i++ {
+				if !strings.ContainsFunc(run.parts[i].Text, partOfWord) {
+					continue
+				}
+				end, word := i, ""
+				for s := ""; end < len(run.parts) && (end == i || run.ending || oneLetter(run.parts[end-1].Text) && oneLetter(run.parts[end].Text)) && has(s+run.parts[end].Text); end++ {
+					s += run.parts[end].Text
+					word = s
+				}
+				word = strings.TrimFunc(word, func(r rune) bool { return !partOfWord(r) })
+				switch {
+				case word == "" || formOfAddress(word) || smallWord(word) && !strings.ContainsFunc(word, db.UnspacedScript):
+					continue
+				case run.ending && len(run.parts)-end > 3: // too long for a particle
+					continue
+				case strings.ContainsFunc(word, db.UnspacedScript):
+					if !unspacedWord(word) || strings.Contains(commonHan, word) {
+						continue
+					}
+				case !spacedWord(word):
+					continue
+				}
+				box := rect(run.parts[i].PictureWord)
+				oneLine := !run.ending
+				for _, p := range run.parts[i:end] {
+					oneLine = oneLine && p.W > 0 && abs(p.Y-run.parts[i].Y) < max(4, p.H/2)
+					box = union(box, rect(p.PictureWord))
+				}
+				w := LeftWord{Text: word}
+				if oneLine {
+					w.X, w.Y, w.W, w.H = box.X, box.Y, box.W, box.H
+				}
+				if !slices.ContainsFunc(out, func(o LeftWord) bool { return o.Text == w.Text }) {
+					out = append(out, w)
+				}
+				i = end - 1
+			}
+		}
+		return out
+	}
+}
+
+// TextReview is what a person has to look at in one text of the finding or the copy.
+type TextReview struct {
+	Shown bool       // it has a hidden value, which a masked report replaces
+	Left  bool       // a hidden value stays inside a longer word
+	Parts []LeftWord // words under a box that stay
+}
+
+// Reviewer returns the test for the texts of a finding.
+func (v HiddenValues) Reviewer() func(string) TextReview {
+	replace, shown, left, parts := v.replacer(), v.ShownIn(), leftIn(v.notable()), v.partsLeft()
+	return func(s string) TextReview {
+		masked := replace(s)
+		return TextReview{Shown: shown(s), Left: left(masked), Parts: parts(masked)}
+	}
+}
+
+// ManyWords is the number of hidden words from which on a report loses its sense.
+const ManyWords = 8
+
+// WordsIn counts the single hidden words that stand in one of the texts, and so go
+// out of a masked report.
+func (v HiddenValues) WordsIn(texts []string) (n int) {
+	folded := make([]db.FoldedText, len(texts))
+	for i, s := range texts {
+		folded[i] = db.FoldText(s)
+	}
+	for _, w := range v.Words {
+		if slices.ContainsFunc(folded, func(t db.FoldedText) bool { return t.Has(w) }) {
+			n++
+		}
+	}
+	return n
 }
 
 // CutFrom reports whether hiding a very short value of a script without spaces took
