@@ -37,6 +37,10 @@ function setupProblem(status: SharedBrowserStatus | undefined): string {
     return t(
       'Not available: the MCP server "browser" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.',
     );
+  if (status.unguarded)
+    return t(
+      "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.",
+    );
   return "";
 }
 
@@ -75,7 +79,7 @@ export function TaskBrowserField({
       </div>
       <p id="task-use-browser-note" className="text-muted-foreground text-xs">
         {t(
-          "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.",
+          "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.",
         )}
       </p>
       {problem && <p className="text-amber-600 text-xs dark:text-amber-400">{problem}</p>}

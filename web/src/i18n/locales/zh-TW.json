@@ -3123,10 +3123,11 @@
   "Remove step {n}": "移除步驟 {n}",
   "What to do": "要做什麼",
   "Request or command, and the key response": "請求或命令，以及關鍵回應",
+  "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.": "無法使用：流量捕獲已關閉且未強制使用沙箱，因此封鎖規則和網路目標審批門禁不會作用於頁面載入的內容。請開啟流量捕獲，或設定 ARTEX_SANDBOX=required。",
   "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "無法使用：此伺服器未開啟共用瀏覽器。請設定 ARTEX_SHARED_BROWSER=true 並重新啟動。",
   "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "無法使用：MCP 伺服器「browser」（Playwright MCP）已關閉，或沒有智能體可見。請在 MCP 中開啟，並設為對 Worker 可見。",
   "Use browser": "使用瀏覽器",
-  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "預設關閉。開啟後，此任務的代理會在共用瀏覽器中開啟頁面，你可以觀看並接管。同一時間只有一個任務擁有瀏覽器，其他任務會在沒有瀏覽器的情況下繼續。沙箱模式下必須開啟網路目標閘門。之後可在任務總覽中變更。",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.": "預設關閉。開啟後，此任務的代理會在共用瀏覽器中開啟頁面，你可以觀看並接管。同一時間只有一個任務擁有瀏覽器，其他任務會在沒有瀏覽器的情況下繼續。開啟網路目標審批門禁時，封鎖規則也適用於頁面載入的內容；針對 URL 的規則僅在流量捕獲開啟時適用。之後可在任務總覽中變更。",
   "Off: agents of this task get no shared browser.": "關閉：此任務的代理不會取得共用瀏覽器。",
   "On: the next agent run of this task that finds the browser free gets it.": "開啟：此任務下一次執行時若瀏覽器空閒即可取得。",
   "The browser is open with the profile of this task.": "瀏覽器正以此任務的設定檔開啟。",
@@ -3371,5 +3372,9 @@
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "沒有由人設定範圍的未完成任務。設定此類範圍或任務結束後即解決",
   "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "提到了 ARTEX 無法識別的主機的工作。名稱更正或移除後即解決",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "未繫結流量且不指向任何已記錄主機的發現。僅關閉發現並不夠：請繫結其流量，或在試執行表格中選擇“允許刪除”",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "請在“總覽”中手動新增範圍、等待任務結束，或刪除該任務。僅有關鍵詞不夠。由智慧體填寫的範圍或公司規則，以及早於此版本的公司規則，在您親自新增相同內容後才算數。"
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "請在“總覽”中手動新增範圍、等待任務結束，或刪除該任務。僅有關鍵詞不夠。由智慧體填寫的範圍或公司規則，以及早於此版本的公司規則，在您親自新增相同內容後才算數。",
+  "View default": "檢視預設值",
+  "Full text": "全文",
+  "The saved prompt is the built-in default.": "已儲存的提示詞就是內建預設值。",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "紅色：僅在已儲存的提示詞中。綠色：僅在內建預設值中。"
 }

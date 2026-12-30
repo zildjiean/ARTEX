@@ -62,6 +62,10 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, 409, "\"Use browser\" is off for this task")
 					return
 				}
+				if s.browser.unguarded() {
+					writeErr(w, 409, sharedBrowserUnguarded)
+					return
+				}
 				scope = fmt.Sprintf("task-%d", req.TaskID)
 				taskID = fmt.Sprint(req.TaskID)
 			case strings.TrimSpace(req.SessionID) != "":

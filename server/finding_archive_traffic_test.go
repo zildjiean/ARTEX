@@ -3,8 +3,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -81,6 +87,78 @@ func TestArchiveKeepsTheRequestsThatStepsAndPicturesName(t *testing.T) {
 	}
 	if slices.Contains(got, "0c-nobody") {
 		t.Error("the archive took a request that nothing names")
+	}
+}
+
+// One original that is gone must not keep its whole task from being archived.
+func TestArchiveGoesOnWithoutAMissingPicture(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	ctx := t.Context()
+	store := s.evidenceStore()
+	var pics []*db.FindingPicture
+	for i := range 2 {
+		p, err := store.SavePicture(ctx, db.FindingPicture{FindingID: &f.FindingID, Source: db.PictureByOperator}, smallPNG(t, 40+i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pics = append(pics, p)
+	}
+	file := func(p *db.FindingPicture) string { return filepath.Join(store.Dir, "pictures", p.SHA256+".png") }
+	if err := os.Remove(file(pics[0])); err != nil {
+		t.Fatal(err)
+	}
+	task := findingTaskID(t, s, f.FindingID)
+	s.ctx = context.Background()
+	if err := s.m.SetTaskPaused(strconv.FormatInt(task, 10), true); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.m.pg.QueueTaskArchive(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+	var state, warnings string
+	if err := s.m.pg.QueryRow(`SELECT state,warnings::text FROM task_archives WHERE id=$1`, job.ID).Scan(&state, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	if state != db.ArchiveReady || !strings.Contains(warnings, fmt.Sprintf("pictures: %d", pics[0].ID)) {
+		t.Fatalf("state %s, warnings %s", state, warnings)
+	}
+	if err := os.Remove(file(pics[1])); err != nil { // as the clean-up does after a day
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.QueueTaskArchiveRestore(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runOneTaskArchiveJob(); err != nil {
+		t.Fatal(err)
+	}
+	back, err := s.m.pg.ListFindingPictures(ctx, f.FindingID)
+	if err != nil || len(back) != 2 {
+		t.Fatalf("%d pictures are back, %v", len(back), err)
+	}
+	if r, err := store.OpenPicture(pics[1]); err != nil {
+		t.Error("the picture with its file is not back:", err)
+	} else {
+		r.Close()
+	}
+	if _, err := store.OpenPicture(pics[0]); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the missing original:", err)
+	}
+	// A changed original is no missing one, and neither is a store that is away.
+	if err := os.WriteFile(file(pics[1]), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CopyPictures(back, t.TempDir()); err == nil {
+		t.Error("a changed original was left out without an error")
+	}
+	if err := os.RemoveAll(filepath.Join(store.Dir, "pictures")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CopyPictures(back, t.TempDir()); err == nil {
+		t.Error("the whole folder is gone, and the archive would go on")
 	}
 }
 

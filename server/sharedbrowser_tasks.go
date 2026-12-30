@@ -1,11 +1,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Only a task whose option "Use browser" is on may drive the shared browser. There
@@ -42,6 +47,11 @@ func (b *sharedBrowser) taskWants(id int64) bool {
 	info, ok := b.cfg.Task(id)
 	return ok && info.On
 }
+
+// sharedBrowserUnguarded is why a task gets no browser at all in that state.
+const sharedBrowserUnguarded = "\"Use browser\" does not start while traffic capture is off and the sandbox is not required: block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required."
+
+func (b *sharedBrowser) unguarded() bool { return b.cfg.Unguarded != nil && b.cfg.Unguarded() }
 
 // TakeTurn reserves the browser for a starting run of the task. It is false, and
 // the task waits, while another task drives the browser, got it a moment ago, or
@@ -92,6 +102,9 @@ func (b *sharedBrowser) TaskGate(id int64) string {
 	if !b.taskWants(id) {
 		return "The operator turned the browser off for this task. Continue with work that does not need the browser."
 	}
+	if b.unguarded() {
+		return sharedBrowserUnguarded
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn != nil && b.profileScope != taskProfileScope(id) {
@@ -101,6 +114,28 @@ func (b *sharedBrowser) TaskGate(id int64) string {
 	return ""
 }
 
+// taskMCP is the browser server for a run of a task that wants the browser: the
+// shared one, the private headless one while another task has it, or nil for none.
+// shared tells which, and revoke ends the access of the run.
+func (b *sharedBrowser) taskMCP(ctx context.Context, m *db.MCPServer, ri agent.RunInfo, holder string) (dial *db.MCPServer, shared bool, revoke func()) {
+	if b.unguarded() {
+		// No private browser instead: it would be just as unguarded.
+		log.Printf("[browser] task %d gets no browser: %s", ri.TaskID, sharedBrowserUnguarded)
+		return nil, false, nil
+	}
+	if !b.TakeTurn(ri.TaskID) {
+		if b.cfg.Headed || agent.SandboxRequired() {
+			return nil, false, nil // another task has the browser: no private one instead
+		}
+		return m, false, nil
+	}
+	dial, shared, revoke = prepareSharedBrowserMCP(ctx, b, m, ri, holder)
+	if !shared {
+		b.DropTurn(ri.TaskID)
+	}
+	return dial, shared, revoke
+}
+
 func taskProfileScope(id int64) string { return fmt.Sprintf("task-%d", id) }
 
 // Status is the snapshot the live view renders, with the task that has the browser
@@ -108,6 +143,7 @@ func taskProfileScope(id int64) string { return fmt.Sprintf("task-%d", id) }
 func (b *sharedBrowser) Status() SharedBrowserStatus {
 	st := b.snapshot()
 	st.WaitingTasks = []SharedBrowserTaskRef{}
+	st.Unguarded = b.unguarded()
 	if b.cfg.Task == nil {
 		return st
 	}

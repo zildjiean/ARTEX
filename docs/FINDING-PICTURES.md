@@ -61,7 +61,9 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
 - A task archive takes the request that a picture or a step names along by its id, also of a host that does not
   belong to the task.
 - A task archive takes rows and files along, and a restore checks the hash. Older archives restore without
-  pictures.
+  pictures. An original that is gone from the disk does not stop the archive: the rest is archived, and the
+  warnings of the archive and the activity after a restore name its picture. An original that was changed, or a
+  picture folder that is not there at all, does stop it.
 - The check of a person: `xfinit_finding_picture_checks`, one row per picture, with the copy in it. The time
   of the check and the date the original goes stand in `xfinit_finding_pictures`.
 

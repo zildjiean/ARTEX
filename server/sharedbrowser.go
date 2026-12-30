@@ -92,6 +92,9 @@ type sharedBrowserConfig struct {
 	// TaskProxy creates a loopback browser proxy dedicated to one task. Nil
 	// keeps the previous static-proxy behavior (tests/operator-only setups).
 	TaskProxy func(taskID string) (*traffic.BrowserProxy, error)
+	// Unguarded reports that a task's browser would run without its block rules and
+	// its gate (browserUnguarded). Nil: never (tests).
+	Unguarded func() bool
 	// Task tells whether a task may use the browser (sharedbrowser_tasks.go).
 	// Nil allows every run (tests).
 	Task func(taskID int64) (sharedBrowserTask, bool)
@@ -149,6 +152,8 @@ type SharedBrowserStatus struct {
 	WaitingTasks []SharedBrowserTaskRef `json:"waiting_tasks"`
 	// MCPReady: the browser MCP server exists and is enabled. Only in GET status.
 	MCPReady bool `json:"mcp_ready"`
+	// Unguarded: no task gets a browser (sharedBrowserUnguarded).
+	Unguarded bool `json:"unguarded,omitempty"`
 }
 
 // sharedBrowser owns the Chromium process, the DevTools connection, the
@@ -456,6 +461,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 		if b.cfg.TaskProxy == nil {
 			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task proxy factory")
 		}
+	}
+	if taskID != "" && b.unguarded() {
+		return errors.New(sharedBrowserUnguarded)
 	}
 	if taskID == "" || b.cfg.TaskProxy == nil {
 		return b.Ensure(ctx, scope, proxy, caCertPath, holder)

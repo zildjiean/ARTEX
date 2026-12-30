@@ -591,3 +591,30 @@ func TestPinUsedRecordsEffectiveNameOnly(t *testing.T) {
 		t.Fatalf("rows %v, target %+v; want a name-only first use", got, g.store.logged[0].Audit.Targets[0])
 	}
 }
+
+// CheckURLRules holds the URL rules of a gated scope against one request of a page.
+func TestCheckURLRules(t *testing.T) {
+	t.Parallel()
+	g := newGate(t)
+	g.store.rules = []db.AssetInterceptRule{{Kind: "fuzzy_url", Pattern: "/blocked/", Action: "block", Enabled: true}}
+	on := TargetScope{TaskID: "7", Enabled: func() bool { return true }, Interceptor: g.ic}
+	off := on
+	off.Enabled = func() bool { return false }
+	const blocked = "https://shop.example.com/blocked/admin"
+	if err := CheckURLRules(t.Context(), on, "Browser", "https://shop.example.com/"); err != nil {
+		t.Errorf("another path: %v", err)
+	}
+	if err := CheckURLRules(t.Context(), off, "Browser", blocked); err != nil || len(g.store.logged) != 0 {
+		t.Errorf("gate off: %v, %d rows", err, len(g.store.logged))
+	}
+	if err := CheckURLRules(t.Context(), on, "Browser", blocked); err == nil || !strings.Contains(err.Error(), TargetRuleBlocked) {
+		t.Errorf("blocked path: %v", err)
+	}
+	if len(g.store.logged) != 1 || g.store.logged[0].Audit.Targets[0].Host != "shop.example.com" {
+		t.Errorf("log of the gate: %+v", g.store.logged)
+	}
+	g.store.fail = map[string]error{"BlockRules": errors.New("down")}
+	if err := CheckURLRules(t.Context(), on, "Browser", "https://shop.example.com/"); err == nil || !strings.Contains(err.Error(), TargetGateUnavailable) {
+		t.Errorf("rules that cannot be read let the request pass: %v", err)
+	}
+}

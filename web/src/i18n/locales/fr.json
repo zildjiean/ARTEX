@@ -3123,10 +3123,11 @@
   "Remove step {n}": "Supprimer l'étape {n}",
   "What to do": "Action",
   "Request or command, and the key response": "Requête ou commande, et l'essentiel de la réponse",
+  "Not available: traffic capture is off and the sandbox is not required, so block rules and the network target gate would not hold for what a page loads. Turn traffic capture on, or set ARTEX_SANDBOX=required.": "Indisponible : la capture du trafic est désactivée et le sandbox n’est pas obligatoire ; les règles de blocage et le contrôle des cibles réseau ne vaudraient donc pas pour ce qu’une page charge. Activez la capture du trafic ou définissez ARTEX_SANDBOX=required.",
   "Not available: the shared browser is off on this server. Set ARTEX_SHARED_BROWSER=true and restart.": "Indisponible : le navigateur partagé est désactivé sur ce serveur. Définissez ARTEX_SHARED_BROWSER=true et redémarrez.",
   "Not available: the MCP server \"browser\" (Playwright MCP) is off, or no agent sees it. Turn it on under MCP and make it visible to the Worker.": "Indisponible : le serveur MCP « browser » (Playwright MCP) est désactivé ou aucun agent ne le voit. Activez-le sous MCP et rendez-le visible pour le Worker.",
   "Use browser": "Utiliser le navigateur",
-  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. In sandbox mode the network target gate must be on. You can change this later on the task overview.": "Désactivé par défaut. Une fois activé, les agents de cette tâche ouvrent les pages dans le navigateur partagé, que vous pouvez observer et reprendre en main. Une seule tâche a le navigateur à la fois ; les autres continuent sans lui. En mode sandbox, le contrôle des cibles réseau doit être activé. Vous pouvez modifier ce choix plus tard dans l’aperçu de la tâche.",
+  "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.": "Désactivé par défaut. Une fois activé, les agents de cette tâche ouvrent les pages dans le navigateur partagé, que vous pouvez observer et reprendre en main. Une seule tâche a le navigateur à la fois ; les autres continuent sans lui. Lorsque le contrôle des cibles réseau est activé, les règles de blocage valent aussi pour ce qu’une page charge ; les règles sur une URL, seulement tant que la capture du trafic est activée. Vous pouvez modifier ce choix plus tard dans l’aperçu de la tâche.",
   "Off: agents of this task get no shared browser.": "Désactivé : les agents de cette tâche n’obtiennent pas le navigateur partagé.",
   "On: the next agent run of this task that finds the browser free gets it.": "Activé : la prochaine exécution de cette tâche qui trouve le navigateur libre l’obtient.",
   "The browser is open with the profile of this task.": "Le navigateur est ouvert avec le profil de cette tâche.",
@@ -3371,5 +3372,9 @@
   "Unfinished tasks without a scope set by a person": "Tâches non terminées sans périmètre défini par une personne",
   "Work that names a host ARTEX cannot read": "Travaux qui citent un hôte qu'ARTEX ne peut pas lire",
   "Findings without bound traffic that lead to no recorded host": "Constats sans trafic lié qui ne mènent à aucun hôte enregistré",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Ajoutez un périmètre à la main sous Vue d'ensemble, attendez la fin de la tâche ou supprimez-la. Un mot-clé ne suffit pas, et un périmètre saisi par un agent compte dès que vous ajoutez le même vous-même."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Ajoutez un périmètre à la main sous Vue d'ensemble, attendez la fin de la tâche ou supprimez-la. Un mot-clé ne suffit pas, et un périmètre saisi par un agent compte dès que vous ajoutez le même vous-même.",
+  "View default": "Voir la valeur par défaut",
+  "Full text": "Texte intégral",
+  "The saved prompt is the built-in default.": "Le prompt enregistré est la valeur par défaut intégrée.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Rouge : uniquement dans le prompt enregistré. Vert : uniquement dans la valeur par défaut intégrée."
 }

@@ -142,20 +142,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						continue
 					}
 					var revoke func()
-					if browser.TakeTurn(browserRunInfo.TaskID) {
-						dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
-						if !shared {
-							browser.DropTurn(browserRunInfo.TaskID)
-						}
-					} else if browser.cfg.Headed || agent.SandboxRequired() {
-						dial = nil // another task has the browser: no private one instead
-					}
+					dial, shared, revoke = browser.taskMCP(ctx, m, browserRunInfo, browserHolder)
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
 					if dial == nil {
-						// Explicit headed configuration or required-sandbox shared-browser
-						// preparation failed; do not fall back to the stock headless browser MCP.
+						// Headed or sandboxed and no shared browser, or nothing to guard it
+						// (taskMCP): no stock headless browser MCP instead.
 						continue
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
