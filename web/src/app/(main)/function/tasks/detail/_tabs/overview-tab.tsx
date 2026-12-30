@@ -1820,9 +1820,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
 
   async function toggle(r: AssetInterceptRule) {
     dispatch({ type: "ruleToggled", id: r.id });
+    dispatch({ type: "request/errorCleared", key: "save" });
     try {
       await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } catch {
+    } catch (e) {
+      if (taskIdRef.current !== taskId) return;
+      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
       await load();
     }
   }

@@ -86,6 +86,16 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: read scope: %w", id, err)
 		}
+		// The scope leaves out an allow rule that cannot be read, so report it here.
+		_, allow, err := pg.Assets().TaskInterceptRulesSplit(id)
+		if err != nil {
+			return EgressGuardScope{}, fmt.Errorf("task %d: read allow rules: %w", id, err)
+		}
+		for _, r := range allow {
+			if _, err := readStoredAllowRule(r); r.Enabled && err != nil {
+				skip(r.Pattern, fmt.Sprintf("allow rule %d of task %d cannot be read", r.ID, id))
+			}
+		}
 		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: %w", id, err)

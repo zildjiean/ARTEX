@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -68,7 +69,19 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := validateAssetInterceptRuleReq(&req); err != nil {
+	rules, err := pg.ListAssetInterceptRulesContext(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	validate := validateAssetInterceptRuleReq
+	if keepsStoredPattern(rules, id, "", req.Kind, req.Pattern) {
+		validate = validateStoredBlockRule
+		if !req.Enabled { // a rule that cannot be enforced can always be switched off
+			validate = func(*assetInterceptRuleReq) error { return nil }
+		}
+	}
+	if err := validate(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -114,6 +127,17 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if req.Enabled {
+		rules, err := pg.ListAssetInterceptRulesContext(r.Context())
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if err := checkRuleSwitchOn(rules, id); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	if err := pg.ToggleAssetInterceptRule(id, req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -144,9 +168,53 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 
 // validateStoredBlockRule is validateAssetInterceptRuleReq for a rule read from the
 // database. A rule can be older than a check of the write path, so it takes all that the
-// write path takes and also every single-label name (db.StoredBlockDomain).
+// write path takes and also every single-label name (db.StoredRuleDomain).
 func validateStoredBlockRule(req *assetInterceptRuleReq) error {
-	return validateBlockRule(req, db.StoredBlockDomain)
+	return validateBlockRule(req, db.StoredRuleDomain)
+}
+
+// readStoredAllowRule is validateStoredBlockRule for an allow rule. A whole TLD is readable:
+// a rule that is on from before the checks keeps its meaning.
+func readStoredAllowRule(r db.AssetInterceptRule) (assetInterceptRuleReq, error) {
+	req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+	err := normalizeInterceptRule(&req, db.StoredRuleDomain)
+	return req, err
+}
+
+func ruleByID(rules []db.AssetInterceptRule, id int64) (db.AssetInterceptRule, bool) {
+	i := slices.IndexFunc(rules, func(r db.AssetInterceptRule) bool { return r.ID == id })
+	if i < 0 {
+		return db.AssetInterceptRule{}, false
+	}
+	return rules[i], true
+}
+
+// checkRuleSwitchOn refuses to switch on a stored block rule that cannot be enforced: with
+// such a rule on, the egress scope of every task it applies to is closed. An allow rule
+// must pass the check for new ones, because it opens egress.
+func checkRuleSwitchOn(rules []db.AssetInterceptRule, id int64) error {
+	r, ok := ruleByID(rules, id)
+	if !ok {
+		return nil
+	}
+	req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+	if r.Action == "allow" {
+		if err := normalizeInterceptRule(&req, db.ValidInterceptDomain); err != nil {
+			return fmt.Errorf("this allow rule is not valid, so it was not switched on; correct or delete it: %w", err)
+		}
+		return nil
+	}
+	if err := validateStoredBlockRule(&req); err != nil {
+		return fmt.Errorf("this rule cannot be enforced and would stop all sandbox egress, so it was not switched on; correct or delete it: %w", err)
+	}
+	return nil
+}
+
+// keepsStoredPattern reports whether an edit leaves action, kind and pattern of the stored
+// rule as they are, for example when only its note changes.
+func keepsStoredPattern(rules []db.AssetInterceptRule, id int64, action, kind, pattern string) bool {
+	r, ok := ruleByID(rules, id)
+	return ok && r.Action == action && r.Kind == kind && strings.TrimSpace(r.Pattern) == strings.TrimSpace(pattern)
 }
 
 // validateBlockRule also asks the egress policy: it refuses to start with a rule that it

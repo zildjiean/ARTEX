@@ -1410,7 +1410,11 @@ func (e *Engine) runAdmitted(ctx context.Context, t *Task) bool {
 	// those calls must not append another warning.
 	if e.sandboxMode == sandbox.ModeRequired && e.m != nil && t.Store != nil {
 		if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
-			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+			info, scopeErr := taskSandboxRunInfoChecked(e.m.pg, e.sandboxDataDir, t.ID)
+			if scopeErr != nil {
+				log.Printf("[sandbox] task %s: egress scope read failed: %v", t.ID, scopeErr)
+			}
+			if msg := emptyEgressScopeWarning(e.m.pg, tid, info, scopeErr); msg != "" {
 				log.Printf("[sandbox] task %s: %s", t.ID, msg)
 				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
 			}
