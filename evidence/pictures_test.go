@@ -152,7 +152,7 @@ func TestPictureNeedsDiskSpaceAndAPicture(t *testing.T) {
 }
 
 func TestCleanUploadDropsEverythingButThePicture(t *testing.T) {
-	out, err := CleanUpload(append(testPNG(t, 5, 4, 9), "<script>secret place</script>"...))
+	out, err := CleanUpload(t.Context(), append(testPNG(t, 5, 4, 9), "<script>secret place</script>"...))
 	if err != nil || bytes.Contains(out, []byte("secret place")) {
 		t.Fatalf("%q %v", out, err)
 	}
@@ -160,7 +160,7 @@ func TestCleanUploadDropsEverythingButThePicture(t *testing.T) {
 		t.Fatal(cfg, format, err)
 	}
 	for name, bad := range map[string][]byte{"text": []byte("hello"), "empty": nil, "cut": testPNG(t, 50, 50, 3)[:60], "svg": []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), "too many pixels": testPNG(t, 6000, 5000, 0)} {
-		if _, err := CleanUpload(bad); err == nil {
+		if _, err := CleanUpload(t.Context(), bad); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}

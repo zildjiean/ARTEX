@@ -234,10 +234,24 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		if err != nil {
 			return fmt.Errorf("could not find out which traffic the task still needs, so it is not archived: %w", err)
 		}
-		trafficCount, damaged, err := s.m.traffic.ExportHosts(append(held, snapshot.Hosts...), filepath.Join(fileStage.payload, "traffic"))
+		named, err := pgdb.ArchiveNamedTraffic(snapshot)
 		if err != nil {
 			return err
 		}
+		trafficCount, damaged, err := s.m.traffic.ExportHosts(append(held, snapshot.Hosts...), filepath.Join(fileStage.payload, "traffic"), named...)
+		if err != nil {
+			return err
+		}
+		// A request that a step of another task names stays in the store, with its host.
+		others, err := s.m.pg.TrafficNamedByOthers(s.ctx, job.TaskID)
+		if err != nil {
+			return err
+		}
+		needed, err := s.m.traffic.HostsOf(s.ctx, others)
+		if err != nil {
+			return err
+		}
+		snapshot.ExclusiveHosts = slices.DeleteFunc(snapshot.ExclusiveHosts, func(h string) bool { return needed[h] > 0 })
 		snapshot.DataCounts["traffic"] = trafficCount
 		if len(damaged) > 0 {
 			// What is left of them is not in the package, so their hosts stay in the store.

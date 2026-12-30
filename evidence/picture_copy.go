@@ -28,10 +28,6 @@ import (
 // maxCopyBytes is the size a copy should have; above it the copy becomes a JPEG.
 const maxCopyBytes = 300 << 10
 
-// pictureWork lets one picture at a time be unpacked: one of 25 million pixels
-// needs up to 300 MB.
-var pictureWork = make(chan struct{}, 1)
-
 // renderPicture draws the edits on a new picture. With hide false the hide boxes
 // are left out. Nothing of the old file but its pixels gets into the new one, and
 // no pixel under a hide box.
@@ -161,12 +157,11 @@ func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.Pi
 }
 
 func (s *Store) makeCopies(ctx context.Context, p *db.FindingPicture, edits []db.PictureEdit) (copied, real *db.PictureCopy, err error) {
-	select {
-	case pictureWork <- struct{}{}:
-		defer func() { <-pictureWork }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	done, err := pictureTurn(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer done()
 	f, err := s.OpenPicture(p)
 	if err != nil {
 		return nil, nil, err
@@ -180,13 +175,16 @@ func (s *Store) makeCopies(ctx context.Context, p *db.FindingPicture, edits []db
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != p.SHA256 {
 		return nil, nil, db.ErrPictureChanged
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width != p.Width || cfg.Height != p.Height || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 20000 || cfg.Height > 20000 || cfg.Width*cfg.Height > maxPicturePixels {
-		return nil, nil, errors.New("the picture is damaged or has too many pixels")
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	cfg, _, err := checkPicture(data)
 	if err != nil {
-		return nil, nil, errors.New("the picture is damaged")
+		return nil, nil, err
+	}
+	if cfg.Width != p.Width || cfg.Height != p.Height {
+		return nil, nil, errPictureBroken
+	}
+	img, err := decodePicture(ctx, data)
+	if err != nil {
+		return nil, nil, err
 	}
 	if copied, err = renderPicture(img, edits, true); err != nil {
 		return nil, nil, err

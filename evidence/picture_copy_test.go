@@ -419,8 +419,8 @@ func TestHostilePictures(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, finding := reviewFixture(t)
-	for name, data := range map[string][]byte{"huge": huge, "half a png": good[:len(good)/2], "half a jpeg": jpg.Bytes()[:jpg.Len()/2]} {
-		if _, err := CleanUpload(data); err == nil {
+	for name, data := range map[string][]byte{"huge": huge, "half a png": good[:len(good)/2], "half a jpeg": jpg.Bytes()[:jpg.Len()/2], "too many scans": scanJPEG(64, 48, maxPictureScans+1)} {
+		if _, err := CleanUpload(t.Context(), data); err == nil {
 			t.Errorf("%s: taken as an upload", name)
 		}
 		// The same file as an original, as if a browser had made it.
@@ -432,10 +432,7 @@ func TestHostilePictures(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	select {
-	case pictureWork <- struct{}{}:
-		<-pictureWork
-	default:
+	if len(pictureWork) > 0 {
 		t.Fatal("a refused picture still holds the place of the next one")
 	}
 }

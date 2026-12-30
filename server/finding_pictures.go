@@ -129,6 +129,8 @@ func pictureError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, db.ErrPictureLimit), errors.Is(err, evidence.ErrDiskLow), errors.Is(err, db.ErrPictureOriginalGone), errors.Is(err, db.ErrPictureChanged):
 		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, evidence.ErrPictureBusy):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		evidenceError(w, err)
 	}
@@ -161,7 +163,10 @@ func (s *Server) addFindingPicture(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "the file is larger than 10 MB")
 		return
 	}
-	if data, err = evidence.CleanUpload(data); err != nil {
+	if data, err = evidence.CleanUpload(r.Context(), data); errors.Is(err, evidence.ErrPictureBusy) {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

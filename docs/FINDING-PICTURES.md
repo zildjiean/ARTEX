@@ -45,7 +45,8 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
 | One task | 200 pictures or 200 MB |
 | Free disk | below 10 GB no picture is saved |
 | Time | 4 s for the page to answer, 10 s for the picture, 20 s in all |
-| Upload | 10 MB and 25 million pixels before it is written anew |
+| Upload | 10 MB, 25 million pixels and 64 scans of a JPEG before it is written anew |
+| Unpacking | one picture at a time, 20 s each; a request waits at most 60 s for its turn |
 
 ## Storage and deletion
 
@@ -57,6 +58,8 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
 - Traffic retention by task never deletes a picture: pictures are not traffic. It keeps the recorded request that
   a picture or a step names, also when it is not bound to the finding, and holds a host that only the address of a
   picture of the finding names, like a host in the report.
+- A task archive takes the request that a picture or a step names along by its id, also of a host that does not
+  belong to the task.
 - A task archive takes rows and files along, and a restore checks the hash. Older archives restore without
   pictures.
 - The check of a person: `xfinit_finding_picture_checks`, one row per picture, with the copy in it. The time
