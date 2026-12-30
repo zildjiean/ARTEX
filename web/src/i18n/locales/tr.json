@@ -3117,6 +3117,7 @@
   "the time window ended": "zaman aralığı bitti",
   "a task is being archived or restored": "bir görev arşivleniyor veya geri yükleniyor",
   "findings or unfinished work changed all the time": "bulgular veya bitmemiş işler sürekli değişti",
+  "the recorder or the evidence store was busy all the time": "kaydedici veya kanıt deposu sürekli meşguldü",
   "the disk is nearly full": "disk neredeyse dolu",
   "ARTEX was stopped": "ARTEX durduruldu",
   "a long read kept the database log from shrinking": "uzun bir okuma veritabanı günlüğünün küçülmesini engelledi",

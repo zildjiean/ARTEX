@@ -3117,6 +3117,7 @@
   "the time window ended": "khung giờ đã kết thúc",
   "a task is being archived or restored": "một tác vụ đang được lưu trữ hoặc khôi phục",
   "findings or unfinished work changed all the time": "phát hiện hoặc công việc chưa xong thay đổi liên tục",
+  "the recorder or the evidence store was busy all the time": "bộ ghi hoặc kho bằng chứng liên tục bận",
   "the disk is nearly full": "đĩa gần đầy",
   "ARTEX was stopped": "ARTEX đã dừng",
   "a long read kept the database log from shrinking": "một lượt đọc dài khiến nhật ký cơ sở dữ liệu không thể thu nhỏ",

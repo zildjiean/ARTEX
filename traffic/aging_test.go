@@ -180,8 +180,8 @@ func agingAll(targets ...AgingTarget) AgingOptions {
 	return AgingOptions{
 		Targets: targets,
 		Allowed: func(AgingTarget) bool { return true },
-		Delete: func(_ AgingTarget, _ []string, remove func(map[string]bool) error) error {
-			return remove(nil)
+		Delete: func(_ AgingTarget, _ []string, remove func(map[string]bool, func() (bool, error)) error) error {
+			return remove(nil, nil)
 		},
 	}
 }
@@ -416,11 +416,11 @@ func TestAgingDeletes(t *testing.T) {
 	want := allTexts(t, tr)[bound]
 
 	opt := agingAll(AgingTarget{Host: "old.example.com", UpTo: future(), Delete: true}, AgingTarget{Host: "keep.example.com", UpTo: future()})
-	opt.Delete = func(tg AgingTarget, ids []string, remove func(map[string]bool) error) error {
+	opt.Delete = func(tg AgingTarget, ids []string, remove func(map[string]bool, func() (bool, error)) error) error {
 		if tg.Host != "old.example.com" {
 			t.Errorf("delete asked for %s", tg.Host)
 		}
-		return remove(map[string]bool{bound: true})
+		return remove(map[string]bool{bound: true}, nil)
 	}
 	res := runAging(t, tr, opt)
 	if res.Deleted != 31 || res.KeptBound != 1 || res.Stopped != "" {
@@ -452,6 +452,35 @@ func TestAgingDeletes(t *testing.T) {
 	integrity(t, tr)
 }
 
+// A deletion that had to wait for the recorder asks again when it has the lock.
+func TestAgingAsksAgainAfterTheWait(t *testing.T) {
+	tr, _ := openTraffic(t)
+	seed(tr, "old.example.com", 6, "mark")
+	found(t, tr, "mark") // the recorder's queue is empty
+	opt := agingAll(AgingTarget{Host: "old.example.com", UpTo: future(), Delete: true})
+	var free atomic.Bool
+	opt.Delete = func(_ AgingTarget, _ []string, remove func(map[string]bool, func() (bool, error)) error) error {
+		tr.wmu.Lock()
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			free.Store(true)
+			tr.wmu.Unlock()
+		}()
+		return remove(nil, func() (bool, error) {
+			if !free.Load() {
+				t.Error("asked before it had the lock")
+			}
+			return false, nil
+		})
+	}
+	if res := runAging(t, tr, opt); res.Deleted != 0 || res.KeptBound != 0 || res.Stopped != "" {
+		t.Fatalf("%+v", res)
+	}
+	if n := len(ids(t, tr, "old.example.com")); n != 6 || !free.Load() {
+		t.Fatalf("%d of 6 left", n)
+	}
+}
+
 // Exchanges newer than the limit, of a target that is no longer allowed, or of the old
 // layout on disk are not touched, whatever the target asks for.
 func TestAgingLeavesWhatItMust(t *testing.T) {
@@ -475,11 +504,11 @@ VALUES('legacy',1000,'a.example.com','GET','/x','http://a.example.com/x',200,'te
 	}
 	opt := agingAll(AgingTarget{Host: "a.example.com", UpTo: 2000, Delete: true}, AgingTarget{Host: "b.example.com", UpTo: future(), Delete: true})
 	opt.Allowed = func(tg AgingTarget) bool { return tg.Host == "a.example.com" }
-	opt.Delete = func(tg AgingTarget, _ []string, remove func(map[string]bool) error) error {
+	opt.Delete = func(tg AgingTarget, _ []string, remove func(map[string]bool, func() (bool, error)) error) error {
 		if tg.Host != "a.example.com" {
 			return nil
 		}
-		return remove(nil)
+		return remove(nil, nil)
 	}
 	res := runAging(t, tr, opt)
 	if res.Packed != 2 || res.Deleted != 2 {

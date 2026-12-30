@@ -3221,6 +3221,7 @@
   "Appended or confirmed {count} scopes": "已追加或確認 {count} 項範圍",
   "Nothing to append: these scopes are already there and confirmed": "沒有可追加的內容：這些範圍已存在並已確認",
   "findings or unfinished work changed all the time": "發現或未完成的工作不斷變更",
+  "the recorder or the evidence store was busy all the time": "記錄器或證據儲存一直忙碌",
   "Not saved: the scope was changed elsewhere in the meantime, for example by an agent. The present rules are shown now. Please make your change again.": "未儲存：範圍在此期間已在別處被變更，例如被智慧體變更。現在顯示的是目前的規則，請重新進行變更。",
   "Saving does not make the rules of others yours. These were entered by an agent or a sync, or before this was recorded: {rules}. To confirm one, enter it under Append.": "儲存不會使他人的規則成為您的規則。以下規則由智慧體或同步寫入，或早於此項記錄：{rules}。如需確認某條規則，請在“追加”中輸入它。",
   "stopped early: {reason}": "提前停止：{reason}",

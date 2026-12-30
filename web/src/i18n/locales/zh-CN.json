@@ -3117,6 +3117,7 @@
   "the time window ended": "时间窗口已结束",
   "a task is being archived or restored": "有任务正在归档或恢复",
   "findings or unfinished work changed all the time": "发现或未完成的工作一直在变化",
+  "the recorder or the evidence store was busy all the time": "记录器或证据存储一直繁忙",
   "the disk is nearly full": "磁盘空间即将用尽",
   "ARTEX was stopped": "ARTEX 已停止",
   "a long read kept the database log from shrinking": "长时间的读取使数据库日志无法缩小",

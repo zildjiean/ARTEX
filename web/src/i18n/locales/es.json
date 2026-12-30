@@ -3221,6 +3221,7 @@
   "Appended or confirmed {count} scopes": "{count} alcances añadidos o confirmados",
   "Nothing to append: these scopes are already there and confirmed": "Nada que añadir: estos alcances ya existen y están confirmados",
   "findings or unfinished work changed all the time": "los hallazgos o el trabajo sin terminar cambiaban todo el tiempo",
+  "the recorder or the evidence store was busy all the time": "la grabadora o el almacén de pruebas estaban ocupados todo el tiempo",
   "Not saved: the scope was changed elsewhere in the meantime, for example by an agent. The present rules are shown now. Please make your change again.": "No guardado: entretanto el alcance se modificó en otro lugar, por ejemplo por un agente. Ahora se muestran las reglas actuales. Vuelva a hacer su cambio.",
   "Saving does not make the rules of others yours. These were entered by an agent or a sync, or before this was recorded: {rules}. To confirm one, enter it under Append.": "Guardar no hace suyas las reglas de otros. Estas las introdujo un agente o una sincronización, o son anteriores a que esto se registrara: {rules}. Para confirmar una, introdúzcala en «Añadir».",
   "stopped early: {reason}": "detenida antes de tiempo: {reason}",
