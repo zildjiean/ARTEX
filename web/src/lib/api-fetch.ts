@@ -33,21 +33,15 @@ export class ForbiddenError extends ApiError {
 // errorMessage returns the server's {error} text, or fallback for an empty or
 // non-JSON error response.
 export async function errorMessage(r: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await r.json()) as { error?: unknown };
-    if (typeof payload.error === "string" && payload.error.trim()) return payload.error.trim();
-  } catch {
-    // Keep the fallback.
-  }
-  return fallback;
+  return (await responseError(r, fallback)).message;
 }
 
 // responseError is the ApiError of an error response, with its fields as details.
 export async function responseError(r: Response, fallback: string): Promise<ApiError> {
-  const body = r.clone();
-  const message = await errorMessage(r, fallback);
-  const details = await body.json().catch(() => null);
-  return new ApiError(message, r.status, details !== null && typeof details === "object" ? details : {});
+  const payload: unknown = await r.json().catch(() => null);
+  const details = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const message = typeof details.error === "string" ? details.error.trim() : "";
+  return new ApiError(message || fallback, r.status, details);
 }
 
 // apiFetch sends a request to /api<path> with the session token. Every API

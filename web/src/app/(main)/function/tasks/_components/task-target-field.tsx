@@ -82,7 +82,7 @@ export function TargetSuggestions({
               type="button"
               size="sm"
               variant="outline"
-              className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-left text-foreground"
+              className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-start text-foreground"
               aria-pressed={picked === target}
               disabled={disabled}
               onClick={() => onPick(target)}
