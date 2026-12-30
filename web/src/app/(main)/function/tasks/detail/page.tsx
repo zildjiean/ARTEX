@@ -522,7 +522,8 @@ function TaskDetailInner() {
           )}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
-        {awaitingTarget && <TargetWaitBanner key={id} taskId={id} onStarted={load} />}
+        {/* The key differs from the one of the scope banner: with equal ones React keeps this in the page. */}
+        {awaitingTarget && <TargetWaitBanner key={`target-${id}`} taskId={id} onStarted={load} />}
         {paused && task.pause_reason && (
           <Alert variant="destructive">
             <CircleAlertIcon />

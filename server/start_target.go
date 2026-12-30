@@ -93,7 +93,7 @@ type textReading struct {
 	plain  []string // the targets of a text in a plain form
 	ranges bool     // it holds a range of hosts that is not read
 	unread bool     // something looks like a host, but is not read as one
-	out    bool     // words of the text take a host out (takesOut)
+	out    bool     // with one host: words of the text take it out (takesOut)
 	wide   []wideExclusion
 	near   []wideExclusion       // the same behind a text that is not understood
 	pages  map[string][]*url.URL // the excluded pages of a host
@@ -661,7 +661,6 @@ func readText(text string, rules []ruleTarget) *textReading {
 	r.plain = plainTargets(raw, words, mentions)
 	r.ranges = unreadRange(raw, mentions)
 	r.unread = reUnread.MatchString(raw)
-	r.out = takesOut(words)
 	for i, m := range mentions {
 		if unclearAround(raw, words, mentions, i) {
 			if m.last.IsValid() {
@@ -677,6 +676,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 			}
 		}
 	}
+	r.out = r.only() != "" && takesOut(words)
 	return r
 }
 
