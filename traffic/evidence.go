@@ -96,7 +96,7 @@ func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) 
 	}
 	var req, resp []byte
 	var reqBlob, respBlob sql.NullString
-	err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
+	err := t.db.QueryRow(`SELECT req_head,req_body,req_blob,resp_head,resp_body,resp_blob FROM `+BodiesSQL+` WHERE id=?`, id).
 		Scan(&e.ReqHead, &req, &reqBlob, &e.RespHead, &resp, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && legacy != "" {
 		if !filepath.IsLocal(legacy) {
@@ -211,7 +211,7 @@ func (t *Traffic) LatestProbeResponse(host, path string, sinceTS int64) (status 
 	}
 	var resp []byte
 	var respBlob sql.NullString
-	err = t.db.QueryRow(`SELECT resp_body, resp_blob FROM exchange_bodies WHERE id=?`, matchID).Scan(&resp, &respBlob)
+	err = t.db.QueryRow(`SELECT resp_body, resp_blob FROM `+BodiesSQL+` WHERE id=?`, matchID).Scan(&resp, &respBlob)
 	if err != nil {
 		return status, length, "", true, nil
 	}

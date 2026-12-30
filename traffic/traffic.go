@@ -279,6 +279,8 @@ type Traffic struct {
 	// reclaiming keeps a single background reclamation in flight. Concurrent ones
 	// would only contend for wmu, never finish sooner.
 	reclaiming atomic.Bool
+	// aging is the state of the compression of old traffic (aging.go).
+	aging agingState
 	// closed is shut by Close so a reclamation abandons its remaining budget
 	// instead of holding shutdown open for minutes. Nil on the zero value, which
 	// stopping() treats as "not closing".
@@ -656,6 +658,9 @@ func (t *Traffic) initIndex() error {
 		return err
 	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
+		return err
+	}
+	if err := t.initAging(ctx, conn); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
@@ -1902,6 +1907,14 @@ func (t *Traffic) ResponseContaining(lines []string, fromTS, toTS int64) (id str
 	if t == nil || len(lines) == 0 {
 		return "", false, nil
 	}
+	err = t.steady(func() error {
+		id, ok, err = t.responseContaining(lines, fromTS, toTS)
+		return err
+	})
+	return id, ok, err
+}
+
+func (t *Traffic) responseContaining(lines []string, fromTS, toTS int64) (id string, ok bool, err error) {
 	for _, line := range lines {
 		cond, arg, hasFTS := t.ftsFilter(line)
 		if !hasFTS {
@@ -1954,7 +1967,7 @@ func (t *Traffic) decodedResponseContains(id, line string) bool {
 // A compressed body holds encoded bytes here; decodedResponseContains covers it.
 func (t *Traffic) spilledResponseContains(id, line string) bool {
 	var respBlob sql.NullString
-	if err := t.db.QueryRow(`SELECT resp_blob FROM exchange_bodies WHERE id=?`, id).Scan(&respBlob); err != nil ||
+	if err := t.db.QueryRow(`SELECT resp_blob FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&respBlob); err != nil ||
 		!respBlob.Valid || respBlob.String == "" {
 		return false
 	}
@@ -1982,7 +1995,7 @@ func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, comp
 	var respHead string
 	var respBody []byte
 	var respBlob sql.NullString
-	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM exchange_bodies WHERE id=?`, id).
+	if err := t.db.QueryRow(`SELECT resp_head,resp_body,resp_blob FROM `+BodiesSQL+` WHERE id=?`, id).
 		Scan(&respHead, &respBody, &respBlob); err != nil {
 		return "", nil, false, false
 	}
@@ -2040,7 +2053,7 @@ func (t *Traffic) ftsFilter(term string) (cond string, arg any, ok bool) {
 	if t.ftsq != nil {
 		t.ftsq.wait()
 	}
-	return `rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ?)`, ftsQuote(term), true
+	return t.ftsCond(), ftsQuote(term), true
 }
 
 // ftsQuote wraps a term as an FTS5 string literal so that punctuation and query
@@ -2212,6 +2225,14 @@ const (
 // Also returns the total number of rows matching the filter (for the UI's
 // pagination). Bodies are never included in the rows.
 func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
+	err = t.steady(func() error {
+		rows, total, err = t.page(f, page, size)
+		return err
+	})
+	return rows, total, err
+}
+
+func (t *Traffic) page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
 	if size <= 0 || size > MaxPageSize {
 		size = DefaultPageSize
 	}
@@ -2280,7 +2301,7 @@ func (t *Traffic) Get(id string) (req, resp string, err error) {
 	var reqBlob, respBlob sql.NullString
 	var reqLen, respLen int
 	err = t.db.QueryRow(`SELECT b.req_head,b.req_body,b.req_blob,b.resp_head,b.resp_body,b.resp_blob,e.req_len,e.resp_len
-FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
+FROM `+BodiesSQL+` b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 		Scan(&reqHead, &reqBody, &reqBlob, &respHead, &respBody, &respBlob, &reqLen, &respLen)
 	if err == nil {
 		return assembleRaw(reqHead, reqBody, reqBlob, reqLen), assembleRaw(respHead, respBody, respBlob, respLen), nil
@@ -2475,6 +2496,9 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if deleted, err = t.deleteWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
+	if err := t.resetAging(tx); err != nil {
+		return 0, 0, err
+	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, exactly as in DeleteHost.
 	stageDir, moves, err := t.stageTrees(trees)
@@ -2486,6 +2510,8 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	}
 	t.clearSignalCache()
 	t.invalidateCausalState()
+	t.aging.oldFTS.Store(false)
+	t.aging.rotated.Store(0)
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
@@ -2572,6 +2598,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`) OR id IN (SELECT id FROM exchanges WHERE `+where+`)`, pendingArgs...); err != nil {
 			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
+	}
+	if err := t.deleteAged(tx, where, args...); err != nil {
+		return 0, fmt.Errorf("update traffic aging: %w", err)
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
 		return 0, fmt.Errorf("delete bodies: %w", err)
@@ -2930,6 +2959,13 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 		stage, err := OpenRealDir(parent, entry.Name())
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if !ownDeleteJournal(parent, stage) {
+			// Not written by this server: it decides nothing. Kept for manual
+			// inspection, like a stage without a journal.
+			slog.Warn("[traffic] ignored a staging journal that is not the server's own private file", "stage", entry.Name())
+			stage.Close()
 			continue
 		}
 		journal, err := readDeleteJournal(stage)
@@ -3338,7 +3374,15 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 // queryForTasks is query restricted to exchanges captured by taskIDs. An empty
 // taskIDs slice is the internal unscoped path; agent tools pass a non-empty
 // scope and fail closed before reaching it.
-func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
+func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) (rows []ExchangeMeta, err error) {
+	err = t.steady(func() error {
+		rows, err = t.queryOnce(host, contains, bodyContains, page, limit, taskIDs)
+		return err
+	})
+	return rows, err
+}
+
+func (t *Traffic) queryOnce(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -3488,8 +3532,9 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			note := t.agentAgingNote(a.Host, strings.TrimSpace(a.BodyContains) != "")
 			if len(rows) == 0 {
-				return actool.Text("No matching traffic."), nil
+				return actool.Text("No matching traffic." + note), nil
 			}
 			// Trimmed to a minimal index: only the fields needed to locate records + status/length, with no response content.
 			type liteRow struct {
@@ -3504,7 +3549,7 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 				lite = append(lite, liteRow{ID: r.ID, Method: r.Method, URL: r.URL, Status: r.Status, RespLen: r.RespLen})
 			}
 			b, _ := json.Marshal(lite)
-			return actool.Text(string(b)), nil
+			return actool.Text(string(b) + note), nil
 		},
 	})
 

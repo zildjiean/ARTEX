@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 	"github.com/Autumn-27/artex/telemetry"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -141,6 +142,7 @@ func run() int {
 	vedasQuery := flag.String("vedas-query", "", clihelp.T("optional VEDAS path or template ID substring", "substring opsional dari path VEDAS atau ID templat"))
 	vedasOffset := flag.Int("vedas-offset", 0, clihelp.T("VEDAS catalog page offset", "offset halaman katalog VEDAS"))
 	vedasLimit := flag.Int("vedas-limit", 50, clihelp.T("VEDAS catalog page size (maximum 100)", "ukuran halaman katalog VEDAS (maksimum 100)"))
+	trafficUnpack := flag.Bool("traffic-unpack", false, clihelp.T("turn compressed traffic back into plain rows, for a return to a version that cannot read them, and exit; ARTEX must be stopped", "ubah trafik terkompresi kembali menjadi baris biasa, untuk kembali ke versi yang tidak dapat membacanya, lalu keluar; ARTEX harus dihentikan"))
 	flag.Parse()
 
 	vedasMode := flagWasSet("vedas-catalog-root") || flagWasSet("vedas-revision") ||
@@ -155,11 +157,15 @@ func run() int {
 	if *exportEgressGuardScope {
 		modeCount++
 	}
+	if *trafficUnpack {
+		modeCount++
+	}
 	if modeCount > 1 {
 		slog.Error("[cli] mutually exclusive modes requested",
 			"vedas", vedasMode,
 			"rotate_secrets", *rotateSecrets,
 			"export_egress_guard_scope", *exportEgressGuardScope,
+			"traffic_unpack", *trafficUnpack,
 		)
 		return 1
 	}
@@ -180,6 +186,13 @@ func run() int {
 		return 0
 	}
 
+	if *trafficUnpack {
+		if err := traffic.Unpack(context.Background(), filepath.Join(*dataDir, "traffic"), os.Stdout); err != nil {
+			slog.Error("[traffic-unpack] failed", "err", err)
+			return 1
+		}
+		return 0
+	}
 	if *rotateSecrets {
 		return runRotateSecrets(*rotateOldSecretFile, *rotateNewSecretFile)
 	}

@@ -47,6 +47,11 @@ func (t *Traffic) SuspectedDecoys(ctx context.Context, taskID int64, ids []strin
 		if owner != wantOwner {
 			continue
 		}
+		// The scans leave damaged exchanges out. The one that is asked about must not pass
+		// as unsuspected for that.
+		if _, _, err := readBodyRow(ctx, t.db, id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("traffic exchange %s: %w", id, err)
+		}
 		authority := deceptionRecordAuthority(rec)
 		opts := SignalOptions{Host: authority, Limit: 1}
 		scan, err := t.exchangeMarks(ctx, opts, taskID)
@@ -145,6 +150,9 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 				continue
 			}
 			seen[id] = true
+			if isDamaged([]string{respHead}, respBody) {
+				continue // SuspectedDecoys has read the exchange that is asked about
+			}
 			sigHost := rowHost
 			if sigHost == "" {
 				sigHost = displayHost
@@ -214,7 +222,7 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 			q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE e.id IN (` + strings.Join(marks, ", ") + `)`
 			rows, err := t.db.QueryContext(ctx, q, args...)
 			if err != nil {
@@ -236,7 +244,7 @@ WHERE e.id IN (` + strings.Join(marks, ", ") + `)`
 		q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, '')
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE ` + baseWhere + ` AND e.rowid <= ? ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		args := make([]any, 0, 1+len(baseArgs)+2)
 		args = append(args, signalMaxBodyParse)
@@ -419,7 +427,7 @@ ORDER BY e.ts ASC, e.rowid ASC`
 	{
 		q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(b.resp_head, '')
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE ` + baseWhere + ` AND e.status > 200 AND e.status NOT IN (403, 406, 429, 503)
 GROUP BY COALESCE(b.resp_head, '')
 LIMIT ?`

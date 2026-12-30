@@ -250,7 +250,7 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 		return nil, fmt.Errorf("data directory: %w", err)
 	}
 	for c := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		next, err := r.OpenRoot(c)
+		next, err := r.OpenRoot(c + "/.") // "/.": opened with O_DIRECTORY, so a named pipe does not block
 		r.Close()
 		if err != nil {
 			return nil, fmt.Errorf("open the working directory: %w", err)
@@ -259,6 +259,18 @@ func openWorkRoot(base, dir string) (*workRoot, error) {
 	}
 	return &workRoot{Root: r, dir: absDir, ctx: context.Background()}, nil
 }
+
+// FS is the root for directory walks. Unlike os.Root's own FS it does not wait on a
+// named pipe that replaced a directory after it was listed.
+func (w *workRoot) FS() fs.FS { return walkFS{w.Root} }
+
+type walkFS struct{ root *os.Root }
+
+func (f walkFS) Open(name string) (fs.File, error) {
+	return f.root.OpenFile(name, os.O_RDONLY|openNoBlock, 0)
+}
+
+func (f walkFS) Stat(name string) (fs.FileInfo, error) { return f.root.Stat(name) }
 
 // rel maps a model-supplied path to a path relative to the root. Empty means the
 // working directory itself. An absolute path must lie inside the working directory;
@@ -306,7 +318,7 @@ func (w *workRoot) readFileLimit(rel string, maxBytes int64) ([]byte, error) {
 	} else if fi.Size() > maxBytes {
 		return nil, fmt.Errorf("%w (%d bytes; max %d bytes); use Bash tools like head/tail/sed or Grep to inspect slices", errFileTooLarge, fi.Size(), maxBytes)
 	}
-	f, err := w.Open(rel)
+	f, err := w.OpenFile(rel, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +412,7 @@ func (w *workRoot) writeFile(rel string, data []byte) error {
 		return errNotRegular
 	}
 	// 0664: the executor group shares the workspace tree (server/execpriv.go).
-	f, err := w.OpenFile(rel, os.O_WRONLY|os.O_CREATE, 0o664)
+	f, err := w.OpenFile(rel, os.O_WRONLY|os.O_CREATE|openNoBlock, 0o664)
 	if err != nil {
 		return err
 	}
