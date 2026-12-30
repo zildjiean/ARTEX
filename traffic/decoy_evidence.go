@@ -26,7 +26,9 @@ const (
 // decoy route or on a suspected honeypot host, why. An exchange that is not in
 // the result is not suspected. Exchanges owned by another task are left out;
 // exchanges missing from the store return an error wrapping
-// db.ErrTrafficExchangeNotFound so callers fail closed.
+// db.ErrTrafficExchangeNotFound so callers fail closed. So does an exchange that
+// nothing speaks against while damaged exchanges of its host and task were left out:
+// one of them may be the page that gives the decoy away.
 func (t *Traffic) SuspectedDecoys(ctx context.Context, taskID int64, ids []string) (map[string]string, error) {
 	out := map[string]string{}
 	if t == nil || t.db == nil {
@@ -59,6 +61,7 @@ func (t *Traffic) SuspectedDecoys(ctx context.Context, taskID int64, ids []strin
 			return nil, err
 		}
 		reason, scanned := scan.marks[id]
+		damaged := scan.damaged
 		hasBaseline := scan.baselineHosts[authority]
 		if reason == "" && (!scanned || (scan.truncated && !hasBaseline)) {
 			opts.maxRowID = rowID + decoyWindowAfter
@@ -66,6 +69,7 @@ func (t *Traffic) SuspectedDecoys(ctx context.Context, taskID int64, ids []strin
 				return nil, err
 			}
 			reason = scan.marks[id]
+			damaged = max(damaged, scan.damaged)
 			hasBaseline = scan.baselineHosts[authority]
 		}
 		if reason == "" && scan.truncated && !hasBaseline {
@@ -74,13 +78,18 @@ func (t *Traffic) SuspectedDecoys(ctx context.Context, taskID int64, ids []strin
 				return nil, err
 			}
 			reason = scan.marks[id]
+			damaged = max(damaged, scan.damaged)
 			hasBaseline = scan.baselineHosts[authority]
 		}
 		if reason == "" && scan.truncated && !hasBaseline {
-			reason, err = t.guessedDecoyWithBaseline(ctx, taskID, authority, id, rowID)
-			if err != nil {
+			var n int
+			if reason, n, err = t.guessedDecoyWithBaseline(ctx, taskID, authority, id, rowID); err != nil {
 				return nil, err
 			}
+			damaged = max(damaged, n)
+		}
+		if reason == "" && damaged > 0 {
+			return nil, fmt.Errorf("traffic exchange %s: %d exchanges of its host cannot be read, so a decoy cannot be ruled out: %w", id, damaged, errPacked)
 		}
 		if reason != "" {
 			out[id] = reason
@@ -108,11 +117,12 @@ func (t *Traffic) exchangeMarks(ctx context.Context, opts SignalOptions, taskID 
 // a BFS over captured 2xx/3xx resources starting at "/" so intermediate linked
 // resources (such as an app.js bundle captured in a middle gap between "/" and
 // the target exchange) preserve confirmed-route exemptions, and loads distinct
-// non-block error/status headers so real upstreams stay recognized.
-func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, authority, targetID string, rowID int64) (string, error) {
+// non-block error/status headers so real upstreams stay recognized. damaged is how
+// many of the exchanges it needed cannot be read.
+func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, authority, targetID string, rowID int64) (reason string, damaged int, err error) {
 	hostName, port, _, err := t.reportHost(authority, 1, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	baseWhere, baseArgs := buildSignalWhere(hostName, port, false)
 	if cond, taskArgs := taskFilterSQL("e.task_id", []int64{taskID}); cond != "" {
@@ -151,7 +161,8 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 			}
 			seen[id] = true
 			if isDamaged([]string{respHead}, respBody) {
-				continue // SuspectedDecoys has read the exchange that is asked about
+				damaged++
+				continue
 			}
 			sigHost := rowHost
 			if sigHost == "" {
@@ -252,18 +263,18 @@ WHERE ` + baseWhere + ` AND e.rowid <= ? ORDER BY e.ts DESC, e.rowid DESC LIMIT 
 		args = append(args, rowID, decoyWindowAfter)
 		rows, err := t.db.QueryContext(ctx, q, args...)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		_, serr := scanRows(rows, true)
 		rows.Close()
 		if serr != nil {
-			return "", serr
+			return "", 0, serr
 		}
 	}
 
 	if !seen[targetID] {
 		if _, err := loadByIDs([]string{targetID}); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
 
@@ -275,7 +286,7 @@ WHERE ` + baseWhere + ` AND e.rowid <= ? ORDER BY e.ts DESC, e.rowid DESC LIMIT 
 		}
 	}
 	if targetPath == "" {
-		return "", nil
+		return "", damaged, nil
 	}
 
 	// 2. Index 2xx/3xx captures for this host+task by canonical path (keeping
@@ -292,17 +303,17 @@ WHERE ` + baseWhere + ` AND e.status >= 200 AND e.status < 400
 ORDER BY e.ts ASC, e.rowid ASC`
 		rows, err := t.db.QueryContext(ctx, q, baseArgs...)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		for rows.Next() {
 			if ctx.Err() != nil {
 				rows.Close()
-				return "", ctx.Err()
+				return "", 0, ctx.Err()
 			}
 			var id, tmpl, rawURL string
 			if err := rows.Scan(&id, &tmpl, &rawURL); err != nil {
 				rows.Close()
-				return "", err
+				return "", 0, err
 			}
 			cp := deceptionRecordPath(deceptionRecord{Template: templateOrPath(tmpl, rawURL), URL: rawURL})
 			if cp == "" {
@@ -326,7 +337,7 @@ ORDER BY e.ts ASC, e.rowid ASC`
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return "", err
+			return "", 0, err
 		}
 		rows.Close()
 	}
@@ -354,7 +365,7 @@ ORDER BY e.ts ASC, e.rowid ASC`
 	// application response recorded earlier on the same route is not missed.
 	if targetIDs := collectUnseen(targetPath); len(targetIDs) > 0 {
 		if _, err := loadByIDs(targetIDs); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
 
@@ -413,7 +424,7 @@ ORDER BY e.ts ASC, e.rowid ASC`
 		}
 		added, err := loadByIDs(toLoad)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		bfsLoaded += len(added)
 		enqueueHints(added)
@@ -436,12 +447,12 @@ LIMIT ?`
 		args = append(args, decoyRealServerMaxRows)
 		rows, err := t.db.QueryContext(ctx, q, args...)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		_, serr := scanRows(rows, false)
 		rows.Close()
 		if serr != nil {
-			return "", serr
+			return "", 0, serr
 		}
 	}
 
@@ -451,11 +462,11 @@ LIMIT ?`
 		// graph, an unvisited linked resource could still confirm targetPath;
 		// stay unmarked rather than falsely flagging a real route.
 		if graphTruncated {
-			return "", nil
+			return "", damaged, nil
 		}
-		return guessedDecoyReason, nil
+		return guessedDecoyReason, damaged, nil
 	}
-	return "", nil
+	return "", damaged, nil
 }
 
 // markExchanges says for each exchange of a group why it is suspected.

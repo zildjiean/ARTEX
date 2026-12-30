@@ -3352,6 +3352,7 @@ export function agentDetail(key: string): AgentDetail {
     versions: promptVersions,
     visibility: { mcp: [1, 2], skill: ["api-recon", "playwright-cli"] },
     wrapup_prompt: "",
+    prompt_default: "You are an agent of ARTEX.\nWork only inside the scope of the task.",
     wrapup_default: "Time/steps are running out; summarize the confirmed findings and mark intent final states.",
     wrapup_max_turns: 0,
     wrapup_max_turns_default: 3,
