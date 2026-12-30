@@ -65,6 +65,8 @@ export type CreateTaskForm = {
   targetGateMode: "auto" | "on" | "off";
   /** Turbo mode: approvals of this task are accepted automatically; off by default. */
   turbo: boolean;
+  /** Use browser: agents of this task may drive the shared browser; off by default. */
+  useBrowser: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
@@ -136,6 +138,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   interceptRules: [],
   targetGateMode: "auto",
   turbo: false,
+  useBrowser: false,
   credentials: [],
 };
 

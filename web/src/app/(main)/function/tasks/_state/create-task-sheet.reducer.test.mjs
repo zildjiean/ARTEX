@@ -9,6 +9,7 @@ test("defaults to goal mode with web_api profile, coverage enabled, and turbo of
   assert.equal(initialCreateTaskSheetState.form.coverageProfile, "web_api");
   assert.equal(initialCreateTaskSheetState.form.coverageEnabled, true);
   assert.equal(initialCreateTaskSheetState.form.turbo, false);
+  assert.equal(initialCreateTaskSheetState.form.useBrowser, false);
 });
 
 test("switching to coverage mode forces coverageEnabled on; disabling coverage resets mode to goal", () => {

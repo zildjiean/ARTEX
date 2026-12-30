@@ -486,7 +486,7 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				return jsonResult(trafficSummary(list))
+				return s.findingTrafficWithSteps(ctx, trafficSummary(list))
 			}
 			if a.Side == "" {
 				a.Side = "response"

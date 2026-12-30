@@ -397,6 +397,41 @@ const (
 	coverScope    = "scope_grant" // an operator-approved egress grant that covers the target
 )
 
+// CheckURLRules matches the URL rules (exact_url, fuzzy_url) of a gated scope on
+// one request a browser is about to send, and logs a hit like a blocked call. The
+// call that opened the page declared only the page; what the page loads or opens
+// itself is known here first. Hosts and addresses are decided at the dial
+// (PinnedDialerVia). Nil lets the request go on; rules that cannot be read do not.
+func CheckURLRules(ctx context.Context, scope TargetScope, toolName, rawURL string) error {
+	if scope.Enabled == nil || !scope.Enabled() {
+		return nil
+	}
+	i := scope.Interceptor
+	if i == nil {
+		return &dialError{code: TargetGateUnavailable, target: rawURL, reason: "the session's target scope carries no gate"}
+	}
+	ref, err := scope.ref()
+	if err != nil {
+		return &dialError{code: TargetGateUnavailable, target: rawURL, reason: err.Error()}
+	}
+	rules, err := i.blockRules(ctx, ref)
+	if err != nil {
+		return &dialError{code: TargetGateUnavailable, target: rawURL, reason: "the asset rules could not be read: " + err.Error()}
+	}
+	rule, _, hit := db.MatchAssetInterceptRules(rules, nil, nil, []string{rawURL})
+	if !hit {
+		return nil
+	}
+	input, _ := json.Marshal(map[string]string{"url": rawURL})
+	ct := &checkedTarget{}
+	if t, ok := NormalizeTarget(rawURL); ok {
+		ct.Target = t
+	}
+	c := &targetCheck{i: i, ctx: WithCall(ctx, toolName, input), scope: scope, ref: ref, tool: toolName, input: input}
+	_, res := c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", rawURL, rule.Reason()))
+	return &dialError{code: res.Code, target: rawURL, reason: res.Reason}
+}
+
 // checkedTarget is one target of the call and what the gate learned about it.
 type checkedTarget struct {
 	Target

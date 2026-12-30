@@ -48,6 +48,7 @@ import { toast } from "sonner";
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import { TaskBrowserField } from "@/components/task-browser";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
 import {
@@ -3583,6 +3584,7 @@ function CreateTaskSheet({
     interceptRules,
     targetGateMode,
     turbo,
+    useBrowser,
     credentials,
   } = form;
   const { profiles, companies, workerMemoryProfiles } = state.options;
@@ -3691,6 +3693,7 @@ function CreateTaskSheet({
         workerMemoryProfile,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        useBrowser,
         turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
@@ -3974,6 +3977,12 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
+
+            <TaskBrowserField
+              open={open}
+              checked={useBrowser}
+              onChange={(on) => dispatch({ type: "formFieldChanged", patch: { useBrowser: on } })}
+            />
 
             {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
             <Collapsible>

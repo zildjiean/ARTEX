@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -233,10 +234,24 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		if err != nil {
 			return fmt.Errorf("could not find out which traffic the task still needs, so it is not archived: %w", err)
 		}
-		trafficCount, damaged, err := s.m.traffic.ExportHosts(append(held, snapshot.Hosts...), filepath.Join(fileStage.payload, "traffic"))
+		named, err := pgdb.ArchiveNamedTraffic(snapshot)
 		if err != nil {
 			return err
 		}
+		trafficCount, damaged, err := s.m.traffic.ExportHosts(append(held, snapshot.Hosts...), filepath.Join(fileStage.payload, "traffic"), named...)
+		if err != nil {
+			return err
+		}
+		// A request that a step of another task names stays in the store, with its host.
+		others, err := s.m.pg.TrafficNamedByOthers(s.ctx, job.TaskID)
+		if err != nil {
+			return err
+		}
+		needed, err := s.m.traffic.HostsOf(s.ctx, others)
+		if err != nil {
+			return err
+		}
+		snapshot.ExclusiveHosts = slices.DeleteFunc(snapshot.ExclusiveHosts, func(h string) bool { return needed[h] > 0 })
 		snapshot.DataCounts["traffic"] = trafficCount
 		if len(damaged) > 0 {
 			// What is left of them is not in the package, so their hosts stay in the store.
@@ -256,6 +271,17 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	if err = s.evidenceStore().CopySnapshots(s.ctx, evidenceSnapshots, filepath.Join(fileStage.payload, "evidence")); err != nil {
 		return err
+	}
+	pictures, err := pgdb.ArchivePictures(snapshot)
+	if err != nil {
+		return err
+	}
+	if snapshot.MissingPictures, err = s.evidenceStore().CopyPictures(pictures, filepath.Join(fileStage.payload, "evidence")); err != nil {
+		return err
+	}
+	missingWarning := missingPicturesWarning(snapshot.MissingPictures)
+	if missingWarning != "" {
+		log.Printf("[task-archive] task %s: %s", taskID, missingWarning)
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compress", 50)
 	originalSize, compressedSize, checksum, err := writeTaskArchivePackage(archivePath, fileStage.payload, snapshot)
@@ -309,6 +335,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	committed = true
 	_ = s.m.pg.AppendTaskArchiveWarning(job.ID, damagedWarning) // the step above clears older ones
+	_ = s.m.pg.AppendTaskArchiveWarning(job.ID, missingWarning)
 	removePackage = s.archiveStore != nil
 	if remoteJournal != "" {
 		// The journal also covers a crash after database commit but before local
@@ -338,6 +365,15 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	s.taskAgentMu.Unlock()
 	s.m.forgetTask(taskID, job.TaskID)
 	return nil
+}
+
+// missingPicturesWarning names the pictures an archive was made without, "" for none.
+func missingPicturesWarning(ids []int64) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the original files of %d pictures were missing on the disk and are not in the archive, pictures: %s",
+		len(ids), strings.Trim(fmt.Sprint(ids), "[]"))
 }
 
 func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
@@ -403,7 +439,18 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err != nil {
 		return err
 	}
+	// An original whose time is over does not come back.
+	if err := evidence.ExpireArchived(&snapshot, time.Now()); err != nil {
+		return err
+	}
+	pictures, err := pgdb.ArchivePictures(&snapshot)
+	if err != nil {
+		return err
+	}
 	return s.evidenceStore().WithInstalledSnapshots(s.ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
+		if err := s.evidenceStore().InstallPictures(pictures, filepath.Join(extracted, "evidence"), snapshot.MissingPictures); err != nil {
+			return err
+		}
 		return s.restoreTaskArchivePayload(job, &snapshot, extracted)
 	})
 }
@@ -469,6 +516,9 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	databaseRestored = true
 	if closeErr != nil {
 		log.Printf("[task-archive] close restored records for task %d: %v", job.TaskID, closeErr)
+	}
+	if w := missingPicturesWarning(snapshot.MissingPictures); w != "" {
+		warnings = append(warnings, w)
 	}
 	for _, warning := range warnings {
 		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)

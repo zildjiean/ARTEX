@@ -240,6 +240,7 @@ func stripTrafficParameters(schema map[string]any) {
 	props, _ := schema["properties"].(map[string]any)
 	delete(props, "traffic_refs")
 	delete(props, "evidence_hint_id")
+	stripStepTrafficID(props)
 	if required, ok := schema["required"].([]any); ok {
 		kept := required[:0]
 		for _, key := range required {

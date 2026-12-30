@@ -35,7 +35,7 @@ import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingTraffic, TrafficEvidenceRole } from "@/lib/types";
 
-const ROLES: Record<TrafficEvidenceRole, string> = {
+export const EVIDENCE_ROLES: Record<TrafficEvidenceRole, string> = {
   baseline: t("Baseline"),
   proof: t("Vulnerability proof"),
   verification: t("Supplementary verification"),
@@ -140,7 +140,7 @@ export function FindingTrafficPanel({
               <div key={b.id} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline">
-                    {index + 1}. {ROLES[b.role]}
+                    {index + 1}. {EVIDENCE_ROLES[b.role]}
                   </Badge>
                   <Badge variant="secondary">
                     {b.snapshot.method} · {b.snapshot.status}
@@ -253,7 +253,7 @@ export function FindingTrafficPanel({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    {Object.entries(ROLES).map(([value, label]) => (
+                    {Object.entries(EVIDENCE_ROLES).map(([value, label]) => (
                       <SelectItem key={value} value={value}>
                         {label}
                       </SelectItem>

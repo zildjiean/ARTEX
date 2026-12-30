@@ -17,6 +17,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { BrowserTaskLink } from "@/components/task-browser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -303,6 +304,24 @@ export default function SharedBrowserPage() {
         <div className="rounded-lg border p-4 text-sm text-muted-foreground">
           {t(
             "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.",
+          )}
+        </div>
+      )}
+
+      {status.enabled && (status.task || !!status.waiting_tasks?.length) && (
+        <div className="grid gap-1 rounded-lg border px-3 py-2 text-sm">
+          {status.task && (
+            <p>
+              {t("Open for task")} <BrowserTaskLink task={status.task} />
+            </p>
+          )}
+          {!!status.waiting_tasks?.length && (
+            <p className="flex flex-wrap gap-x-2">
+              <span className="text-muted-foreground">{t("Waiting for the browser")}:</span>
+              {status.waiting_tasks.map((task) => (
+                <BrowserTaskLink key={task.id} task={task} />
+              ))}
+            </p>
           )}
         </div>
       )}

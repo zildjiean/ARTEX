@@ -276,6 +276,7 @@ type sharedBrowserTool struct {
 	b      *sharedBrowser
 	holder string
 	label  string
+	task   int64
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -294,6 +295,9 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		}
 	}
 	if t.b != nil {
+		if refusal := t.b.TaskGate(t.task); refusal != "" {
+			return actool.Errorf(refusal), nil
+		}
 		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
 			return actool.Errorf(refusal), nil
 		}

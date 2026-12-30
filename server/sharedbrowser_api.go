@@ -32,10 +32,12 @@ func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.browser == nil {
-		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}})
+		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}, WaitingTasks: []SharedBrowserTaskRef{}, MCPReady: s.sharedBrowserMCPReady()})
 		return
 	}
-	writeJSON(w, 200, s.browser.Status())
+	st := s.browser.Status()
+	st.MCPReady = s.sharedBrowserMCPReady()
+	writeJSON(w, 200, st)
 }
 
 // browserStart starts the browser with the proxy the browser MCP row carries, so
@@ -56,6 +58,14 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err == nil {
 			switch {
 			case req.TaskID > 0:
+				if !s.browser.taskWants(req.TaskID) {
+					writeErr(w, 409, "\"Use browser\" is off for this task")
+					return
+				}
+				if s.browser.unguarded() {
+					writeErr(w, 409, sharedBrowserUnguarded)
+					return
+				}
 				scope = fmt.Sprintf("task-%d", req.TaskID)
 				taskID = fmt.Sprint(req.TaskID)
 			case strings.TrimSpace(req.SessionID) != "":

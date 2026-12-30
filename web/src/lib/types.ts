@@ -51,6 +51,7 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   pause_reason?: string; // why a paused task paused and what to do; task detail only, absent when the pause recorded none
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  use_browser?: boolean; // the task may drive the shared browser (off by default)
   turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
@@ -2057,6 +2058,167 @@ export interface FindingTraffic {
   report_version: number;
   bindings: FindingTrafficBinding[];
 }
+/** One reproduction step. Untrusted plain text: never render it as HTML, Markdown or a link. */
+export interface FindingStepInput {
+  action: string;
+  url: string;
+  expected: string;
+  seen: string;
+  detail: string;
+  traffic_id: string;
+  /** A picture of this finding. */
+  picture_id: string;
+  /** Why the step has no picture. */
+  no_picture: string;
+}
+export type FindingStep = Pick<FindingStepInput, "action"> &
+  Partial<FindingStepInput> & {
+    /** The linked traffic that traffic_id points to; absent when nothing linked has that ID. */
+    evidence?: { id: string; role: TrafficEvidenceRole };
+    /** "request_gone": the traffic has no request with traffic_id. */
+    warnings?: string[];
+  };
+export interface FindingSteps {
+  finding_id: string;
+  version: number;
+  updated_by?: "agent" | "operator";
+  updated_at?: string;
+  steps: FindingStep[];
+  /** All pictures of the finding, oldest first, also those no step names. */
+  pictures: FindingPicture[];
+  /** Set when there are no pictures. */
+  no_picture_reason?: NoPictureReason;
+}
+export type NoPictureReason = "changes_data" | "browser_off" | "not_taken";
+/** Picture evidence. url, title and role are untrusted plain text. */
+export interface FindingPicture {
+  id: string;
+  source: "server" | "operator";
+  sha256: string;
+  mime: "image/png" | "image/jpeg";
+  size: number;
+  width: number;
+  height: number;
+  url: string;
+  title: string;
+  http_status: number;
+  role: string;
+  /** Codes, see WARNINGS in finding-pictures.tsx. */
+  warnings: string[];
+  traffic_id: string;
+  captured_at: string;
+  checked_at: string | null;
+  original_until: string | null;
+  original_deleted_at: string | null;
+  state: PictureState;
+  /** Who decided or changed something last, and when. */
+  reviewed_by: string;
+  reviewed_at: string | null;
+  /** Set when there is a copy for masked reports. */
+  copy_sha256: string;
+  copy_mime: "" | "image/png" | "image/jpeg";
+  /** The linked traffic that traffic_id points to. */
+  evidence?: { id: string; role: TrafficEvidenceRole };
+}
+export type PictureState = "open" | "checked" | "unusable";
+/** In pixels of the original. An arrow goes from x,y to x+w,y+h. */
+export interface PictureEdit {
+  kind: "hide" | "frame" | "arrow";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface PictureSuggestion {
+  kind: "email" | "phone" | "id_number" | "card" | "token" | "secret" | "personal" | "field";
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export type FindingTextKind =
+  | "name"
+  | "type"
+  | "summary"
+  | "evidence"
+  | "report"
+  | "verification"
+  | "counterevidence"
+  | "rationale"
+  | "retest"
+  | "traffic"
+  | "asset"
+  | "picture";
+/** What the picture window works on. url, title and role go into a masked report. */
+export interface PictureCheck {
+  version: number;
+  state: PictureState;
+  edits: PictureEdit[];
+  suggestions: PictureSuggestion[];
+  /** False when ARTEX does not know the text of the page. */
+  page_known: boolean;
+  url: string;
+  title: string;
+  role: string;
+  updated_by: string;
+  updated_at: string | null;
+  /** Numbers of the steps whose text still shows a hidden value. */
+  steps_showing: number[];
+  /** The other texts of the finding that do. */
+  texts_showing: FindingTextKind[];
+  /** The text under a hide box is not fully known. */
+  boxes_unsure: boolean;
+  /** Texts of the picture that still have a hidden value inside a longer word. */
+  fields_left: PictureTextField[];
+  /** Texts out of which a very short hidden value was taken, perhaps out of another word. */
+  fields_cut: PictureTextField[];
+  /** Steps and other texts of the finding with a hidden value inside a longer word. */
+  steps_left: number[];
+  texts_left: FindingTextKind[];
+  /** A hide box covers several words that are written together; they are hidden only together. */
+  words_joined: boolean;
+  /** Words under a hide box that can still be read, and where. */
+  words_left: PictureWordLeft[];
+  /** Number of those that are not in the list. */
+  words_left_more: number;
+  /** Number of hidden words that a masked report loses; 0 when they are few. */
+  words_many: number;
+}
+/** A text that a report prints, with the hidden values replaced. `step` is 0 outside the steps. */
+export interface PictureMaskedText {
+  kind: FindingTextKind | PictureTextField | "steps";
+  step: number;
+  text: string;
+}
+/** `w` is 0 when a box over that place would not hide the word alone. */
+export interface PictureWordLeft {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fields: PictureTextField[];
+  steps: number[];
+  texts: FindingTextKind[];
+}
+export type PictureTextField = "url" | "title" | "role";
+export interface PictureReview {
+  version: number;
+  state: PictureState;
+  edits: PictureEdit[];
+  url: string;
+  title: string;
+  role: string;
+  /** Of the list of texts that the person has read; needed for "checked" with a hide box. */
+  texts_digest: string;
+}
+/** The saved state that someone else made meanwhile. */
+export interface PictureConflict {
+  version: number;
+  state: PictureState;
+  updated_by: string;
+  updated_at: string | null;
+}
 export interface EvidenceBodyPreview {
   content: string;
   offset: number;
@@ -2246,6 +2408,13 @@ export interface SharedBrowserStatus {
   agent: string;
   profile_scope?: string;
   captcha?: { kind: string; url: string; since: string };
+  // The task whose profile the browser runs with, and the tasks that asked for it meanwhile.
+  task?: { id: string; name: string };
+  waiting_tasks?: { id: string; name: string; since?: string }[];
+  // The browser MCP server exists and is enabled; only in the answer of GET status.
+  mcp_ready?: boolean;
+  // Traffic capture is off and the sandbox is not required: no task gets a browser.
+  unguarded?: boolean;
   width: number;
   height: number;
 }
