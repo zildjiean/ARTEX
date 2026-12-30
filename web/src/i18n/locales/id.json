@@ -3221,6 +3221,7 @@
   "Appended or confirmed {count} scopes": "{count} cakupan ditambahkan atau dikonfirmasi",
   "Nothing to append: these scopes are already there and confirmed": "Tidak ada yang ditambahkan: cakupan ini sudah ada dan sudah dikonfirmasi",
   "findings or unfinished work changed all the time": "temuan atau pekerjaan yang belum selesai terus berubah",
+  "the recorder or the evidence store was busy all the time": "perekam atau penyimpanan bukti terus sibuk",
   "Not saved: the scope was changed elsewhere in the meantime, for example by an agent. The present rules are shown now. Please make your change again.": "Tidak disimpan: sementara itu cakupan telah diubah di tempat lain, misalnya oleh agen. Aturan yang berlaku kini ditampilkan. Silakan lakukan perubahan Anda lagi.",
   "Saving does not make the rules of others yours. These were entered by an agent or a sync, or before this was recorded: {rules}. To confirm one, enter it under Append.": "Menyimpan tidak menjadikan aturan orang lain milik Anda. Aturan ini dimasukkan oleh agen atau sinkronisasi, atau sebelum hal ini dicatat: {rules}. Untuk mengonfirmasi salah satunya, masukkan di bawah “Tambahkan”.",
   "stopped early: {reason}": "berhenti lebih awal: {reason}",

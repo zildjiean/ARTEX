@@ -3117,6 +3117,7 @@
   "the time window ended": "la plage horaire est terminée",
   "a task is being archived or restored": "une tâche est en cours d'archivage ou de restauration",
   "findings or unfinished work changed all the time": "des constats ou des travaux en cours changeaient sans arrêt",
+  "the recorder or the evidence store was busy all the time": "l'enregistreur ou le stockage des preuves était occupé sans arrêt",
   "the disk is nearly full": "le disque est presque plein",
   "ARTEX was stopped": "ARTEX a été arrêté",
   "a long read kept the database log from shrinking": "une longue lecture a empêché le journal de la base de diminuer",

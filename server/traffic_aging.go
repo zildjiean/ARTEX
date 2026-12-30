@@ -57,9 +57,12 @@ const (
 	agingClockNote = 10 * time.Minute // how often the time is written down
 	// agingPatience: after a longer wait for the lock of the evidence everything is read again.
 	agingPatience = 2 * time.Second
-	// agingFreshCheck is how old the check of a batch may be when its deletion begins. It is
-	// made again when the recorder kept the lock for longer.
+	// agingFreshCheck is how long a checked batch may wait for the lock of the recorder. After
+	// a longer wait it gives the lock back, and everything is checked again: PostgreSQL is
+	// never asked with that lock held, or a slow answer would stop the recorder too.
 	agingFreshCheck = 100 * time.Millisecond
+	// agingMaxWaits is how often in a row one batch may wait too long for a lock.
+	agingMaxWaits = 10
 	// agingMaxPlans is how many plans of one run may be made because something changed.
 	agingMaxPlans = 100
 )
@@ -70,6 +73,7 @@ const (
 	agingStopWindow  = "window"
 	agingStopArchive = "archive"
 	agingStopChanges = "changes" // the plan was out of date again and again
+	agingStopBusy    = "busy"    // the locks were taken again and again
 )
 
 type agingConfig struct {
@@ -702,7 +706,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				return err
 			}
 		}
-		for range 5 {
+		for tries, waits := 0, 0; tries < 5; {
 			if checked = (time.Time{}); stop() != "" {
 				return nil
 			}
@@ -720,7 +724,6 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				if late = time.Since(asked) > a.patience; late {
 					return nil
 				}
-				read := time.Now()
 				mark, err := a.pg.TrafficAgingMark(ctx, tx, false)
 				if err != nil {
 					return err
@@ -735,6 +738,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				if held = !stale && !plan.allows(t); stale || held {
 					return nil
 				}
+				asked := time.Now()
 				a.step("checked")
 				return do(plan.Bound, func() (bool, error) {
 					// The recorder no longer writes, but it may have kept the lock for long.
@@ -742,21 +746,20 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 					if err != nil || newest > t.UpTo || imported != plan.Hosts[t.Host].Imported {
 						return false, err // new traffic: the days start again
 					}
-					if time.Since(read) < agingFreshCheck {
-						return true, nil
-					}
-					mark, err := a.pg.TrafficAgingMark(ctx, tx, false)
-					if err == nil && mark.Rules != plan.Mark.Rules {
-						stale, remake = true, changed
-					}
-					return !stale, err
+					late = time.Since(asked) > agingFreshCheck
+					return !late, nil
 				})
 			})
 			if err == nil && held {
 				return a.pg.UnlistTrafficAging(ctx, t.Host) // it waits anew
 			}
 			if err == nil && late {
-				fresh = false // much may have happened during the wait
+				// Much may have happened during the wait, and what running tasks wrote counts too.
+				fresh, goodFor = false, time.Time{}
+				if waits++; waits == agingMaxWaits {
+					why = agingStopBusy
+					return nil
+				}
 				continue
 			}
 			if err != nil || !stale {
@@ -766,6 +769,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				return err
 			}
 			fresh = true
+			tries++
 		}
 		// Something changes all the time. The hosts stay listed and wait for the next run.
 		why = agingStopChanges

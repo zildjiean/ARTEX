@@ -243,7 +243,7 @@ type AgingOptions struct {
 	// Delete runs remove with the ids that must stay, while nothing can bind an
 	// exchange to a finding. It does not call remove when the target no longer holds.
 	// remove may have to wait long for a busy recorder. It asks still, which may be nil,
-	// when it has the lock, and deletes nothing when that no longer agrees.
+	// when it has the lock, and deletes nothing when that no longer agrees. still must be quick.
 	Delete func(target AgingTarget, ids []string, remove func(keep map[string]bool, still func() (bool, error)) error) error
 	// MinFree ends the run when the filesystem has fewer free bytes.
 	MinFree int64

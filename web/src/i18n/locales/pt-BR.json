@@ -3117,6 +3117,7 @@
   "the time window ended": "a janela de horário terminou",
   "a task is being archived or restored": "uma tarefa está sendo arquivada ou restaurada",
   "findings or unfinished work changed all the time": "achados ou trabalhos em andamento mudavam o tempo todo",
+  "the recorder or the evidence store was busy all the time": "o gravador ou o armazenamento de evidências estava ocupado o tempo todo",
   "the disk is nearly full": "o disco está quase cheio",
   "ARTEX was stopped": "o ARTEX foi parado",
   "a long read kept the database log from shrinking": "uma leitura longa impediu que o log do banco diminuísse",
