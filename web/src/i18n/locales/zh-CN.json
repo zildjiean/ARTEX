@@ -3430,6 +3430,8 @@
   "Without a choice here the task is created but waits: no agent runs and no request goes out.": "如果不在此处选择，任务会创建但保持等待：没有代理运行，也不会发出请求。",
   "Is this the target?": "这是目标吗？",
   "Is one of these the target?": "目标是其中之一吗？",
+  "A restriction stands near {target} in the text of the task. Check that it does not exclude this target.": "任务文本中 {target} 附近有限制。请检查它是否排除了此目标。",
+  "excluded in the text": "文本中已排除",
   "restriction near it in the text": "文本中其附近有限制",
   "An Android task needs no web target. It starts without one.": "Android 任务不需要 Web 目标，将直接启动。"
 }

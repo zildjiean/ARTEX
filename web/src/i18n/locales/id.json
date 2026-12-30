@@ -3430,6 +3430,8 @@
   "Without a choice here the task is created but waits: no agent runs and no request goes out.": "Tanpa pilihan di sini, tugas dibuat tetapi menunggu: tidak ada agen yang berjalan dan tidak ada permintaan yang dikirim.",
   "Is this the target?": "Apakah ini targetnya?",
   "Is one of these the target?": "Apakah salah satunya adalah targetnya?",
+  "A restriction stands near {target} in the text of the task. Check that it does not exclude this target.": "Ada pembatasan di dekat {target} dalam teks tugas. Pastikan pembatasan itu tidak mengecualikan target ini.",
+  "excluded in the text": "dikecualikan dalam teks",
   "restriction near it in the text": "ada pembatasan di dekatnya dalam teks",
   "An Android task needs no web target. It starts without one.": "Tugas Android tidak memerlukan target web. Tugas dimulai tanpa target."
 }

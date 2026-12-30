@@ -3430,6 +3430,8 @@
   "Without a choice here the task is created but waits: no agent runs and no request goes out.": "Sans choix ici, la tâche est créée mais attend : aucun agent ne s'exécute et aucune requête n'est envoyée.",
   "Is this the target?": "Est-ce la cible ?",
   "Is one of these the target?": "L’un d’eux est-il la cible ?",
+  "A restriction stands near {target} in the text of the task. Check that it does not exclude this target.": "Une restriction se trouve près de {target} dans le texte de la tâche. Vérifiez qu’elle n’exclut pas cette cible.",
+  "excluded in the text": "exclu dans le texte",
   "restriction near it in the text": "restriction à proximité dans le texte",
   "An Android task needs no web target. It starts without one.": "Une tâche Android n’a pas besoin de cible web. Elle démarre sans."
 }

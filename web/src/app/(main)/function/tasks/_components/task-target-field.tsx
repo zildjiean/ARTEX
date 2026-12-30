@@ -13,8 +13,8 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import {
   noTargetText,
-  onlySuggestion,
   refusalText,
+  restrictionText,
   type TargetPreview,
   type TargetRefusal,
   type TargetSuggestion,
@@ -86,7 +86,7 @@ export function TargetSuggestions({
         {suggestions.length === 1 ? t("Is this the target?") : t("Is one of these the target?")}
       </p>
       <ul aria-labelledby={id} className="flex flex-wrap gap-1.5">
-        {suggestions.map(({ target, restricted }) => (
+        {suggestions.map(({ target, restricted, excluded }) => (
           <li key={target} className="min-w-0 max-w-full">
             <Button
               type="button"
@@ -99,7 +99,9 @@ export function TargetSuggestions({
             >
               <code className="break-all font-mono text-xs">{target}</code>
               {restricted && (
-                <span className={cn("text-xs", REFUSAL_TEXT)}>{t("restriction near it in the text")}</span>
+                <span className={cn("text-xs", REFUSAL_TEXT)}>
+                  {excluded ? t("excluded in the text") : t("restriction near it in the text")}
+                </span>
               )}
             </Button>
           </li>
@@ -142,7 +144,7 @@ export function TaskTargetField({
   React.useEffect(() => {
     if (!ofText || target !== "") return;
     if (preview.suggestions) setSuggestions(preview.suggestions);
-    const only = preview.waits ? onlySuggestion(preview.suggestions ?? []) : "";
+    const only = (preview.waits && preview.fill) || "";
     if (only === "" || startWithoutTarget || filled?.text === text) return;
     setFilled({ text, target: only });
     onChange({ target: only });
@@ -221,11 +223,12 @@ export function TaskTargetField({
           value={target}
           disabled={disabled || startWithoutTarget}
           aria-invalid={refusal !== null}
-          aria-describedby={refusal ? `${id}-refusal` : undefined}
+          aria-describedby={refusal || preview?.warning ? `${id}-refusal` : undefined}
           onChange={(e) => onChange({ target: e.target.value })}
         />
         <p id={`${id}-refusal`} role="alert" className={cn("break-words text-xs empty:hidden", REFUSAL_TEXT)}>
           {refusal && refusalText(refusal)}
+          {!refusal && target !== "" && preview?.warning && restrictionText(preview.target)}
         </p>
       </div>
       {confirming && (

@@ -3430,6 +3430,8 @@
   "Without a choice here the task is created but waits: no agent runs and no request goes out.": "Nếu không chọn ở đây, tác vụ được tạo nhưng sẽ chờ: không có tác nhân nào chạy và không có yêu cầu nào được gửi đi.",
   "Is this the target?": "Đây có phải là mục tiêu không?",
   "Is one of these the target?": "Mục tiêu có nằm trong số này không?",
+  "A restriction stands near {target} in the text of the task. Check that it does not exclude this target.": "Có một hạn chế ở gần {target} trong văn bản của tác vụ. Hãy kiểm tra rằng nó không loại trừ mục tiêu này.",
+  "excluded in the text": "bị loại trừ trong văn bản",
   "restriction near it in the text": "có hạn chế ở gần trong văn bản",
   "An Android task needs no web target. It starts without one.": "Tác vụ Android không cần mục tiêu web. Tác vụ sẽ bắt đầu mà không có mục tiêu."
 }

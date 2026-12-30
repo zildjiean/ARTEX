@@ -3772,6 +3772,7 @@ function CreateTaskSheet({
         interceptRules: rules,
         target: target.trim(),
         confirmTarget,
+        warningShown: Boolean(targetPreview.preview?.warning),
         startWithoutTarget,
         credentials: credentials
           .map((c) => ({

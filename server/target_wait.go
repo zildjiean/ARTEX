@@ -67,6 +67,8 @@ type startPlan struct {
 	without   bool          // start without a root
 	byChoice  bool          // without is the choice of a person or a caller
 	confirmed bool          // the chosen target needed a confirmation and got it
+	warning   string        // what was shown to the person who chose the target
+	fill      string        // the target to fill the field with; a person still has to start
 }
 
 func (p startPlan) waits() bool { return p.target == "" && !p.without }
@@ -93,7 +95,7 @@ func (s *Server) readStartRules(text string, allow, block []db.AssetInterceptRul
 				}
 			}
 		}
-		return startPlan{reason: noTargetRead, found: offered}
+		return startPlan{reason: noTargetRead, found: offered, fill: reading.fill(offered)}
 	}
 	if ok {
 		target := rootTargetURL(scheme, host, port)
@@ -117,6 +119,15 @@ func (s *Server) refusedStart(host, raw, target string, block []db.AssetIntercep
 		return startPlan{reason: noTargetGateway, refused: target}, true
 	}
 	return startPlan{}, false
+}
+
+// fill returns the target to fill the field with beforehand: the only one that is offered,
+// unless the text names more hosts, or a range or a suffix.
+func (r *textReading) fill(offered []foundHost) string {
+	if len(offered) != 1 || r.only() == "" && (len(r.hosts) > 0 || r.ranges || r.unread) {
+		return ""
+	}
+	return offered[0].Target
 }
 
 // offerable drops the hosts that a person could not choose anyway.
@@ -219,43 +230,51 @@ type targetRefusal struct {
 func (r *targetRefusal) Error() string { return r.Message }
 
 const (
-	confirmExcluded = "excluded"
-	confirmScope    = "out_of_scope"
+	confirmExcluded    = "excluded"
+	confirmRestriction = "restriction" // no confirmation when its warning was shown
+	confirmScope       = "out_of_scope"
 )
 
 // checkTarget holds a chosen target against the block rules, the exclusions of the text
 // and the scope. A block rule is final. The other two need the person's confirmation: the
 // reading of a text can be wrong, and a scope can be older than the wish. confirmed
-// tells that the target needed the confirmation.
-func (s *Server) checkTarget(c *chosenTarget, text string, block []db.AssetInterceptRule, domains, cidrs []string, confirm bool) (confirmed bool, err error) {
+// tells that the target needed the confirmation. warning is the text for a target with only
+// a restriction near it: to start it with the warning in sight (warned) is the confirmation.
+func (s *Server) checkTarget(c *chosenTarget, text string, block []db.AssetInterceptRule, domains, cidrs []string, opts startOptions) (confirmed bool, warning string, err error) {
 	target := c.url.String()
 	if hit := s.blockedByRules(c.host, target, block); hit != nil {
-		return false, &targetRefusal{Code: "target_blocked", Target: target, Rule: hit,
+		return false, "", &targetRefusal{Code: "target_blocked", Target: target, Rule: hit,
 			Message: hit.String() + " covers " + c.host + "; change the rule first if this is the target"}
 	}
 	if s.isLLMGateway(c.host) {
-		return false, &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
+		return false, "", &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
 	}
 	var reasons, why []string
-	if textExcludes(text, c) {
+	switch textWarns(text, c) {
+	case confirmExcluded:
 		reasons, why = append(reasons, confirmExcluded), append(why, "the description or goal may exclude "+c.host)
+	case confirmRestriction:
+		warning = "A restriction stands near " + target + " in the text of the task. Check that it does not exclude this target."
+		if !opts.WarningShown {
+			reasons, why = append(reasons, confirmRestriction), append(why, "a restriction stands near "+c.host+" in the description or goal")
+		}
 	}
 	if len(domains)+len(cidrs) > 0 && !inScope(c.host, domains, cidrs) {
 		reasons, why = append(reasons, confirmScope), append(why, c.host+" is not in the scope of the task")
 	}
-	if len(reasons) > 0 && !confirm {
-		return false, &targetRefusal{Code: "target_confirm", Reasons: reasons, Target: target, Message: strings.Join(why, " and ") + "; confirm to use it anyway"}
+	if len(reasons) > 0 && !opts.ConfirmTarget {
+		return false, "", &targetRefusal{Code: "target_confirm", Reasons: reasons, Target: target, Message: strings.Join(why, " and ") + "; confirm to use it anyway"}
 	}
-	return len(reasons) > 0, nil
+	return len(reasons) > 0, warning, nil
 }
 
-// textExcludes reports whether the text takes the target out, or may do so.
-func textExcludes(text string, c *chosenTarget) bool {
+// textWarns reports whether the text takes the target out, or may do so (textReading.warns).
+func textWarns(text string, c *chosenTarget) string {
 	var page *url.URL
 	if hasPage(c.url) {
 		page = c.url
 	}
-	return readText(text, []ruleTarget{{host: c.host}}).needsConfirmation(c.host, page)
+	return readText(text, []ruleTarget{{host: c.host}}).warns(c.host, page)
 }
 
 func inScope(host string, domains, cidrs []string) bool {
@@ -276,7 +295,7 @@ func inScope(host string, domains, cidrs []string) bool {
 // the task reads, also the one that decomposes it.
 func targetNote(c *chosenTarget, text string) string {
 	note := "\n\nTarget (chosen by the operator): " + c.url.String()
-	if textExcludes(text, c) {
+	if textWarns(text, c) != "" {
 		note += "\nThe operator confirmed that this is the target. Every other rule of the text above stays in force."
 	}
 	return note
@@ -286,6 +305,7 @@ func targetNote(c *chosenTarget, text string) string {
 type startOptions struct {
 	Target             string `json:"target,omitempty"`               // the target, chosen by the operator; goes before the text
 	ConfirmTarget      bool   `json:"confirm_target,omitempty"`       // use target although the text excludes it or it is outside the scope
+	WarningShown       bool   `json:"warning_shown,omitempty"`        // the caller has seen the warning of the preview
 	StartWithoutTarget bool   `json:"start_without_target,omitempty"` // start also when no target can be read, instead of waiting for one
 }
 
@@ -305,6 +325,7 @@ func (s *Server) planStart(ctx context.Context, description, goal string, opts s
 				return startPlan{}, err
 			}
 			p.found = s.offerable(onlyDomain(domains, cidrs), block)
+			p.fill = readText(text, nil).fill(p.found)
 		}
 		return p, nil
 	}
@@ -317,11 +338,11 @@ func (s *Server) planStart(ctx context.Context, description, goal string, opts s
 	if err != nil {
 		return startPlan{}, err
 	}
-	confirmed, err := s.checkTarget(c, text, block, domains, cidrs, opts.ConfirmTarget)
+	confirmed, warning, err := s.checkTarget(c, text, block, domains, cidrs, opts)
 	if err != nil {
 		return startPlan{}, err
 	}
-	return startPlan{target: c.url.String(), chosen: c, confirmed: confirmed}, nil
+	return startPlan{target: c.url.String(), chosen: c, confirmed: confirmed, warning: warning}, nil
 }
 
 // plannedScope is the scope that a new task would get from its allow rules and companies
@@ -390,6 +411,7 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	req.WarningShown = true // the answer shows it
 	plan, err := s.planStart(r.Context(), req.Description, req.Goal, req.startOptions, rules, companyIDs, isAndroidProfile(req.CoverageProfile))
 	if err != nil {
 		writeTargetError(w, err)
@@ -399,7 +421,7 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p startPlan) answer() map[string]any {
-	return map[string]any{"target": p.target, "waits": p.waits(), "reason": p.reason, "refused": p.refused, "rule": p.rule,
+	return map[string]any{"target": p.target, "waits": p.waits(), "reason": p.reason, "refused": p.refused, "rule": p.rule, "warning": p.warning, "fill": p.fill,
 		"message": p.message(), "suggestions": append([]foundHost{}, p.found...)}
 }
 
@@ -424,9 +446,11 @@ func (s *Server) targetSuggestions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		plan = s.readStartRules(taskText(t.Description, t.goalSnapshot()), allow, block, false)
+		text := taskText(t.Description, t.goalSnapshot())
+		plan = s.readStartRules(text, allow, block, false)
 		if plan.target != "" { // a rule changed since: the target is still for a person to choose
 			plan = startPlan{found: []foundHost{{Target: plan.target}}}
+			plan.fill = readText(text, exactAllowTargets(allow)).fill(plan.found)
 		}
 		if plan.reason == noTargetRead && len(plan.found) == 0 {
 			info, err := taskSandboxRunInfoCheckedContext(r.Context(), s.m.pg, s.m.dir, t.ID)
@@ -435,6 +459,7 @@ func (s *Server) targetSuggestions(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			plan.found = s.offerable(onlyDomain(info.ScopeDomains, info.ScopeCIDRs), block)
+			plan.fill = readText(text, nil).fill(plan.found)
 		}
 	}
 	out := plan.answer()
@@ -470,10 +495,13 @@ func (s *Server) recordStartWithoutTarget(t *Task, by string) {
 	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: "Started without a target by " + by})
 }
 
-func (s *Server) recordChosenTarget(t *Task, c *chosenTarget, by string, confirmed bool) {
+func (s *Server) recordChosenTarget(t *Task, c *chosenTarget, by string, confirmed bool, warning string) {
 	summary := "Target " + c.url.String() + " chosen by " + by
 	if confirmed {
 		summary += ", confirmed although the text may exclude it or it is outside the scope"
+	}
+	if warning != "" {
+		summary += `. Warning shown: "` + warning + `"`
 	}
 	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 }
@@ -486,7 +514,7 @@ func orUnknown(name string) string {
 }
 
 // chooseTargetHandler handles POST /api/tasks/{id}/target for a task that waits:
-// {"target": "...", "confirm_target": true} or {"start_without_target": true}.
+// {"target": "...", "confirm_target": true, "warning_shown": true} or {"start_without_target": true}.
 func (s *Server) chooseTargetHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -540,7 +568,7 @@ func (s *Server) chooseTarget(ctx context.Context, t *Task, req startOptions, by
 	}
 	text := taskText(t.Description, t.goalSnapshot())
 	var c *chosenTarget
-	note, confirmed := "", false
+	note, warning, confirmed := "", "", false
 	if !req.StartWithoutTarget {
 		if c, err = parseChosenTarget(req.Target); err != nil {
 			return nil, &targetRefusal{Code: "target_invalid", Message: err.Error()}
@@ -557,7 +585,7 @@ func (s *Server) chooseTarget(ctx context.Context, t *Task, req startOptions, by
 		if err != nil {
 			return nil, fmt.Errorf("read the scope of the task: %w", err)
 		}
-		if confirmed, err = s.checkTarget(c, text, block, info.ScopeDomains, info.ScopeCIDRs, req.ConfirmTarget); err != nil {
+		if confirmed, warning, err = s.checkTarget(c, text, block, info.ScopeDomains, info.ScopeCIDRs, req); err != nil {
 			return nil, err
 		}
 		// The root first: a task never leaves the wait without the target it was given.
@@ -574,7 +602,7 @@ func (s *Server) chooseTarget(ctx context.Context, t *Task, req startOptions, by
 		return nil, err
 	}
 	if c != nil {
-		s.recordChosenTarget(t, c, by, confirmed)
+		s.recordChosenTarget(t, c, by, confirmed, warning)
 		if startFingerprint(text) {
 			s.fingerprintTaskAsync(t, c.url.String())
 		}

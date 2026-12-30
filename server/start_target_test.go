@@ -273,3 +273,45 @@ func TestStartTextIsRobust(t *testing.T) {
 		}
 	}
 }
+
+// Which warning the only host of a text gets, and when it is filled in beforehand.
+func TestOnlyHostWarning(t *testing.T) {
+	for text, want := range map[string]string{
+		"ทดสอบ {S} ห้ามลบข้อมูล":                     confirmRestriction,
+		"ทดสอบ {S} ห้ามทำให้ระบบล่ม":                 confirmRestriction,
+		"ทดสอบ {S} ไม่มีบัญชีทดสอบ":                  confirmRestriction,
+		"ทดสอบ {S} ห้ามส่งอีเมลหรือ SMS":             confirmRestriction,
+		"Test {S}. Do not disrupt the service.":      confirmRestriction,
+		"Test {S}, be careful not to break anything": confirmRestriction,
+		"Do a non-destructive pentest of {S}.":       confirmRestriction,
+		"Do not test {S}":                            confirmExcluded,
+		"Don't touch {S}":                            confirmExcluded,
+		"{S} must not be scanned":                    confirmExcluded,
+		"ห้ามทดสอบ {S}":                              confirmExcluded,
+		"อย่ายุ่งกับ {S}":                            confirmExcluded,
+		"ยกเว้น {S}":                                 confirmExcluded,
+		"不要测试 {S}":                                   confirmExcluded,
+		"{S} is out of scope":                        confirmExcluded,
+		"Target: {S} (cancelled)":                    confirmExcluded,
+		"Target: {S} - no":                           confirmExcluded,
+		"Target: {S}\nThis one: never":               confirmExcluded,
+		"Target: {S} ❌":                              confirmExcluded,
+	} {
+		r := readText(fill(text), nil)
+		if got := r.warns("shop.example.com", nil); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+		if found := r.found(); r.fill(found) != "https://shop.example.com" || found[0].Excluded != (want == confirmExcluded) {
+			t.Errorf("%q: fills %q, %v", text, r.fill(found), found)
+		}
+	}
+	for _, text := range []string{
+		"Test {S} and {D}", "Test {S}, never {D}", "Test {S} ห้ามลบข้อมูล\nร้านค้า.ไทย", "Test {S} ห้ามลบข้อมูล. Out of scope: 10.0.0.0/24",
+		"Test {S} ห้ามลบข้อมูล. Out of scope: *.example.org", "Test {S} ห้ามลบข้อมูล. Out of scope: 10.0.0.1 to 10.0.0.9", "Test {S} ห้ามลบข้อมูล, not 10.0.0.x",
+	} {
+		r := readText(fill(text), nil)
+		if got := r.fill(r.found()); got != "" || r.warns("shop.example.com", nil) == confirmRestriction {
+			t.Errorf("%q: fills %q, warns %q", text, got, r.warns("shop.example.com", nil))
+		}
+	}
+}

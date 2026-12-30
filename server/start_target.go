@@ -92,6 +92,8 @@ type textReading struct {
 	byName map[string]*hostReading
 	plain  []string // the targets of a text in a plain form
 	ranges bool     // it holds a range of hosts that is not read
+	unread bool     // something looks like a host, but is not read as one
+	out    bool     // words of the text take a host out (takesOut)
 	wide   []wideExclusion
 	near   []wideExclusion       // the same behind a text that is not understood
 	pages  map[string][]*url.URL // the excluded pages of a host
@@ -198,13 +200,52 @@ func (r *textReading) needsConfirmation(host string, page *url.URL) bool {
 		slices.ContainsFunc(r.near, func(w wideExclusion) bool { return w.covers(host) })
 }
 
-// The signs of a restriction. "*" ends a stem.
-var startSigns = indexSigns("no not never none nothing nobody nowhere neither nor non cannot cant wont isnt arent doesnt shouldnt mustnt dont* but exclu* excl except excepts excepted excepting exception exceptions exempt* former* previous* old avoid* skip* without omit* ignor* refrain* abstain* " +
-	"forgo forbid* forbad* prohibit* disallow* ban bans banned black* blocklist* denylist* deny denied out outside oos off stay steer keep hands leave leaving stop* halt cease disregard* drop* cancel* decommission* deprecat* retire* shut* " +
-	"unless until besides barring minus sans apart aside rather instead third belong* own owns owned untouch* spare beware miss forget remove* descop* de-scop* unauthori* refus* vendor* supplier* restrict* reserved block* hold wait legal " +
-	"ห้าม อย่า เว้น ไม่ งด เลี่ยง ข้าม นอก ระวัง เลิก หยุด มิให้ มิได้ ปล่อย เป็นของ ของคนอื่น บุคคลที่สาม ยุ่ง ตัดออก เอาออก แทน สงวน พ้น เดิม เก่า " +
-	"不 勿 禁 除 别 范围外 范围之外 超出 跳过 忽略 停 第三方 替 旧 原 " +
-	"nicht kein* ohne außer ausgenommen ausgeschlossen verboten excepto salvo fuera sin prohibido ne pas sauf hors interdit* não exceto fora sem jangan kecuali bukan tidak dilarang luar değil hariç dışı* yasak không trừ ngoài cấm đừng")
+// only returns the host of a text that names exactly one, and no range, no suffix and
+// nothing else that looks like a host.
+func (r *textReading) only() string {
+	name := ""
+	for _, h := range r.hosts {
+		switch {
+		case h.target != nil && h.target.incidental || reCallback.MatchString(h.host):
+		case name != "":
+			return ""
+		default:
+			name = h.host
+		}
+	}
+	if r.ranges || r.unread || len(r.wide)+len(r.near) > 0 {
+		return ""
+	}
+	return name
+}
+
+// warns says what a person who picks the host has to know: "" = nothing, confirmExcluded =
+// the text may exclude it, which needs a confirmation, confirmRestriction = it is the only
+// host of the text, and only a restriction about something else stands near it.
+func (r *textReading) warns(host string, page *url.URL) string {
+	switch {
+	case !r.needsConfirmation(host, page):
+		return ""
+	case r.only() == host && !r.out && !r.coversPage(host, page):
+		return confirmRestriction
+	}
+	return confirmExcluded
+}
+
+// The signs of a restriction. "*" ends a stem. generalSigns say no to anything ("do not
+// delete data"), the others mostly take a host out.
+const (
+	generalSigns = "no not never none nothing nobody nowhere neither nor non cannot cant wont isnt arent doesnt shouldnt mustnt dont* but refrain* abstain* stop* keep unless until rather instead beware wait " +
+		"ห้าม อย่า ไม่ งด ระวัง หยุด มิให้ มิได้ แทน 不 勿 禁 "
+	excludingSigns = "exclu* excl except excepts excepted excepting exception exceptions exempt* former* previous* old avoid* skip* without omit* ignor* " +
+		"forgo forbid* forbad* prohibit* disallow* ban bans banned black* blocklist* denylist* deny denied out outside oos off stay steer hands leave leaving halt cease disregard* drop* cancel* decommission* deprecat* retire* shut* " +
+		"besides barring minus sans apart aside third belong* own owns owned untouch* spare miss forget remove* descop* de-scop* unauthori* refus* vendor* supplier* restrict* reserved block* hold legal " +
+		"เว้น เลี่ยง ข้าม นอก เลิก ปล่อย เป็นของ ของคนอื่น บุคคลที่สาม ยุ่ง ตัดออก เอาออก สงวน พ้น เดิม เก่า " +
+		"除 别 范围外 范围之外 超出 跳过 忽略 停 第三方 替 旧 原 " +
+		"nicht kein* ohne außer ausgenommen ausgeschlossen verboten excepto salvo fuera sin prohibido ne pas sauf hors interdit* não exceto fora sem jangan kecuali bukan tidak dilarang luar değil hariç dışı* yasak không trừ ngoài cấm đừng"
+)
+
+var startSigns, outSigns = indexSigns(generalSigns + excludingSigns), indexSigns(excludingSigns)
 
 // indexSigns sorts words by their first letter, or by the third byte in Thai and
 // Chinese.
@@ -221,7 +262,26 @@ func indexSigns(words string) (index [256][]string) {
 
 // restricts reports whether text holds a sign of a restriction. One pass over the
 // bytes is far cheaper than a pattern of all words.
-func restricts(text string) bool {
+func restricts(text string) bool { return hasSign(text, &startSigns, true) }
+
+// takesOut reports whether the text of a task with one host may take this host out: a word
+// that excludes, a "do not test", or a "no" without anything else that it speaks of. It
+// tells "do not test it" from "do not delete data".
+func takesOut(words string) bool {
+	if hasSign(words, &outSigns, false) || reNoTest.MatchString(words) {
+		return true
+	}
+	for line := range strings.Lines(words) {
+		for _, s := range sentences(line) {
+			if part := line[s[0]:s[1]]; restricts(part) && aboutHosts(reLabelWord.ReplaceAllString(part, " ")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasSign(text string, signs *[256][]string, short bool) bool {
 	letter := func(i int) bool {
 		return i >= 0 && i < len(text) && (text[i]|0x20 >= 'a' && text[i]|0x20 <= 'z')
 	}
@@ -229,17 +289,17 @@ func restricts(text string) bool {
 		c := text[i]
 		switch {
 		case letter(i) && !letter(i-1):
-			for _, w := range startSigns[c|0x20] {
+			for _, w := range signs[c|0x20] {
 				stem, isStem := strings.CutSuffix(w, "*")
 				if end := i + len(stem); end <= len(text) && strings.EqualFold(text[i:end], stem) && (isStem || !letter(end)) {
 					return true
 				}
 			}
-			if c|0x20 == 't' && reNt.MatchString(text[max(0, i-4):i]) { // "don't"
+			if short && c|0x20 == 't' && reNt.MatchString(text[max(0, i-4):i]) { // "don't"
 				return true
 			}
 		case c >= utf8.RuneSelf && i+2 < len(text):
-			for _, w := range startSigns[text[i+2]] {
+			for _, w := range signs[text[i+2]] {
 				if strings.HasPrefix(text[i:], w) && !partOfThaiWord(text, i, w) {
 					return true
 				}
@@ -273,6 +333,9 @@ var (
 	reNt = regexp.MustCompile("(?i)n(?:['’‘`´ʼ′])$")
 	// reMarkedOut matches a mark that crosses an entry of a list out.
 	reMarkedOut = regexp.MustCompile(`~~|[✗✘❌🚫⛔]|(?i:(?:^|[\s\[(|` + hostMark + `])(?:x|n/?a)(?:$|[\s\])|.,]))`)
+	// reNoTest matches "do not test" in its forms.
+	reNoTest    = regexp.MustCompile(`(?i)(?:\b(?:not|never|no|nobody|stop|refrain\s+from|cannot|cant|dont|wont|mustnt|shouldnt)|n['’‘` + "`" + `´ʼ′]t|ห้าม|อย่า|ไม่|งด|หยุด|มิให้|不|勿|禁止?)\s*(?:(?:be|to|yet|ever|please|any|longer|for|ต้อง|ได้|ให้|ควร|อนุญาตให้|ทำการ|ไป|要|得|能|可)\s*)*(?:` + testWords + `|target|probe|use|ยุ่ง|攻击)`)
+	reLabelWord = regexp.MustCompile(`(?i)\b(?:urls?|domains?|web|app|website|status|note)\b|` + hostMark + `+|` + labelWords)
 	// reLimits matches softer words that only matter for a request at the start.
 	reLimits = regexp.MustCompile(`(?i)\b(?:only|solely|limit|allow|permi|other|careful|caution)|เฉพาะ|เท่านั้น|อื่น|จำกัด|อนุญาต`)
 	// reGlued matches what may stand right behind a name without a space.
@@ -597,6 +660,8 @@ func readText(text string, rules []ruleTarget) *textReading {
 	r := newTextReading(raw, mentions, doubt, excluded, labelled)
 	r.plain = plainTargets(raw, words, mentions)
 	r.ranges = unreadRange(raw, mentions)
+	r.unread = reUnread.MatchString(raw)
+	r.out = takesOut(words)
 	for i, m := range mentions {
 		if unclearAround(raw, words, mentions, i) {
 			if m.last.IsValid() {
@@ -728,7 +793,8 @@ func sentences(line string) (out [][2]int) {
 // foundHost is a host of the text that a person can pick as the target.
 type foundHost struct {
 	Target     string `json:"target"`
-	Restricted bool   `json:"restricted,omitempty"` // the text may exclude it; it needs a confirmation
+	Restricted bool   `json:"restricted,omitempty"` // a restriction or an unclear text stands near it
+	Excluded   bool   `json:"excluded,omitempty"`   // the only host of the text, and the text excludes it
 }
 
 const maxFoundHosts = 6
@@ -750,7 +816,7 @@ func (r *textReading) found() (out []foundHost) {
 			if h.target == nil || h.target.incidental || reCallback.MatchString(h.host) || rank(h) != i || len(out) == maxFoundHosts {
 				continue
 			}
-			out = append(out, foundHost{h.url(), i > 0})
+			out = append(out, foundHost{h.url(), i > 0, r.only() == h.host && r.warns(h.host, h.page) == confirmExcluded})
 		}
 	}
 	return out

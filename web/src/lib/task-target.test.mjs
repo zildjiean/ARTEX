@@ -1,5 +1,5 @@
 import { ApiError, responseError } from "@/lib/api-fetch";
-import { noTargetText, onlySuggestion, refusalText, targetRefusal } from "@/lib/task-target";
+import { noTargetText, refusalText, suggestionWarning, targetRefusal } from "@/lib/task-target";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -53,10 +53,17 @@ test("a waiting task says that its target is blocked, and by which rule", () => 
   assert.match(noTargetText({ reason: "no_target" }), /^No target could be read/);
 });
 
-test("only a single host without a restriction is filled in beforehand", () => {
-  const shop = { target: "https://shop.example.com" };
-  assert.equal(onlySuggestion([shop]), shop.target);
-  assert.equal(onlySuggestion([{ ...shop, restricted: true }]), "");
-  assert.equal(onlySuggestion([shop, { target: "https://b.example.com", restricted: true }]), "");
-  assert.equal(onlySuggestion([]), "");
+test("the warning beside a target that was filled in beforehand", () => {
+  const target = "https://shop.example.com";
+  assert.equal(suggestionWarning({ target }), "");
+  assert.match(
+    suggestionWarning({ target, restricted: true }),
+    /^A restriction stands near https:\/\/shop\.example\.com/,
+  );
+  assert.match(
+    suggestionWarning({ target, restricted: true, excluded: true }),
+    /^The text of the task may exclude https/,
+  );
+  const refusal = { code: "target_confirm", reasons: ["restriction"], target, message: "" };
+  assert.equal(refusalText(refusal), suggestionWarning({ target, restricted: true }));
 });

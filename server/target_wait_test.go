@@ -311,7 +311,6 @@ func TestChosenTargetIsChecked(t *testing.T) {
 		{"excluded", excluding, nil, "https://docs.example.org/", 409, "target_confirm", "[excluded]"},
 		{"outside the scope", noTargetGoal, []map[string]any{allow}, "shop.example.org", 409, "target_confirm", "[out_of_scope]"},
 		{"both", excluding, []map[string]any{allow}, "docs.example.org", 409, "target_confirm", "[excluded out_of_scope]"},
-		{"a rule about the data only", "ทดสอบ https://shop.example.com ห้ามลบข้อมูล", nil, "https://shop.example.com", 409, "target_confirm", "[excluded]"},
 		{"excluded on the line below", "Targets:\n- docs.example.org\n  Out of scope\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
 		{"an unknown word on the line below", "Targets:\n- docs.example.org\n  florbed\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
 		{"in an excluded range", "Test our servers. Out of scope: 192.0.2.1 to 192.0.2.9", nil, "192.0.2.5", 409, "target_confirm", "[excluded]"},
@@ -589,6 +588,61 @@ func TestBlockedTargetNamesItsRule(t *testing.T) {
 	}
 	if !task.awaitsTarget() {
 		t.Fatal("the task started by itself")
+	}
+}
+
+// The only host of a text is filled in beforehand and never started by itself. With only a
+// restriction near it, the start with the warning in sight is the confirmation, and the
+// activity has the text of the warning. A text that excludes it asks once more.
+func TestOnlyHostOfTheTextIsFilledIn(t *testing.T) {
+	const pad = " Report every finding with a proof that the developers can repeat."
+	const shop = "https://shop.example.com"
+	for _, c := range []struct{ name, goal, mark string }{
+		{"restriction", "ทดสอบ " + shop + " ห้ามลบข้อมูล" + pad, `[{"restricted":true,"target":"` + shop + `"}]`},
+		{"excluded", "ห้ามทดสอบ " + shop + pad, `[{"excluded":true,"restricted":true,"target":"` + shop + `"}]`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
+			fields := map[string]any{"goal": c.goal}
+			filled := func(what string, out map[string]any) {
+				t.Helper()
+				if marks, _ := json.Marshal(out["suggestions"]); out["fill"] != shop || out["waits"] != true || out["target"] != "" || string(marks) != c.mark {
+					t.Fatalf("%s: %v", what, out)
+				}
+			}
+			raw, _ := json.Marshal(fields)
+			_, out := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
+			filled("preview", out)
+			fields["target"] = shop
+			raw, _ = json.Marshal(fields)
+			code, out := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
+			if c.name == "restriction" && (code != 200 || !strings.HasPrefix(fmt.Sprint(out["warning"]), "A restriction stands near "+shop)) || c.name == "excluded" && (code != 409 || fmt.Sprint(out["reasons"]) != "[excluded]") {
+				t.Fatalf("preview of the typed target: %d %v", code, out)
+			}
+			// A new task with this target but without the warning in sight is refused as well.
+			if code, out := p.do(t, "POST", "/api/tasks", string(raw)); code != 409 {
+				t.Fatalf("a new task without a confirmation: %d %v", code, out)
+			}
+			delete(fields, "target")
+			task, _ := p.create(t, fields)
+			p.silent(t, task.ID, "the creation")
+			_, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+			filled("waiting task", out)
+			if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"`+shop+`"}`); code != 409 || fmt.Sprint(out["reasons"]) != map[string]string{"restriction": "[restriction]", "excluded": "[excluded]"}[c.name] {
+				t.Fatalf("a start without the warning: %d %v", code, out)
+			}
+			code, out = p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"`+shop+`","warning_shown":true}`)
+			if c.name == "excluded" {
+				if code != 409 {
+					t.Fatalf("the warning is no confirmation for an excluded host: %d %v", code, out)
+				}
+				p.silent(t, task.ID, "the refused starts")
+				return
+			}
+			if log := p.activity(t, task); code != 200 || !strings.Contains(log, "Target "+shop+" chosen by ") || !strings.Contains(log, "Warning shown: ") || !strings.Contains(log, "A restriction stands near "+shop+" in the text of the task. Check that") {
+				t.Fatalf("start with the warning: %d %v, activity %s", code, out, log)
+			}
+		})
 	}
 }
 

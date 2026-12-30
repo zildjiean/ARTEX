@@ -512,6 +512,7 @@ export const api = {
     turbo?: boolean; // omitted = off
     target?: string; // chosen by the operator; goes before the text
     confirmTarget?: boolean;
+    warningShown?: boolean; // the form showed the warning of the preview
     startWithoutTarget?: boolean; // omitted: a task without a readable target waits
     useBrowser?: boolean; // omitted = off
   }) => {
@@ -538,6 +539,7 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       target: input.target,
       confirm_target: input.confirmTarget,
+      warning_shown: input.warningShown,
       start_without_target: input.startWithoutTarget,
       use_browser: input.useBrowser ? true : undefined, // dropped by JSON.stringify when off
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
@@ -582,10 +584,14 @@ export const api = {
   // Why a task waits for its target, and the hosts to pick from.
   taskTargetState: (id: string, signal?: AbortSignal) => get<TargetPreview>(`/tasks/${id}/target`, signal),
   // Ends the wait of a task without a target and starts it.
-  chooseTaskTarget: (id: string, choice: { target?: string; confirmTarget?: boolean; startWithoutTarget?: boolean }) =>
+  chooseTaskTarget: (
+    id: string,
+    choice: { target?: string; confirmTarget?: boolean; warningShown?: boolean; startWithoutTarget?: boolean },
+  ) =>
     post<Task & { start_error?: string }>(`/tasks/${id}/target`, {
       target: choice.target,
       confirm_target: choice.confirmTarget,
+      warning_shown: choice.warningShown,
       start_without_target: choice.startWithoutTarget,
     }),
   workerMemoryProfiles: (signal?: AbortSignal) =>

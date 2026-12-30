@@ -3430,6 +3430,8 @@
   "Without a choice here the task is created but waits: no agent runs and no request goes out.": "Burada seçim yapılmazsa görev oluşturulur ama bekler: hiçbir ajan çalışmaz ve hiçbir istek gönderilmez.",
   "Is this the target?": "Hedef bu mu?",
   "Is one of these the target?": "Hedef bunlardan biri mi?",
+  "A restriction stands near {target} in the text of the task. Check that it does not exclude this target.": "Görev metninde {target} yakınında bir kısıtlama var. Bu hedefi hariç tutmadığını kontrol edin.",
+  "excluded in the text": "metinde hariç tutulmuş",
   "restriction near it in the text": "metinde yakınında kısıtlama var",
   "An Android task needs no web target. It starts without one.": "Bir Android görevinin web hedefine ihtiyacı yoktur. Hedefsiz başlar."
 }

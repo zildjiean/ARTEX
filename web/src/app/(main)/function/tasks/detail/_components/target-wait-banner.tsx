@@ -11,8 +11,8 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import {
   noTargetText,
-  onlySuggestion,
   refusalText,
+  suggestionWarning,
   type TargetPreview,
   type TargetRefusal,
   targetRefusal,
@@ -32,7 +32,9 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
   const [state, setState] = React.useState<TargetPreview | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const suggestions = state?.suggestions ?? [];
-  const only = onlySuggestion(suggestions);
+  const only = state?.fill ?? "";
+  const filled = only !== "" && target === only;
+  const warning = filled && !refusal ? suggestions.map(suggestionWarning).join("") : "";
   React.useEffect(() => {
     const ctl = new AbortController();
     api.taskTargetState(taskId, ctl.signal).then(
@@ -40,7 +42,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
         if (ctl.signal.aborted) return;
         setState(found);
         // Filled beforehand, so that one click confirms it. It never starts by itself.
-        setTarget((typed) => typed || onlySuggestion(found.suggestions ?? []));
+        setTarget((typed) => typed || (found.fill ?? ""));
       },
       () => {
         // the field works without it
@@ -85,9 +87,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
             {state?.reason && `${noTargetText(state)} `}
             {t("No agent runs and no request goes out until you choose the target or start the task without one.")}
           </p>
-          {only !== "" && target === only && (
-            <p className="text-xs">{t("The only suggestion is filled in for you. Check it, then start.")}</p>
-          )}
+          {filled && <p className="text-xs">{t("The only suggestion is filled in for you. Check it, then start.")}</p>}
         </div>
       </div>
       <TargetSuggestions
@@ -103,7 +103,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (target.trim()) void start({ target: target.trim() });
+          if (target.trim()) void start({ target: target.trim(), warningShown: warning !== "" });
         }}
       >
         <Input
@@ -117,7 +117,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           value={target}
           readOnly={busy}
           aria-invalid={refusal !== null}
-          aria-describedby={refusal ? `${id}-refusal` : undefined}
+          aria-describedby={refusal || warning ? `${id}-refusal` : undefined}
           onChange={(e) => {
             setTarget(e.target.value);
             setRefusal(null);
@@ -137,9 +137,9 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
         </Button>
       </form>
       <div role="alert" className={cn("flex flex-wrap items-center gap-2 text-xs empty:hidden", REFUSAL_TEXT)}>
-        {refusal && (
+        {(refusal || warning) && (
           <span id={`${id}-refusal`} className="min-w-0 break-words">
-            {refusalText(refusal)}
+            {refusal ? refusalText(refusal) : warning}
           </span>
         )}
         {refusal?.code === "target_confirm" && (
