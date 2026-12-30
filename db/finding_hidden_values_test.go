@@ -17,6 +17,7 @@ var findingTextsNotPrinted = map[string]string{
 	"finding_traffic_bindings": "snapshot_id role",
 	// The heads are encrypted and, like the bodies, attachments of the evidence.
 	"traffic_evidence_snapshots":    "id source_traffic_id method content_type req_head resp_head req_hash resp_hash",
+	"traffic_aging_releases":        "host", // whose traffic a person let go
 	"xfinit_finding_picture_checks": "state edits updated_by original_sha256 copy_sha256 copy_mime real_sha256 real_mime page hidden",
 	"xfinit_finding_pictures":       "source sha256 mime warnings traffic_id",
 }
@@ -26,7 +27,7 @@ var findingTextsNotPrinted = map[string]string{
 func TestEachTextOfAFindingIsListed(t *testing.T) {
 	t.Parallel()
 	d := openScratchMigratedDB(t, "finding_texts")
-	for table := range findingTextRows {
+	for table := range findingTextsNotPrinted {
 		var known []string
 		for _, c := range findingTextColumns {
 			if c.table == table {
@@ -51,7 +52,7 @@ AND udt_name IN ('text','varchar','bpchar','json','jsonb','_text','_varchar','_j
 		t.Fatal(err)
 	}
 	for _, table := range tables {
-		if findingTextRows[table] == "" && table != "xfinit_finding_steps" {
+		if findingTextRows[table] == "" && findingTextsNotPrinted[table] == "" && table != "xfinit_finding_steps" {
 			t.Errorf("the table %s belongs to a finding, but its texts are not listed", table)
 		}
 	}
