@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ func stepsTestTool(t *testing.T) (*db.DB, actool.CoreTool) {
 	})
 	ts := NewToolSet(nil, "")
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
+	ts.SetTrafficProofChecker(func(_ context.Context, id string) (bool, error) { return id != "gone", nil })
 	return d, ts.addFinding()
 }
 
@@ -42,6 +44,7 @@ func TestReportFindingKeepsTheFindingWithBrokenSteps(t *testing.T) {
 		{"object", `,"steps":{"1":"open"}`, "none saved", 0},
 		{"mixed", `,"steps":[{"action":"open"},7,{"url":"x"}]`, "1 saved (2 without an action dropped", 1},
 		{"wrong types", `,"steps":[{"action":"open","seen":{"status":200},"traffic_id":9}]`, "1 saved", 1},
+		{"request gone", `,"steps":[{"action":"open","traffic_id":"9"},{"action":"read","traffic_id":"gone"}]`, "2 saved (step 2: no such recorded request", 2},
 		{"control characters", `,"steps":[{"action":"open\u0000\u0007 it"}]`, "1 saved", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

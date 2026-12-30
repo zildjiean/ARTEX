@@ -21,7 +21,7 @@ func TestRestoreOfADuePictureHasNoOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":45,"h":6}],"title":"คำสั่งซื้อของสมชาย","url":"https://shop.example.com/orders/2?token=***"}`); w.Code != 200 {
+	if w := checkPicture(t, req, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":45,"h":6}],"title":"คำสั่งซื้อของสมชาย","url":"https://shop.example.com/orders/2?token=***"}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
 	if _, err := pg.Exec(`UPDATE findings SET summary='เห็นคำสั่งซื้อของสมชาย' WHERE id=$1`, f.FindingID); err != nil {

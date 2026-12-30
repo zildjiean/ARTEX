@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -49,8 +50,8 @@ type findingStepsStore interface {
 
 // SaveFindingSteps stores the steps a model sent for a finding that exists. It
 // returns what happened, for the model, and never an error; "" means that the
-// call had no steps.
-func SaveFindingSteps(ctx context.Context, store findingStepsStore, findingID int64, raw json.RawMessage) string {
+// call had no steps. exists looks up a recorded request; nil when there is no way to.
+func SaveFindingSteps(ctx context.Context, store findingStepsStore, findingID int64, raw json.RawMessage, exists func(context.Context, string) (bool, error)) string {
 	steps, notes := db.ParseFindingSteps(raw)
 	status := ""
 	if len(steps) > 0 {
@@ -63,6 +64,19 @@ func SaveFindingSteps(ctx context.Context, store findingStepsStore, findingID in
 			return "not saved: a person edited the steps of this finding, and those are kept"
 		}
 		status = fmt.Sprintf("%d saved", len(steps))
+		// Asked after the save: from then on a request that is there stays.
+		var gone []string
+		for i, step := range steps {
+			if step.TrafficID == "" || exists == nil {
+				continue
+			}
+			if there, err := exists(ctx, step.TrafficID); err == nil && !there {
+				gone = append(gone, strconv.Itoa(i+1))
+			}
+		}
+		if len(gone) > 0 {
+			notes = append(notes, "step "+strings.Join(gone, ", ")+": no such recorded request, it was deleted or the ID is wrong; send it again to have it as evidence")
+		}
 	} else if len(notes) > 0 {
 		status = "none saved"
 	}
@@ -73,7 +87,7 @@ func SaveFindingSteps(ctx context.Context, store findingStepsStore, findingID in
 }
 
 func (t *ToolSet) saveFindingSteps(ctx context.Context, findingID int64, raw json.RawMessage) string {
-	if status := SaveFindingSteps(ctx, t.ts, findingID, raw); status != "" {
+	if status := SaveFindingSteps(ctx, t.ts, findingID, raw, t.trafficProofChecker); status != "" {
 		return status
 	}
 	return "none"

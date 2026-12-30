@@ -59,6 +59,8 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
   a picture or a step names, also when it is not bound to the finding, and holds a host that only the address of a
   picture of the finding names, like a host in the report. Steps are stored under the same lock as bindings, so the
   clean-up sees a step that names a request, or has deleted the request before the step was stored.
+- A step that is stored after its request was deleted, or that has a wrong ID, is stored too. The step says "There is no such
+  recorded request", the agent reads the number of the step, and the view gives no request number.
 - A picture can come after its request was deleted. It is stored, and the finding says "The recorded request of this
   picture was deleted"; the agent reads that it has to send the request again before it can bind it.
 - A task archive takes the request that a picture or a step names along by its id, also of a host that does not
@@ -78,15 +80,35 @@ arrows for what matters, with the pointer or the keyboard.
 **Suggestions** come from fixed rules (`evidence/picture_text.go`) on the words of the page and their places,
 which the server read when it took the picture: e-mail addresses, phone, ID and card numbers, tokens, password
 and filled-in fields. No model sees the words or the picture. A picture added by hand has no words, so it has
-no suggestions. Suggestions miss data: names, addresses and text inside images. The window says so, and a
-person must confirm to have looked at the whole picture.
+no suggestions. Suggestions miss data: names, addresses and text inside images. The window says so.
 
 **A person reads the texts.** ARTEX hides only what it recognises, and no program can promise that a text has no
-name left. So nothing here says "complete". As soon as there is a hide box, the window says this in one sentence and
-shows the texts to read, as the boxes on the screen leave them in a masked report: address, title, account, steps
-and the other texts of the finding (`POST …/pictures/{id}/texts`, which saves nothing). The confirmation is then "I
-looked at the whole picture and read the texts"; it cannot be ticked before the texts are there, and a change of the
-boxes takes it back. Everything below is help for this reading, not a replacement.
+name left. So nothing here says "complete". For every picture, with a hide box or without, the window says this in one
+sentence and shows the texts to read, because a report prints them with the picture: address, title, account, steps and
+the other texts of the finding, as the boxes and fields on the screen leave them in a masked report (`POST
+…/pictures/{id}/texts`, which saves nothing). The confirmation is "I looked at the whole picture and read the texts". It
+cannot be ticked before the texts are there. Every change of a box, a mark, the address, the title or the account takes
+it back, and "Save as checked" stays off until the new list is there; when the list does not load, the window offers to
+try again. Everything below is help for this reading, not a replacement. The list hides what this picture hides: a word
+that only another picture hides can be read in it.
+
+**What the server enforces.** The answer with the texts has a `digest`: the SHA-256 of exactly this list, the hide boxes
+and the picture. `PUT …/check` with `state: "checked"` must send it back as `texts_digest`. The server makes the list
+again from what is saved, and answers 409 and saves nothing with `code`
+- `texts_not_confirmed` when the digest is missing,
+- `texts_changed` when the list, a hide box or the picture is another one: someone changed a step or the summary, or
+  the title that is sent is not the title that was read. The window then loads the list again and asks to read it again.
+
+The texts are compared once more in the transaction that saves the check. A draft and "Not usable for a report" need no
+digest, because they put nothing into a report.
+
+**What it cannot enforce** is that a person really read. A script with the session of a person can ask for the list and
+send its digest back. The row keeps who said it.
+
+**When a text changes after the check** the picture stays checked: the check says that the texts were read as they were at
+`checked_at`, and nothing more. ARTEX does not put the picture back and does not tell the portal. Whoever opens the picture
+sees the warnings for the texts as they are then, and has to read the new list to save again. So the portal asks its own
+person to read the texts of each report (below).
 
 **States.** Not checked, Checked, and Not usable for a report. Only `PUT …/pictures/{id}/check` with a signed-in
 operator sets the last two; no tool, MCP call, template or API of an agent does
@@ -120,15 +142,16 @@ only a Chinese character, two letters of such a script, or two characters with a
 without a space. The browser gives the single words, but not which of them is the secret, and hiding each would
 take `ลูกค้า` out of the whole report. So ARTEX hides them only where they stand together, and the window always says
 so. It lists each of these words that can still be read, with the places: address, title, account, steps and texts
-of the finding. "Hide this word too" draws a box over that word alone, and a word with a box of its own is hidden
-everywhere; so does a box that a person draws over the name. There is no such warning when every word is hidden by
+of the finding. "Hide this word too" draws a box over that word alone, and a word with a box of its own is replaced
+wherever the rule above recognises it; so does a box that a person draws over the name. There is no such warning when every word is hidden by
 itself, or is a form of address (`คุณ`, `さん`). For the parts of a word with signs in it (`Customer:Jane`, `Jane's`,
 an e-mail address), for words in an input field, and for a Korean name with a particle (`김철수는`), the page gives no
 place: the window names them, and the person changes the text. The list has 50 words at most and says how many more
 there are.
 
 The window stays open after "Save as checked" while it has any warning. A line above the buttons then has the most
-important one and the number of the others. It covers nothing and can be closed.
+important one and the number of the others. It covers nothing, can be closed, and goes with the next change, because it speaks
+of what was saved. The keyboard goes on from there.
 
 The window also warns when
 - the text under a box is not fully known: the box cuts a word, lies on no known text, on a password, a list or an
@@ -284,10 +307,11 @@ How to read them:
   `janesample`), and by the rule "Where a hidden value counts" above. It can have values of one or two characters:
   use them all. **A reader that takes every short value only where no letter is beside it leaves Thai names readable.**
 - `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
-  the person who checked the picture was told to look at the texts of the finding. An empty list means that no known word is left.
+  the person who checked the picture was told to look at the texts of the finding. An empty list means that
+  ARTEX knows no word to replace: none is left in a text, or the boxes lie on nothing that it knows.
 - **`hidden` is never a promise that the texts are complete.** Whatever `hidden_gap_known` says, a masked report with a
-  picture that has a hide box needs a person who reads the texts before it goes out: the portal has to say so for
-  each such picture (`hidden` is NULL or not empty, or `hidden_gap_known` is true).
+  picture that has a hide box needs a person who reads the texts before it goes out, because they can have changed since
+  the check: the portal has to say so for each such picture (`hidden` is NULL or not empty, or `hidden_gap_known` is true).
 - `hidden_gap_known` only makes that sentence stronger. It is true when
   - the text under a box is not fully known (above), or less than half of a box lies on known text;
   - a box covers several words that are written together, also after "Hide this word too";
@@ -296,7 +320,8 @@ How to read them:
   - a word has three or more Korean letters, or a field has text of a script without spaces;
   - a word went out of `hidden` after the original was gone, because someone can write it into a text again.
 
-  False says only that none of these is the case. A name with an ending or a prefix (`Ивана`, `لعلي`), another
+  False says only that none of these is the case. A name with an ending or a prefix (`Ивана`, `لعلي`), a name written
+  together with another word or digits (`JaneSample`, `jane1990`), a number that has signs only in the text, another
   transcription, a text in an image and a name that was in no picture are gaps that ARTEX does not know of.
 - After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
   "Hidden words". Heads and bodies of the bound requests are not among them, nor is the description of the task:

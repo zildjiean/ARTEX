@@ -2,12 +2,17 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 type gapPicture struct {
@@ -16,7 +21,7 @@ type gapPicture struct {
 	f    *db.RecordedFinding
 	id   int64
 	path string
-	req  func(method, path, body string) (int, []byte)
+	req  func(method, path, body string) *httptest.ResponseRecorder
 }
 
 // pictureOf saves a picture with the words under one box, and a finding with the summary.
@@ -30,19 +35,28 @@ func pictureOf(t *testing.T, summary string, words []db.PictureWord) gapPicture 
 	if _, err := s.m.pg.Exec(`UPDATE findings SET summary=$2 WHERE id=$1`, f.FindingID, summary); err != nil {
 		t.Fatal(err)
 	}
-	return gapPicture{t, s, f, p.ID, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID), func(method, path, body string) (int, []byte) {
-		w := req(method, path, body)
-		return w.Code, w.Body.Bytes()
-	}}
+	return gapPicture{t, s, f, p.ID, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID), req}
+}
+
+// checkPicture saves a check as the window does: it loads the texts for the boxes and
+// fields of the body, and sends back the digest of what a person has read.
+func checkPicture(t *testing.T, req func(method, path, body string) *httptest.ResponseRecorder, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := req("POST", path+"/texts", body)
+	var list struct{ Digest string }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || w.Code != 200 || len(list.Digest) != 64 {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	return req("PUT", path+"/check", strings.TrimSuffix(body, "}")+`,"texts_digest":"`+list.Digest+`"}`)
 }
 
 const boxOverAll = `{"kind":"hide","x":2,"y":2,"w":26,"h":6}`
 
 func (g gapPicture) check() (out checkAnswer) {
 	g.t.Helper()
-	code, raw := g.req("PUT", g.path+"/check", `{"version":0,"state":"checked","edits":[`+boxOverAll+`],"title":"Orders"}`)
-	if err := json.Unmarshal(raw, &out); err != nil || code != 200 {
-		g.t.Fatal(code, string(raw), err)
+	w := checkPicture(g.t, g.req, g.path, `{"version":0,"state":"checked","edits":[`+boxOverAll+`],"title":"Orders"}`)
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
+		g.t.Fatal(w.Code, w.Body, err)
 	}
 	return out
 }
@@ -57,10 +71,10 @@ func (g gapPicture) view() (out string) {
 
 func (g gapPicture) texts(edits string) (out []maskedText) {
 	g.t.Helper()
-	code, raw := g.req("POST", g.path+"/texts", `{"edits":[`+edits+`],"title":"Order of Jane","url":"","role":""}`)
+	w := g.req("POST", g.path+"/texts", `{"edits":[`+edits+`],"title":"Order of Jane","url":"","role":""}`)
 	var body struct{ Texts []maskedText }
-	if err := json.Unmarshal(raw, &body); err != nil || code != 200 {
-		g.t.Fatal(code, string(raw), err)
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != 200 {
+		g.t.Fatal(w.Code, w.Body, err)
 	}
 	return body.Texts
 }
@@ -107,8 +121,8 @@ func TestTheTextsToReadBeforeTheCheck(t *testing.T) {
 	if got := textOfKind(g.texts(""), "summary"); got != "Account of Jane, and Janes" {
 		t.Error(got)
 	}
-	if code, _ := g.req("POST", g.path+"/texts", `{"edits":[{"kind":"hide","x":2,"y":2,"w":2600,"h":6}]}`); code != 400 {
-		t.Error("a box outside the picture:", code)
+	if w := g.req("POST", g.path+"/texts", `{"edits":[{"kind":"hide","x":2,"y":2,"w":2600,"h":6}]}`); w.Code != 400 {
+		t.Error("a box outside the picture:", w.Code)
 	}
 	var n int
 	if err := g.s.m.pg.QueryRow(`SELECT version FROM xfinit_finding_picture_checks WHERE picture_id=$1`, g.id).Scan(&n); err != nil || n != 0 {
@@ -160,6 +174,177 @@ func TestManyReadableWordsAreCounted(t *testing.T) {
 		t.Errorf("%d words and %d more", len(c.WordsLeft), c.WordsLeftMore)
 	}
 	if got := g.view(); !strings.HasSuffix(got, "|true") {
+		t.Error(got)
+	}
+}
+
+// digestOf loads the list for the boxes and the title.
+func (g gapPicture) digestOf(edits, title string) string {
+	g.t.Helper()
+	w := g.req("POST", g.path+"/texts", fmt.Sprintf(`{"edits":[%s],"title":%q}`, edits, title))
+	var body struct{ Digest string }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != 200 {
+		g.t.Fatal(w.Code, w.Body, err)
+	}
+	return body.Digest
+}
+
+// save sends a check and returns "200", or the status with the code of the refusal.
+func (g gapPicture) save(version int, state, edits, title, digest string) string {
+	g.t.Helper()
+	w := g.req("PUT", g.path+"/check", fmt.Sprintf(`{"version":%d,"state":%q,"edits":[%s],"title":%q,"texts_digest":%q}`, version, state, edits, title, digest))
+	var body struct{ Code string }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		g.t.Fatal(w.Code, w.Body, err)
+	}
+	return strings.TrimSpace(fmt.Sprint(w.Code, " ", body.Code))
+}
+
+// QA S1: the server takes "checked" only for the texts as they are now, with the boxes
+// and fields that are saved.
+func TestTheServerNeedsTheTextsThatWereRead(t *testing.T) {
+	g := pictureOf(t, "Account of Jane", []db.PictureWord{{Text: "Jane", X: 2, Y: 2, W: 26, H: 6, Group: 1}})
+	want := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %s, want %s", what, got, want)
+		}
+	}
+	const small, frame = `{"kind":"hide","x":2,"y":2,"w":25,"h":6}`, `{"kind":"frame","x":2,"y":2,"w":25,"h":6}`
+	digest := g.digestOf(boxOverAll, "Orders")
+	want("no digest", g.save(0, "checked", boxOverAll, "Orders", ""), "409 texts_not_confirmed")
+	want("any digest", g.save(0, "checked", boxOverAll, "Orders", strings.Repeat("0", 64)), "409 texts_changed")
+	want("another title", g.save(0, "checked", boxOverAll, "Order", digest), "409 texts_changed")
+	want("another box with the same list", g.save(0, "checked", small, "Orders", digest), "409 texts_changed")
+	changes := map[string]func() error{
+		"summary": func() error {
+			_, err := g.s.m.pg.Exec(`UPDATE findings SET summary='Account of Janes' WHERE id=$1`, g.f.FindingID)
+			return err
+		},
+		"step": func() error {
+			return g.s.m.pg.SaveOperatorFindingSteps(t.Context(), g.f.FindingID, 0, []db.FindingStep{{Action: "Read the order of Janes"}})
+		},
+	}
+	for name, change := range changes {
+		digest = g.digestOf(boxOverAll, "Orders")
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		want(name, g.save(0, "checked", boxOverAll, "Orders", digest), "409 texts_changed")
+	}
+	var rows int
+	if err := g.s.m.pg.QueryRow(`SELECT count(*) FROM xfinit_finding_picture_checks WHERE picture_id=$1 AND version>0`, g.id).Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("a refused check was saved", rows, err)
+	}
+	// Only "checked" promises something. A frame changes no text.
+	want("a draft", g.save(0, "open", boxOverAll, "Orders", ""), "200")
+	want("not usable", g.save(1, "unusable", boxOverAll, "Orders", ""), "200")
+	want("read", g.save(2, "checked", boxOverAll+","+frame, "Orders", g.digestOf(boxOverAll, "Orders")), "200")
+	want("someone was faster", g.save(2, "checked", boxOverAll, "Orders", ""), "409")
+	want("no hide box, not read", g.save(3, "checked", frame, "Orders", ""), "409 texts_not_confirmed")
+	want("no hide box", g.save(3, "checked", frame, "Orders", g.digestOf(frame, "Orders")), "200")
+	want("read again", g.save(4, "checked", boxOverAll, "Orders", g.digestOf(boxOverAll, "Orders")), "200")
+	// The same without the original.
+	if err := g.s.evidenceStore().Collect(t.Context(), time.Now().Add(91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	want("only the copy, not read", g.save(5, "checked", boxOverAll, "Orders", ""), "409 texts_not_confirmed")
+	want("only the copy", g.save(5, "checked", boxOverAll, "Orders", g.digestOf(boxOverAll, "Orders")), "200")
+}
+
+// A text can change after the digest was compared and before the check is stored.
+func TestATextThatChangesDuringTheSave(t *testing.T) {
+	g := pictureOf(t, "Account of Jane", []db.PictureWord{{Text: "Jane", X: 2, Y: 2, W: 26, H: 6, Group: 1}})
+	edits := []db.PictureEdit{{Kind: db.EditHide, X: 2, Y: 2, W: 26, H: 6}}
+	review := db.PictureReview{State: db.PictureChecked, Edits: edits, Title: "Orders"}
+	var err error
+	if review.ReadTexts, err = g.s.confirmedTexts(t.Context(), g.f.FindingID, g.id, review, g.digestOf(boxOverAll, "Orders")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.m.pg.Exec(`UPDATE findings SET summary='Account of Janes' WHERE id=$1`, g.f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.s.evidenceStore().ReviewPicture(t.Context(), g.f.FindingID, g.id, db.PictureReviewer{ID: 1, Name: "operator"}, review); !errors.Is(err, db.ErrPictureTextsChanged) {
+		t.Fatal(err)
+	}
+}
+
+// QA S2: another picture has the title that is stored for this one. A masked report
+// prints it, so it is in the list, and its hidden word is named.
+func TestTheTextsOfAnotherPictureAreInTheList(t *testing.T) {
+	g := pictureOf(t, "One order", []db.PictureWord{{Text: "Jane", X: 2, Y: 2, W: 26, H: 6, Group: 1}, {Text: "Sample", X: 30, Y: 2, W: 26, H: 6, Group: 2}})
+	other, err := g.s.evidenceStore().SavePicture(t.Context(), db.FindingPicture{FindingID: &g.f.FindingID, Source: db.PictureByServer}, smallPNG(t, 61))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "Order of Jane"
+	if w := checkPicture(t, g.req, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", g.f.FindingID, other.ID), `{"version":0,"state":"checked","edits":[],"title":"`+title+`"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	// A box over the other name, so that the title stays as it is.
+	if w := checkPicture(t, g.req, g.path, `{"version":0,"state":"checked","edits":[{"kind":"hide","x":30,"y":2,"w":26,"h":6}],"title":"`+title+`"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	body := `{"version":1,"state":"checked","edits":[` + boxOverAll + `],"title":"Orders"}`
+	w := g.req("POST", g.path+"/texts", body)
+	var list struct{ Texts []maskedText }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if got := textOfKind(list.Texts, "picture"); got != "Order of ***" || textOfKind(list.Texts, "title") != "Orders" {
+		t.Errorf("the title of the other picture is %q in %+v", got, list.Texts)
+	}
+	// The same in the answer to the check, with the title that both still have.
+	w = checkPicture(t, g.req, g.path, strings.Replace(body, "Orders", "Order of ***", 1))
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if _, err := g.s.m.pg.Exec(`UPDATE xfinit_finding_picture_checks SET title=$2 WHERE picture_id=$1`, g.id, title); err != nil {
+		t.Fatal(err)
+	}
+	var check struct {
+		Texts []string `json:"texts_showing"`
+	}
+	if err := json.Unmarshal(g.req("GET", g.path+"/check", "").Body.Bytes(), &check); err != nil || !slices.Contains(check.Texts, "picture") {
+		t.Error("the window does not name the text of the other picture", check.Texts, err)
+	}
+}
+
+// QA S3: a step that names a request that is not there is stored, and says so.
+func TestAStepWhoseRequestIsGone(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	if err := s.m.traffic.RecordExternal(traffic.ExternalExchange{Method: "GET", URL: "https://shop.example.com/orders/7"}); err != nil {
+		t.Fatal(err)
+	}
+	var there string
+	if err := s.m.traffic.DB().QueryRow(`SELECT id FROM exchanges WHERE url='https://shop.example.com/orders/7'`).Scan(&there); err != nil {
+		t.Fatal(err)
+	}
+	w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/steps", f.FindingID), fmt.Sprintf(`{"version":0,"steps":[{"action":"a","traffic_id":%q},{"action":"b","traffic_id":"gone"},{"action":"c"}]}`, there))
+	var out struct {
+		Steps []struct {
+			TrafficID string `json:"traffic_id"`
+			Warnings  []string
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 || len(out.Steps) != 3 {
+		t.Fatal(w.Code, w.Body, err)
+	}
+	for i, step := range out.Steps {
+		if got := slices.Contains(step.Warnings, pictureRequestGone); got != (i == 1) {
+			t.Errorf("step %d: %v", i+1, step.Warnings)
+		}
+	}
+	var numbers int
+	if err := s.m.pg.QueryRow(`SELECT count(request_no) FROM xfinit_report_steps WHERE finding_id=$1`, f.FindingID).Scan(&numbers); err != nil || numbers != 0 {
+		t.Error("the view gives a request number", numbers, err)
+	}
+	// What an agent reads.
+	raw := json.RawMessage(`[{"action":"a","traffic_id":"` + there + `"},{"action":"b","traffic_id":"gone"}]`)
+	if _, err := s.m.pg.Exec(`DELETE FROM xfinit_finding_steps WHERE finding_id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	if got := agent.SaveFindingSteps(t.Context(), s.m.pg, f.FindingID, raw, s.requestExists); !strings.HasPrefix(got, "2 saved (step 2: no such recorded request") {
 		t.Error(got)
 	}
 }

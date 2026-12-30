@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -19,11 +20,22 @@ func (s FindingStep) Texts() []string {
 }
 
 // FindingText is one text of a finding that a report prints. Kind is a kind of
-// findingTextColumns, or "steps" with the number of the step.
+// findingTextColumns, or "steps" with the number of the step. Picture is the picture
+// that the text belongs to, 0 for none.
 type FindingText struct {
-	Kind string
-	Step int
-	Text string
+	Kind    string
+	Step    int
+	Picture int64
+	Text    string
+}
+
+// TextsBeside returns the texts that a masked report prints beside those of the
+// picture itself. They belong to it by its number: another picture can have the same
+// title.
+func TextsBeside(picture int64, texts []FindingText) []FindingText {
+	return slices.DeleteFunc(append([]FindingText{}, texts...), func(t FindingText) bool {
+		return t.Kind == PictureOriginalText || t.Kind == "picture" && t.Picture == picture
+	})
 }
 
 // PictureOriginalText is the kind for the texts as recorded of a picture whose
@@ -74,12 +86,22 @@ FROM findings f CROSS JOIN LATERAL jsonb_path_query(f.asset_ids,'$[*]') v WHERE 
 	"xfinit_finding_pictures":       `xfinit_finding_pictures x WHERE x.finding_id=$1 AND x.original_deleted_at IS NULL`,
 }
 
+// The order is always the same, because a person confirms the list as it was shown.
 var findingTextsQuery = func() string {
 	var parts []string
-	for _, c := range findingTextColumns {
-		parts = append(parts, `SELECT '`+c.kind+`',x.`+c.column+` FROM `+findingTextRows[c.table]+` AND x.`+c.column+`<>''`)
+	for i, c := range findingTextColumns {
+		row, picture := "x.id", "0"
+		switch c.table {
+		case "traffic_evidence_snapshots":
+			row = "b.id"
+		case "xfinit_finding_picture_checks":
+			row, picture = "p.id", "p.id"
+		case "xfinit_finding_pictures":
+			picture = "x.id"
+		}
+		parts = append(parts, fmt.Sprintf(`SELECT %d AS n,%s::bigint AS id,'%s' AS kind,%s::bigint AS picture,x.%s::text AS body FROM %s AND x.%s<>''`, i, row, c.kind, picture, c.column, findingTextRows[c.table], c.column))
 	}
-	return strings.Join(parts, "\nUNION ALL ")
+	return `SELECT kind,picture,body FROM (` + strings.Join(parts, "\nUNION ALL ") + `) t ORDER BY n,id`
 }()
 
 type findingReader interface {
@@ -101,7 +123,7 @@ func findingTexts(ctx context.Context, q findingReader, findingID int64) ([]Find
 	var out []FindingText
 	for rows.Next() {
 		var t FindingText
-		if err := rows.Scan(&t.Kind, &t.Text); err != nil {
+		if err := rows.Scan(&t.Kind, &t.Picture, &t.Text); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

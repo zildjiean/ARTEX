@@ -97,6 +97,11 @@ function StepView({
                 ) : (
                   <span className="text-muted-foreground">{t("Not linked: {id}", { id: step.traffic_id })}</span>
                 )}
+                {step.warnings?.includes("request_gone") ? (
+                  <span className="block text-amber-800 dark:text-amber-300">
+                    {t("There is no such recorded request. It was deleted, or its ID is wrong.")}
+                  </span>
+                ) : null}
               </Row>
             ) : null}
           </dl>

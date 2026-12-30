@@ -68,7 +68,12 @@ func TestPictureCheckAPI(t *testing.T) {
 	}
 	put := func(body string, code int) (out checkAnswer) {
 		t.Helper()
-		w := req("PUT", path+"/check", body)
+		var w *httptest.ResponseRecorder
+		if code == 200 {
+			w = checkPicture(t, req, path, body)
+		} else {
+			w = req("PUT", path+"/check", body)
+		}
 		if w.Code != code {
 			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
 		}
@@ -131,7 +136,7 @@ func TestChangedOriginalIsNoLongerChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID)
-	if w := req("PUT", path+"/check", `{"version":0,"state":"checked","edits":[]}`); w.Code != 200 {
+	if w := checkPicture(t, req, path, `{"version":0,"state":"checked","edits":[]}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
 	if err := os.WriteFile(filepath.Join(store.Dir, "pictures", p.SHA256+".png"), smallPNG(t, 61), 0o600); err != nil {
@@ -182,7 +187,7 @@ func TestOnlyTheWindowChecksAPicture(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"SavePictureCheck": "ReviewPicture", "ReviewPicture": "putPictureCheck", "putPictureCheck": "registerPictureCheck",
-		"GetPictureCheck": "pictureCheckDTO maskedTexts ReviewPicture", // the words of the page
+		"GetPictureCheck": "pictureCheckDTO textsToRead ReviewPicture", // the words of the page
 		"ReportPictures":  "",                                          // open to nothing yet
 	} {
 		if got := strings.Join(callers[name], " "); got != want {
@@ -252,7 +257,7 @@ func TestCheckedPictureArchiveAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":10,"h":5}],"title":"Order"}`); w.Code != 200 {
+	if w := checkPicture(t, req, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":10,"h":5}],"title":"Order"}`); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
 	before, err := pg.ReportPictures(t.Context(), f.FindingID, true)
@@ -325,10 +330,10 @@ func TestABoxOverTwoWordsWarns(t *testing.T) {
 	if _, err := pg.Exec(`UPDATE findings SET summary='เห็นของสมชายได้',report='ลูกค้าสมชาย' WHERE id=$1`, f.FindingID); err != nil {
 		t.Fatal(err)
 	}
-	path := fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID)
+	path := fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID)
 	put := func(version int, boxes string) (out checkAnswer) {
 		t.Helper()
-		w := req("PUT", path, fmt.Sprintf(`{"version":%d,"state":"checked","edits":[%s],"title":"บัญชีสมชาย"}`, version, boxes))
+		w := checkPicture(t, req, path, fmt.Sprintf(`{"version":%d,"state":"checked","edits":[%s],"title":"บัญชีสมชาย"}`, version, boxes))
 		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 {
 			t.Fatal(w.Code, w.Body, err)
 		}
@@ -386,7 +391,7 @@ func TestABoxOverTheNameAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got checkAnswer
-	w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":14,"y":2,"w":12,"h":5}]}`)
+	w := checkPicture(t, req, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID), `{"version":0,"state":"checked","edits":[{"kind":"hide","x":14,"y":2,"w":12,"h":5}]}`)
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
 		t.Fatal(w.Code, w.Body, err)
 	}

@@ -24,6 +24,8 @@ import {
   type PictureTexts,
   pictureCheckReducer,
   type Size,
+  textsReady,
+  textsRequest,
 } from "@/components/_state/picture-check.reducer";
 import {
   type FindingPicturesContext,
@@ -52,7 +54,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale, t } from "@/i18n";
-import { api, PictureConflictError } from "@/lib/api";
+import { api, PictureConflictError, PictureTextsError } from "@/lib/api";
 import type {
   FindingPicture,
   FindingTextKind,
@@ -179,6 +181,9 @@ function stillShown(check: PictureCheck): string[] {
 }
 
 const MARK = "#e02424";
+
+/** These change nothing that is saved. */
+const KEEP_NOTICE = ["loaded", "confirmed", "selected", "suggestionIgnored"];
 
 function editName(edit: PictureEdit, number: number): string {
   if (edit.kind === "hide") return t("Hide box {n}", { n: number });
@@ -504,7 +509,7 @@ function WordsLeft({
       <p>
         {check.words_left.length > 0
           ? t(
-              "If one of these is secret, hide it too. It is then replaced everywhere. If a name is cut into parts, draw one box over the whole name.",
+              "If one of these is secret, hide it too. ARTEX then replaces it where it recognises it. If a name is cut into parts, draw one box over the whole name.",
             )
           : t("None of them stands alone in the texts now. A text that is written later can still have one.")}
       </p>
@@ -571,44 +576,46 @@ function maskedTextLabel({ kind, step }: PictureMaskedText): string {
 
 type MaskedTexts = {
   texts: PictureMaskedText[] | null;
-  /** The texts belong to the hide boxes on the screen. */
+  /** The server compares it with the texts at the save. */
+  digest: string;
+  /** The texts belong to the boxes and fields on the screen. */
   ready: boolean;
   error: string;
   retry: () => void;
 };
 
-/** The texts that a person has to read, as they are with the boxes on the screen. Without a hide box there are none. */
-function useMaskedTexts(
-  boxes: string,
-  { url, title, role }: PictureTexts,
-  findingId: string,
-  pictureId: string,
-  contextTask?: string,
-): MaskedTexts {
-  const [loaded, setLoaded] = React.useState<{ boxes: string; texts: PictureMaskedText[] } | null>(null);
+/** The texts that a person has to read, as they are with the boxes and fields on the screen. */
+function useMaskedTexts(request: string, findingId: string, pictureId: string, contextTask?: string): MaskedTexts {
+  const [loaded, setLoaded] = React.useState<{ request: string; texts: PictureMaskedText[]; digest: string } | null>(
+    null,
+  );
   const [error, setError] = React.useState("");
   const [again, setAgain] = React.useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `again` loads once more.
   React.useEffect(() => {
     setError("");
-    if (!boxes) return;
+    if (!request) return;
     let stale = false;
     const timer = setTimeout(() => {
       api
-        .pictureTexts(findingId, pictureId, { edits: JSON.parse(boxes), url, title, role }, contextTask)
-        .then((texts) => stale || setLoaded({ boxes, texts }))
+        .pictureTexts(findingId, pictureId, JSON.parse(request), contextTask)
+        .then((list) => stale || setLoaded({ request, ...list }))
         .catch((e: Error) => stale || setError(e.message));
     }, 300);
     return () => {
       stale = true;
       clearTimeout(timer);
     };
-  }, [boxes, url, title, role, findingId, pictureId, contextTask, again]);
+  }, [request, findingId, pictureId, contextTask, again]);
   return {
     texts: loaded?.texts ?? null,
-    ready: loaded?.boxes === boxes && !error,
+    digest: loaded?.digest ?? "",
+    ready: textsReady(request, loaded) && !error,
     error,
-    retry: () => setAgain((n) => n + 1),
+    retry: () => {
+      setLoaded(null);
+      setAgain((n) => n + 1);
+    },
   };
 }
 
@@ -619,7 +626,7 @@ function TextsToRead({ masked, ref }: { masked: MaskedTexts; ref: React.Ref<HTML
       <h3 className="font-medium">{t("Texts to read")}</h3>
       <p>
         {t(
-          "ARTEX hides only what it recognises. Please read the address, title, account, steps and other texts of the finding. Here they are as your boxes leave them in a masked report.",
+          "ARTEX hides only what it recognises. A report prints the address, title, account, steps and other texts of the finding with the picture, so please read them. Here they are as this picture leaves them in a masked report.",
         )}
       </p>
       {masked.error ? (
@@ -719,12 +726,11 @@ export function PictureWindow({
   const shown = originalGone ? image : original;
   const [check, setCheck] = React.useState<PictureCheck | null>(null);
   const [loadError, setLoadError] = React.useState("");
-  const [state, dispatch] = React.useReducer(pictureCheckReducer, initialPictureCheckState);
+  const [state, update] = React.useReducer(pictureCheckReducer, initialPictureCheckState);
   const [pointed, setPointed] = React.useState<number | null>(null);
   const [tool, setTool] = React.useState<Tool>("hide");
   const [preview, setPreview] = React.useState(false);
   const [actualSize, setActualSize] = React.useState(false);
-  const [looked, setLooked] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [conflict, setConflict] = React.useState<PictureConflict | null>(null);
   const [leaving, setLeaving] = React.useState(false);
@@ -733,14 +739,17 @@ export function PictureWindow({
   const open = openSuggestions(state);
   const list = numbered(state.edits);
   const [notice, setNotice] = React.useState<Notice | null>(null);
-  const hideBoxes = editsToSave(state).filter((e) => e.kind === "hide");
-  const boxes = hideBoxes.length > 0 && !readOnly ? JSON.stringify(hideBoxes) : "";
-  const masked = useMaskedTexts(boxes, state.texts, findingId, picture.id, contextTask);
+  // What a save said is not true of a later change.
+  const dispatch: Dispatch = (action) => {
+    if (!KEEP_NOTICE.includes(action.type)) setNotice(null);
+    update(action);
+  };
+  const request = readOnly ? "" : textsRequest(state);
+  const masked = useMaskedTexts(request, findingId, picture.id, contextTask);
   const textsRef = React.useRef<HTMLElement>(null);
   const footerRef = React.useRef<HTMLDivElement>(null);
-  // Other boxes are another picture and other texts.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the boxes change.
-  React.useEffect(() => setLooked(false), [boxes]);
+  // The button that saved is locked meanwhile, so the keyboard would start again at the top.
+  const focusFooter = () => footerRef.current?.focus({ preventScroll: true });
 
   const load = React.useCallback(() => {
     setLoadError("");
@@ -750,8 +759,7 @@ export function PictureWindow({
       .then((c) => {
         setCheck(c);
         setConflict(null);
-        setLooked(false);
-        dispatch({ type: "loaded", check: c });
+        update({ type: "loaded", check: c });
       })
       .catch((e: Error) => setLoadError(e.message));
   }, [findingId, picture.id, contextTask]);
@@ -765,7 +773,13 @@ export function PictureWindow({
       const saved = await api.savePictureCheck(
         findingId,
         picture.id,
-        { version: state.version, state: next, edits: editsToSave(state), ...state.texts },
+        {
+          version: state.version,
+          state: next,
+          edits: editsToSave(state),
+          ...state.texts,
+          texts_digest: masked.digest,
+        },
         contextTask,
       );
       onSaved(saved.steps);
@@ -773,6 +787,7 @@ export function PictureWindow({
         setCheck(saved.check);
         dispatch({ type: "loaded", check: saved.check });
         setNotice({ kind: "done", title: t("Draft saved. The picture is not checked.") });
+        focusFooter();
         return;
       }
       const title = next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report");
@@ -785,15 +800,25 @@ export function PictureWindow({
             : undefined;
         setNotice({ kind: "warning", title, text: first, more });
         setCheck(saved.check);
-        setLooked(false);
         dispatch({ type: "loaded", check: saved.check });
+        focusFooter();
         return;
       }
       toast.success(title);
       onClose();
     } catch (e) {
+      focusFooter();
       if (e instanceof PictureConflictError) setConflict(e.current);
-      else setNotice({ kind: "error", title: (e as Error).message });
+      else if (e instanceof PictureTextsError) {
+        dispatch({ type: "confirmed", value: false });
+        masked.retry();
+        setNotice({
+          kind: "error",
+          title: t(
+            "Nothing was saved: the texts of the finding changed after they were loaded. Please read them again.",
+          ),
+        });
+      } else setNotice({ kind: "error", title: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -981,7 +1006,7 @@ export function PictureWindow({
                     ))}
                   </ul>
                 ) : null}
-                {boxes ? <TextsToRead masked={masked} ref={textsRef} /> : null}
+                <TextsToRead masked={masked} ref={textsRef} />
                 <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <p>
@@ -1098,7 +1123,7 @@ export function PictureWindow({
                 </Section>
               </>
             ) : null}
-            {boxes && originalGone ? <TextsToRead masked={masked} ref={textsRef} /> : null}
+            {originalGone && !readOnly ? <TextsToRead masked={masked} ref={textsRef} /> : null}
             <Section title={t("Details")}>
               <PictureFacts picture={picture} />
             </Section>
@@ -1116,7 +1141,7 @@ export function PictureWindow({
                   notice={notice}
                   onClose={() => {
                     setNotice(null);
-                    footerRef.current?.focus();
+                    focusFooter();
                   }}
                 />
               ) : null}
@@ -1126,13 +1151,20 @@ export function PictureWindow({
                 {/* biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside the label. */}
                 <label className="flex items-center gap-2 font-medium">
                   <Checkbox
-                    checked={looked}
-                    disabled={!!boxes && !masked.ready}
-                    onCheckedChange={(v) => setLooked(v === true)}
+                    checked={state.confirmed}
+                    disabled={!masked.ready}
+                    onCheckedChange={(v) => dispatch({ type: "confirmed", value: v === true })}
                   />
-                  {boxes ? t("I looked at the whole picture and read the texts") : t("I looked at the whole picture")}
+                  {t("I looked at the whole picture and read the texts")}
                 </label>
-                {boxes ? (
+                {masked.error ? (
+                  <p className="flex flex-wrap items-center gap-2">
+                    {t("The texts could not be loaded: {error}", { error: masked.error })}
+                    <Button size="sm" variant="outline" onClick={masked.retry}>
+                      {t("Retry")}
+                    </Button>
+                  </p>
+                ) : (
                   <Button
                     size="sm"
                     variant="link"
@@ -1144,7 +1176,7 @@ export function PictureWindow({
                   >
                     {t("Show the texts")}
                   </Button>
-                ) : null}
+                )}
                 <p className="text-muted-foreground text-xs">
                   {originalGone
                     ? t("The original was deleted. You can only decide whether the copy may be used.")
@@ -1166,7 +1198,10 @@ export function PictureWindow({
                   {t("Save draft")}
                 </Button>
               )}
-              <Button disabled={busy || !looked || !!conflict} onClick={() => void save("checked")}>
+              <Button
+                disabled={busy || !state.confirmed || !masked.ready || !!conflict}
+                onClick={() => void save("checked")}
+              >
                 <CheckIcon data-icon="inline-start" />
                 {t("Save as checked")}
               </Button>

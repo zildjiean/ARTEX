@@ -1029,7 +1029,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return notFound, nil
 			}
-			stepsNote := agent.SaveFindingSteps(ctx, s.m.pg, findingID, a.Steps)
+			stepsNote := agent.SaveFindingSteps(ctx, s.m.pg, findingID, a.Steps, s.requestExists)
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
 			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)

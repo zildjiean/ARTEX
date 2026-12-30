@@ -413,16 +413,24 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 }
 
 // requestGone reports that the traffic has no such request any more: the clean-up can
-// delete it before the picture that names it is stored. From then on it stays.
+// delete it before the picture or step that names it is stored. From then on it stays.
 func (s *Server) requestGone(ctx context.Context, id string) bool {
-	if id == "" || s.m.traffic == nil || s.m.traffic.DB() == nil {
+	if id == "" {
 		return false
 	}
-	there, err := s.m.traffic.ExchangeExists(ctx, id)
+	there, err := s.requestExists(ctx, id)
 	if err != nil {
-		log.Printf("[pictures] look up the request of a picture: %v", err)
+		log.Printf("[pictures] look up the request of a picture or step: %v", err)
 	}
 	return err == nil && !there
+}
+
+// requestExists says true when no traffic is recorded: then nothing is known.
+func (s *Server) requestExists(ctx context.Context, id string) (bool, error) {
+	if s.m.traffic == nil || s.m.traffic.DB() == nil {
+		return true, nil
+	}
+	return s.m.traffic.ExchangeExists(ctx, id)
 }
 
 func withoutUserinfo(raw string) string {

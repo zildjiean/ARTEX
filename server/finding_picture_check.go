@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,14 +146,7 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 		return nil, err
 	}
 	var printed []string
-	for _, text := range texts {
-		if text.Kind == db.PictureOriginalText {
-			continue
-		}
-		// The texts of this copy are above, as fields.
-		if text.Kind == "picture" && (text.Text == out.URL || text.Text == out.Title || text.Text == out.Role) {
-			continue
-		}
+	for _, text := range db.TextsBeside(id, texts) { // its own are above, as fields
 		printed = append(printed, text.Text)
 		found := review(text.Text)
 		for _, w := range found.Parts {
@@ -212,14 +207,28 @@ func (s *Server) putPictureCheck(w http.ResponseWriter, r *http.Request) {
 		URL     string           `json:"url"`
 		Title   string           `json:"title"`
 		Role    string           `json:"role"`
+		// TextsDigest is the one of the list of texts that the person has confirmed.
+		TextsDigest string `json:"texts_digest"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil || body.Version == nil || body.Edits == nil {
 		writeErr(w, 400, "version, state, edits and a valid request body are required")
 		return
 	}
 	ctx := r.Context()
-	err := s.evidenceStore().ReviewPicture(ctx, id, pid, db.PictureReviewer{ID: who.UserID, Name: who.Username}, db.PictureReview{
-		Version: *body.Version, State: body.State, Edits: body.Edits, URL: body.URL, Title: body.Title, Role: body.Role})
+	review := db.PictureReview{Version: *body.Version, State: body.State, Edits: body.Edits, URL: body.URL, Title: body.Title, Role: body.Role}
+	var err error
+	if body.State == db.PictureChecked {
+		review.ReadTexts, err = s.confirmedTexts(ctx, id, pid, review, body.TextsDigest)
+	}
+	if err == nil {
+		err = s.evidenceStore().ReviewPicture(ctx, id, pid, db.PictureReviewer{ID: who.UserID, Name: who.Username}, review)
+	}
+	for code, refusal := range map[string]error{"texts_not_confirmed": errTextsNotConfirmed, "texts_changed": db.ErrPictureTextsChanged} {
+		if errors.Is(err, refusal) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": code})
+			return
+		}
+	}
 	var conflict *db.PictureConflictError
 	if errors.As(err, &conflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "current": map[string]any{
@@ -268,7 +277,7 @@ func (s *Server) postPictureTexts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "edits and a valid request body are required")
 		return
 	}
-	texts, err := s.maskedTexts(r.Context(), id, pid, body.Edits, [3]string{body.URL, body.Title, body.Role})
+	list, err := s.textsToRead(r.Context(), id, pid, body.Edits, [3]string{body.URL, body.Title, body.Role})
 	if errors.Is(err, errPictureEdits) {
 		writeErr(w, 400, err.Error())
 		return
@@ -278,12 +287,42 @@ func (s *Server) postPictureTexts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, 200, map[string]any{"texts": texts})
+	writeJSON(w, 200, map[string]any{"texts": list.texts, "digest": list.digest})
 }
 
-var errPictureEdits = errors.New("the boxes do not fit")
+var (
+	errPictureEdits      = errors.New("the boxes do not fit")
+	errTextsNotConfirmed = errors.New("texts_digest is required: the digest of the texts that a person has read")
+)
 
-func (s *Server) maskedTexts(ctx context.Context, findingID, id int64, edits []db.PictureEdit, own [3]string) ([]maskedText, error) {
+// textsToRead is the list for one state of the boxes and texts. The digest is of
+// exactly this list, the hide boxes and the picture.
+type textsToRead struct {
+	texts  []maskedText
+	check  *db.PictureCheck
+	beside []db.FindingText // what the list was made from
+	digest string
+}
+
+// confirmedTexts compares the digest that a person sent with the list as it is now. It
+// returns the texts of the finding, which must still be the same when the check is saved.
+func (s *Server) confirmedTexts(ctx context.Context, findingID, id int64, in db.PictureReview, digest string) ([]db.FindingText, error) {
+	list, err := s.textsToRead(ctx, findingID, id, in.Edits, [3]string{in.URL, in.Title, in.Role})
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case list.check.Version != in.Version: // the list can be another one because of that
+		return nil, &db.PictureConflictError{Current: *list.check}
+	case digest == "":
+		return nil, errTextsNotConfirmed
+	case digest != list.digest:
+		return nil, db.ErrPictureTextsChanged
+	}
+	return list.beside, nil
+}
+
+func (s *Server) textsToRead(ctx context.Context, findingID, id int64, edits []db.PictureEdit, own [3]string) (*textsToRead, error) {
 	p, err := s.m.pg.GetFindingPicture(ctx, findingID, id)
 	if err != nil {
 		return nil, err
@@ -295,7 +334,7 @@ func (s *Server) maskedTexts(ctx context.Context, findingID, id int64, edits []d
 	var hidden evidence.HiddenValues
 	if p.OriginalDeletedAt != nil {
 		// The boxes stay as they are, and only the stored values are left.
-		own = [3]string{check.URL, check.Title, check.Role}
+		edits, own = check.Edits, [3]string{check.URL, check.Title, check.Role}
 		if hidden.Phrases, err = s.m.pg.PictureHidden(ctx, id); err != nil {
 			return nil, err
 		}
@@ -308,26 +347,30 @@ func (s *Server) maskedTexts(ctx context.Context, findingID, id int64, edits []d
 			own[i] = hidden.Hide(own[i])
 		}
 	}
-	out := []maskedText{}
+	texts, err := s.m.pg.FindingTexts(ctx, findingID)
+	if err != nil {
+		return nil, err
+	}
+	out := &textsToRead{texts: []maskedText{}, check: check, beside: db.TextsBeside(id, texts)}
 	add := func(kind string, step int, text string) {
 		if strings.TrimSpace(text) != "" {
-			out = append(out, maskedText{kind, step, text})
+			out.texts = append(out.texts, maskedText{kind, step, text})
 		}
 	}
 	for i, kind := range []string{"url", "title", "role"} {
 		add(kind, 0, own[i])
 	}
-	texts, err := s.m.pg.FindingTexts(ctx, findingID)
+	mask := hidden.Replacer()
+	for _, t := range out.beside {
+		add(t.Kind, t.Step, mask(t.Text))
+	}
+	boxes := slices.DeleteFunc(slices.Clone(edits), func(e db.PictureEdit) bool { return e.Kind != db.EditHide })
+	raw, err := json.Marshal([]any{id, boxes, out.texts})
 	if err != nil {
 		return nil, err
 	}
-	mask := hidden.Replacer()
-	for _, t := range texts {
-		if t.Kind == db.PictureOriginalText || t.Kind == "picture" && (t.Text == check.URL || t.Text == check.Title || t.Text == check.Role) {
-			continue
-		}
-		add(t.Kind, t.Step, mask(t.Text))
-	}
+	sum := sha256.Sum256(raw)
+	out.digest = hex.EncodeToString(sum[:])
 	return out, nil
 }
 

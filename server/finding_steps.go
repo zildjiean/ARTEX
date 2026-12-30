@@ -32,6 +32,8 @@ type findingStepEvidence struct {
 type findingStepDTO struct {
 	db.FindingStep
 	Evidence *findingStepEvidence `json:"evidence,omitempty"`
+	// Warnings are codes, as those of a picture.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type findingStepsDTO struct {
@@ -62,7 +64,11 @@ func (s *Server) findingStepsDTO(ctx context.Context, id int64) (*findingStepsDT
 		return nil, err
 	}
 	for _, step := range stored.Steps {
-		out.Steps = append(out.Steps, findingStepDTO{FindingStep: step, Evidence: linked[step.TrafficID]})
+		dto := findingStepDTO{FindingStep: step, Evidence: linked[step.TrafficID]}
+		if dto.Evidence == nil && s.requestGone(ctx, step.TrafficID) {
+			dto.Warnings = append(dto.Warnings, pictureRequestGone)
+		}
+		out.Steps = append(out.Steps, dto)
 	}
 	return out, nil
 }

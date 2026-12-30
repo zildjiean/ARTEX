@@ -426,6 +426,9 @@ export class PictureConflictError extends Error {
   }
 }
 
+/** The texts that a person confirmed are not those of the finding any more, so nothing was saved. */
+export class PictureTextsError extends Error {}
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -1046,9 +1049,9 @@ export const api = {
       { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
     );
     if (!r.ok) throw new ApiError(await errorMessage(r, `HTTP ${r.status}`), r.status);
-    return ((await r.json()) as { texts: PictureMaskedText[] }).texts;
+    return r.json() as Promise<{ texts: PictureMaskedText[]; digest: string }>;
   },
-  /** Throws PictureConflictError when someone else saved the picture first. */
+  /** Throws PictureConflictError when someone else saved the picture first, PictureTextsError when a text changed. */
   savePictureCheck: async (id: string, pictureId: string, review: PictureReview, contextTask?: string) => {
     const r = await apiFetch(
       `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
@@ -1058,8 +1061,10 @@ export const api = {
       const body = (await r
         .clone()
         .json()
-        .catch(() => null)) as { current?: PictureConflict } | null;
+        .catch(() => null)) as { current?: PictureConflict; code?: string } | null;
       if (body?.current) throw new PictureConflictError(body.current);
+      if (body?.code === "texts_changed" || body?.code === "texts_not_confirmed")
+        throw new PictureTextsError(body.code);
     }
     if (!r.ok) throw new ApiError(await errorMessage(r, t("Save failed: {error}", { error: r.status })), r.status);
     return r.json() as Promise<{ check: PictureCheck; steps: FindingSteps }>;

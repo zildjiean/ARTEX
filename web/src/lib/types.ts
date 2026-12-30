@@ -2075,6 +2075,8 @@ export type FindingStep = Pick<FindingStepInput, "action"> &
   Partial<FindingStepInput> & {
     /** The linked traffic that traffic_id points to; absent when nothing linked has that ID. */
     evidence?: { id: string; role: TrafficEvidenceRole };
+    /** "request_gone": the traffic has no request with traffic_id. */
+    warnings?: string[];
   };
 export interface FindingSteps {
   finding_id: string;
@@ -2207,6 +2209,8 @@ export interface PictureReview {
   url: string;
   title: string;
   role: string;
+  /** Of the list of texts that the person has read; needed for "checked" with a hide box. */
+  texts_digest: string;
 }
 /** The saved state that someone else made meanwhile. */
 export interface PictureConflict {

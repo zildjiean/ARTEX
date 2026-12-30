@@ -133,7 +133,7 @@ func TestCaptureWithChromium(t *testing.T) {
 	b := newSharedBrowser(t.Context(), sharedBrowserConfig{Executable: exe, ProfileDir: t.TempDir()})
 	t.Cleanup(b.Stop)
 	out := os.Getenv("ARTEX_TEST_PICTURES")
-	open := func(t *testing.T, path string) {
+	load := func(t *testing.T, path string) string {
 		t.Helper()
 		// A page that broke its tab must not break the next case.
 		b.Stop()
@@ -163,6 +163,35 @@ func TestCaptureWithChromium(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		return target.ID
+	}
+	// The page is whole, drawn and has nothing left to do, however long that takes on this machine: the limits of
+	// a capture are for its own work, not for the start of a large page.
+	open := func(t *testing.T, path string) {
+		t.Helper()
+		id := load(t, path)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		sid, conn, err := b.session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Call(ctx, "", "Target.activateTarget", map[string]any{"targetId": id}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := conn.Call(ctx, sid, "Runtime.evaluate", map[string]any{"awaitPromise": true, "expression": `new Promise((drawn) => {
+  const wait = () => requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback(() => drawn(1))));
+  document.readyState === 'complete' ? wait() : addEventListener('load', wait);
+})`}); err != nil {
+			t.Fatal("the page was not drawn: ", err)
+		}
+		t.Logf("drawn after %.1fs", time.Since(start).Seconds())
+	}
+	// These pages break their tab 300 ms after the start, so there is no state to wait for.
+	openBroken := func(t *testing.T, path string) {
+		t.Helper()
+		load(t, path)
 		time.Sleep(700 * time.Millisecond)
 	}
 	capture := func(t *testing.T) (*capturedPage, error) {
@@ -250,7 +279,7 @@ func TestCaptureWithChromium(t *testing.T) {
 	// These must end in an error or a picture, in time, and leave the browser usable.
 	for _, path := range []string{"/moving", "/stall", "/memory", "/dialog"} {
 		t.Run(path[1:], func(t *testing.T) {
-			open(t, path)
+			openBroken(t, path)
 			if p, err := capture(t); err == nil && !strings.HasPrefix(p.URL, "http://shop.example.com"+path) {
 				t.Fatal(p.URL)
 			}

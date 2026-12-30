@@ -21,7 +21,7 @@ func TestABoxOverTwoWordsIsNeverSilent(t *testing.T) {
 				t.Fatal(err)
 			}
 			title := "1 " + pair[1]
-			w := req("PUT", fmt.Sprintf("/api/exploration/findings/%d/pictures/%d/check", f.FindingID, p.ID),
+			w := checkPicture(t, req, fmt.Sprintf("/api/exploration/findings/%d/pictures/%d", f.FindingID, p.ID),
 				fmt.Sprintf(`{"version":0,"state":"checked","edits":[{"kind":"hide","x":1,"y":1,"w":26,"h":7}],"title":%q}`, title))
 			var out struct {
 				Check map[string]any `json:"check"`

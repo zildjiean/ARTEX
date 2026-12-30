@@ -130,6 +130,8 @@ func (e *PictureConflictError) Error() string {
 var (
 	// ErrPictureOriginalGone: the boxes cannot change without the original.
 	ErrPictureOriginalGone = errors.New("the original was deleted, so boxes and marks can no longer change")
+	// ErrPictureTextsChanged: a text of the finding is not as the person read it.
+	ErrPictureTextsChanged = errors.New("the texts of the finding changed after they were read; read them again")
 	// ErrPictureChanged: the file on the disk is not the picture that was taken.
 	ErrPictureChanged = errors.New("the file of the original was changed on the disk")
 )
@@ -236,6 +238,9 @@ type PictureReview struct {
 	// HiddenGapKnown: ARTEX knows that Hidden misses something under the boxes. False says
 	// only that it knows of no gap, never that Hidden is complete. Nil with Hidden.
 	HiddenGapKnown *bool
+	// ReadTexts are the TextsBeside the picture that the person has confirmed. When they
+	// are no longer the same, nothing is saved. Nil: not compared.
+	ReadTexts []FindingText
 }
 
 // CheckPictureEdits refuses what does not fit on the picture.
@@ -297,6 +302,15 @@ func (d *DB) SavePictureCheck(ctx context.Context, findingID, id int64, by Pictu
 		}
 		if current.Version != in.Version {
 			return &PictureConflictError{Current: *current}
+		}
+		if in.ReadTexts != nil {
+			texts, err := findingTexts(ctx, tx, findingID)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(TextsBeside(id, texts), in.ReadTexts) {
+				return ErrPictureTextsChanged
+			}
 		}
 		if p.OriginalDeletedAt != nil {
 			return saveWithoutOriginalTx(ctx, tx, current, by, in)

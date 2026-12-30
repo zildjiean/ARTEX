@@ -6,6 +6,8 @@ import {
   moveEdit,
   openSuggestions,
   pictureCheckReducer,
+  textsReady,
+  textsRequest,
 } from "./picture-check.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -98,4 +100,52 @@ test("going on after a conflict keeps the own boxes for the newer version", () =
   assert.equal(s.version, 9);
   assert.equal(s.edits.length, 2);
   assert.equal(s.dirty, true);
+});
+
+test("every change of a box, mark or text takes the confirmation back", () => {
+  const confirmed = [loaded, { type: "confirmed", value: true }];
+  assert.equal(reduce(confirmed).confirmed, true);
+  const added = { type: "added", edit: box(5, 5, 5, 5), size };
+  for (const change of [
+    { type: "text", patch: { title: "another" } },
+    { type: "text", patch: { url: "another" } },
+    { type: "text", patch: { role: "another" } },
+    added,
+    { type: "changed", key: 1, edit: box(9, 9, 10, 10), size, first: true },
+    { type: "changed", key: 1, edit: box(9, 9, 10, 10), size, first: false },
+    { type: "removed", key: 1 },
+    { type: "suggestionHidden", key: 2 },
+    { type: "allHidden" },
+    { type: "rebased", version: 9 },
+    loaded,
+  ]) {
+    assert.equal(reduce([...confirmed, change]).confirmed, false, JSON.stringify(change));
+  }
+  assert.equal(reduce([loaded, added, { type: "confirmed", value: true }, { type: "undone" }]).confirmed, false);
+  // Neither of these changes what is saved.
+  for (const same of [
+    { type: "selected", key: 1 },
+    { type: "suggestionIgnored", key: 2 },
+  ]) {
+    assert.equal(reduce([...confirmed, same]).confirmed, true, JSON.stringify(same));
+  }
+});
+
+test("a list of texts counts only for the boxes and fields it was loaded for", () => {
+  const before = textsRequest(reduce([loaded]));
+  const list = { request: before };
+  assert.equal(textsReady(before, null), false);
+  assert.equal(textsReady(before, list), true);
+  for (const change of [
+    { type: "text", patch: { title: "another" } },
+    { type: "added", edit: box(5, 5, 5, 5), size },
+  ]) {
+    assert.equal(textsReady(textsRequest(reduce([loaded, change])), list), false, JSON.stringify(change));
+  }
+  // Frames change no text. A picture without a hide box has a list too.
+  assert.equal(textsRequest(reduce([loaded, { type: "added", edit: box(5, 5, 5, 5, "frame"), size }])), before);
+  const none = textsRequest(reduce([loaded, { type: "removed", key: 1 }]));
+  assert.equal(textsReady(none, null), false);
+  assert.equal(textsReady(none, { request: none }), true);
+  assert.equal(textsRequest(initialPictureCheckState), "");
 });

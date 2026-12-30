@@ -18,6 +18,8 @@ export type PictureCheckState = Shapes & {
   history: Shapes[];
   selected: number | null;
   dirty: boolean;
+  /** The person confirms the picture and the texts as they are now. Every change of a box, mark or text takes it back. */
+  confirmed: boolean;
 };
 
 export type PictureCheckAction =
@@ -32,6 +34,7 @@ export type PictureCheckAction =
   | { type: "selected"; key: number | null }
   | { type: "text"; patch: Partial<PictureTexts> }
   | { type: "undone" }
+  | { type: "confirmed"; value: boolean }
   /** Someone else saved first, and the person wants to go on from there with the own boxes. */
   | { type: "rebased"; version: number };
 
@@ -49,6 +52,7 @@ export const initialPictureCheckState: PictureCheckState = {
   history: [],
   selected: null,
   dirty: false,
+  confirmed: false,
 };
 
 const clamp = (n: number, low: number, high: number) => Math.min(Math.max(Math.round(n), low), Math.max(low, high));
@@ -90,7 +94,13 @@ export function openSuggestions(state: Shapes): Keyed<PictureSuggestion>[] {
 
 function step(state: PictureCheckState, next: Partial<PictureCheckState>): PictureCheckState {
   const { edits, suggestions } = state;
-  return { ...state, history: [...state.history, { edits, suggestions }].slice(-MAX_HISTORY), dirty: true, ...next };
+  return {
+    ...state,
+    history: [...state.history, { edits, suggestions }].slice(-MAX_HISTORY),
+    dirty: true,
+    confirmed: false,
+    ...next,
+  };
 }
 
 function hide(state: PictureCheckState, places: Keyed<PictureSuggestion>[]): PictureCheckState {
@@ -127,7 +137,7 @@ export function pictureCheckReducer(state: PictureCheckState, action: PictureChe
       const edit = { ...fitEdit(action.edit, action.size), key: action.key };
       if (edit.kind === "arrow" && edit.w === 0 && edit.h === 0) return state;
       const edits = state.edits.map((e) => (e.key === action.key ? edit : e));
-      return action.first ? step(state, { edits, selected: action.key }) : { ...state, edits };
+      return action.first ? step(state, { edits, selected: action.key }) : { ...state, edits, confirmed: false };
     }
     case "removed":
       return step(state, { edits: state.edits.filter((e) => e.key !== action.key), selected: null });
@@ -143,18 +153,34 @@ export function pictureCheckReducer(state: PictureCheckState, action: PictureChe
       return {
         ...step(state, { suggestions: state.suggestions.filter((s) => s.key !== action.key) }),
         dirty: state.dirty,
+        confirmed: state.confirmed,
       };
     case "selected":
       return { ...state, selected: action.key };
     case "text":
-      return { ...state, texts: { ...state.texts, ...action.patch }, dirty: true };
+      return { ...state, texts: { ...state.texts, ...action.patch }, dirty: true, confirmed: false };
     case "undone": {
       const last = state.history.at(-1);
-      return last ? { ...state, ...last, history: state.history.slice(0, -1), selected: null, dirty: true } : state;
+      return last
+        ? { ...state, ...last, history: state.history.slice(0, -1), selected: null, dirty: true, confirmed: false }
+        : state;
     }
     case "rebased":
-      return { ...state, version: action.version, dirty: true };
+      return { ...state, version: action.version, dirty: true, confirmed: false };
+    case "confirmed":
+      return { ...state, confirmed: action.value };
   }
+}
+
+/** What the list of texts to read is asked for: the hide boxes and the fields. "" before the picture is loaded. */
+export function textsRequest(state: PictureCheckState): string {
+  const edits = editsToSave(state).filter((e) => e.kind === "hide");
+  return state.version === null ? "" : JSON.stringify({ edits, ...state.texts });
+}
+
+/** The list on the screen belongs to the boxes and texts on the screen. */
+export function textsReady(request: string, loaded: { request: string } | null): boolean {
+  return request !== "" && loaded?.request === request;
 }
 
 export function editsToSave(state: PictureCheckState): PictureEdit[] {
