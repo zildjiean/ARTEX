@@ -55,7 +55,8 @@ const (
 	// ARTEX was off for long. Nothing tells the two apart, so a person has to look.
 	agingClockGap  = 24 * time.Hour
 	agingClockNote = 10 * time.Minute // how often the time is written down
-	// agingPatience: after a longer wait for the lock of the evidence everything is read again.
+	// agingPatience: after a longer wait for the lock of the evidence everything is read again,
+	// and so it is when the whole check of a batch took longer, as with a slow database.
 	agingPatience = 2 * time.Second
 	// agingFreshCheck is how long a checked batch may wait for the lock of the recorder. After
 	// a longer wait it gives the lock back, and everything is checked again: PostgreSQL is
@@ -707,6 +708,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			}
 		}
 		for tries, waits := 0, 0; tries < 5; {
+			began := time.Now()
 			if checked = (time.Time{}); stop() != "" {
 				return nil
 			}
@@ -746,7 +748,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 					if err != nil || newest > t.UpTo || imported != plan.Hosts[t.Host].Imported {
 						return false, err // new traffic: the days start again
 					}
-					late = time.Since(asked) > agingFreshCheck
+					late = time.Since(asked) > agingFreshCheck || time.Since(began) > a.patience
 					return !late, nil
 				})
 			})

@@ -649,6 +649,58 @@ func TestTrafficAgingHangingDatabase(t *testing.T) {
 	}
 }
 
+// What happens while PostgreSQL is slow to answer the check of a batch counts for that batch.
+func TestTrafficAgingChangesDuringASlowCheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		do      string
+		deleted int64
+	}{
+		"nothing":      {``, 160},
+		"switched off": {`UPDATE settings SET value=replace(value,'"enabled":true','"enabled":false') WHERE key='` + settingAging + `'`, 32},
+		"a running task takes the host": {`INSERT INTO task_asset_links(task_id,asset_id) SELECT t.id,a.id FROM tasks t, assets a WHERE t.name='open' AND a.domain='old.example.com'`, 32},
+		"a message names the host":      {`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','look at old.example.com again' FROM tasks WHERE name='open'`, 32},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 160)
+			f.s.aging.reuse = 1 << 20 // the plan counts for long beside running work
+			f.slowMark(0)
+			batch, done := 0, make(chan error, 1)
+			f.s.aging.stepHook = func(s string) {
+				if s != "checking" {
+					return
+				}
+				if batch++; batch != 2 {
+					return
+				}
+				f.slowMark(3)
+				go func() {
+					// The last read of the check has begun: it no longer sees what comes now.
+					for reading := false; !reading; time.Sleep(20 * time.Millisecond) {
+						if err := f.pg.QueryRow(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity a JOIN pg_locks l USING (pid)
+ WHERE a.datname=current_database() AND a.wait_event='PgSleep' AND l.locktype='advisory' AND l.granted)`).Scan(&reading); err != nil {
+							done <- err
+							return
+						}
+					}
+					_, err := f.pg.Exec(`UPDATE slow SET s=0`)
+					if err == nil && c.do != "" {
+						_, err = f.pg.Exec(c.do)
+					}
+					done <- err
+				}()
+			}
+			last := f.run()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if last.Deleted != c.deleted || last.Error {
+				t.Fatalf("%d checks, %+v", batch, last)
+			}
+		})
+	}
+}
+
 // Slow answers of PostgreSQL say nothing about how much can be deleted at once.
 func TestTrafficAgingSlowDatabase(t *testing.T) {
 	f := busyFixture(t, 160)
