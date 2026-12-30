@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,42 +192,65 @@ func (s *Store) collectPictures(ctx context.Context, tx *sql.Tx, now time.Time) 
 	return nil
 }
 
-// CopyPictures puts the originals into a task archive (dest/pictures).
-func (s *Store) CopyPictures(pictures []db.FindingPicture, dest string) error {
-	return copyPictures(s, &Store{Dir: dest}, pictures)
-}
-
-// InstallPictures puts the originals of a task archive back. Call it inside
-// WithInstalledSnapshots, so no clean-up runs before the rows are there.
-func (s *Store) InstallPictures(pictures []db.FindingPicture, source string) error {
-	return copyPictures(&Store{Dir: source}, s, pictures)
-}
-
-func copyPictures(from, to *Store, pictures []db.FindingPicture) error {
+// CopyPictures puts the originals into a task archive (dest/pictures). A file that
+// is gone does not stop the archive of the task: missing has the ids of its
+// pictures. A file that was changed does.
+func (s *Store) CopyPictures(pictures []db.FindingPicture, dest string) (missing []int64, err error) {
 	for i := range pictures {
-		p := &pictures[i]
-		if p.OriginalDeletedAt != nil {
+		err := copyPicture(s, &Store{Dir: dest}, &pictures[i])
+		if errors.Is(err, fs.ErrNotExist) {
+			// Without the folder the whole store is away, not one file of it.
+			if _, err := os.Stat(s.pictureDir()); err != nil {
+				return nil, err
+			}
+			missing = append(missing, pictures[i].ID)
 			continue
 		}
-		if p.Size > db.MaxPictureBytes {
-			return fmt.Errorf("picture %d is too large", p.ID)
-		}
-		f, err := from.OpenPicture(p)
 		if err != nil {
-			return fmt.Errorf("picture %d: %w", p.ID, err)
+			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(f, db.MaxPictureBytes+1))
-		f.Close()
-		if err != nil {
+	}
+	return missing, nil
+}
+
+// InstallPictures puts the originals of a task archive back, but for those it was
+// made without. Call it inside WithInstalledSnapshots, so no clean-up runs before
+// the rows are there.
+func (s *Store) InstallPictures(pictures []db.FindingPicture, source string, missing []int64) error {
+	for i := range pictures {
+		if slices.Contains(missing, pictures[i].ID) {
+			continue
+		}
+		if err := copyPicture(&Store{Dir: source}, s, &pictures[i]); err != nil {
 			return err
 		}
-		name, err := pictureName(p)
-		if err != nil {
-			return err
-		}
-		if err := to.writePicture(name, p.SHA256, data); err != nil {
-			return err
-		}
+	}
+	return nil
+}
+
+func copyPicture(from, to *Store, p *db.FindingPicture) error {
+	if p.OriginalDeletedAt != nil {
+		return nil
+	}
+	if p.Size > db.MaxPictureBytes {
+		return fmt.Errorf("picture %d is too large", p.ID)
+	}
+	f, err := from.OpenPicture(p)
+	if err != nil {
+		return fmt.Errorf("picture %d: %w", p.ID, err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, db.MaxPictureBytes+1))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	name, err := pictureName(p)
+	if err != nil {
+		return err
+	}
+	// Named by its own error: a missing folder of the target is no missing picture.
+	if err := to.writePicture(name, p.SHA256, data); err != nil {
+		return fmt.Errorf("write picture %d: %v", p.ID, err)
 	}
 	return nil
 }

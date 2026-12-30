@@ -70,7 +70,7 @@ func TestPictureFilesLifecycle(t *testing.T) {
 	file.Close()
 
 	archive := t.TempDir()
-	if err := s.CopyPictures([]db.FindingPicture{*second}, archive); err != nil {
+	if missing, err := s.CopyPictures([]db.FindingPicture{*second}, archive); err != nil || len(missing) != 0 {
 		t.Fatal(err)
 	}
 	if err := s.DeletePicture(ctx, f.FindingID, second.ID); err != nil {
@@ -82,7 +82,7 @@ func TestPictureFilesLifecycle(t *testing.T) {
 	if err := s.DeletePicture(ctx, f.FindingID, second.ID); !errors.Is(err, db.ErrPictureNotFound) {
 		t.Fatal(err)
 	}
-	if err := s.InstallPictures([]db.FindingPicture{*second}, archive); err != nil {
+	if err := s.InstallPictures([]db.FindingPicture{*second}, archive, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -91,7 +91,7 @@ func TestPictureFilesLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(archive, "pictures", second.SHA256+".png"), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InstallPictures([]db.FindingPicture{*second}, archive); err == nil {
+	if err := s.InstallPictures([]db.FindingPicture{*second}, archive, nil); err == nil {
 		t.Fatal("a changed picture was restored from an archive")
 	}
 
