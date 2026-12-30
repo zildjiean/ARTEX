@@ -116,6 +116,41 @@ func TestPromptRefresh(t *testing.T) {
 	}
 }
 
+// The editor gets the built-in default beside an edited prompt, for every agent that has
+// one. Reading it changes nothing; "Restore default" works for the same agents.
+func TestPromptDefaultInTheEditor(t *testing.T) {
+	g := newGateServer(t)
+	for key, def := range defaultPrompts() {
+		a, err := g.m.pg.GetAgentByKey(key)
+		if err != nil || a == nil {
+			t.Fatal(key, a, err)
+		}
+		before, err := g.m.pg.CurrentPrompt(a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = g.m.pg.SavePrompt(a.ID, before, "restore test fixture", "system") })
+		edited := def + "\nMy rule."
+		version, err := g.m.pg.SavePrompt(a.ID, edited, "test", "ui")
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, out := g.do(t, "GET", "/api/agents/"+key, "")
+		if code != 200 || out["prompt"] != edited || out["prompt_default"] != def {
+			t.Errorf("%s: %d, right prompt: %v, right default: %v", key, code, out["prompt"] == edited, out["prompt_default"] == def)
+		}
+		if all, err := g.m.pg.ListPromptVersions(a.ID); err != nil || all[0].Version != version {
+			t.Errorf("%s: reading made version %d, %v", key, all[0].Version, err)
+		}
+		if code, out := g.do(t, "POST", "/api/agents/"+key+"/prompt/reset", "{}"); code != 200 {
+			t.Errorf("%s: restore: %d %v", key, code, out)
+		}
+		if text, _ := g.m.pg.CurrentPrompt(a.ID); text != def {
+			t.Errorf("%s: the default was not restored", key)
+		}
+	}
+}
+
 // The description and the goal are separate lines: a rule at the end of the
 // description does not swallow the label at the start of the goal.
 func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {

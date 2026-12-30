@@ -3268,5 +3268,9 @@
   "Unfinished tasks without a scope set by a person": "Tác vụ chưa hoàn tất không có phạm vi do người dùng đặt",
   "Work that names a host ARTEX cannot read": "Công việc nhắc đến một host mà ARTEX không đọc được",
   "Findings without bound traffic that lead to no recorded host": "Phát hiện không có lưu lượng liên kết và không dẫn đến host nào đã ghi",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Hãy tự thêm phạm vi trong Tổng quan, chờ tác vụ kết thúc, hoặc xóa nó. Từ khóa là không đủ, và phạm vi do tác nhân nhập chỉ được tính khi chính bạn thêm lại phạm vi đó."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Hãy tự thêm phạm vi trong Tổng quan, chờ tác vụ kết thúc, hoặc xóa nó. Từ khóa là không đủ, và phạm vi do tác nhân nhập chỉ được tính khi chính bạn thêm lại phạm vi đó.",
+  "View default": "Xem mặc định",
+  "Full text": "Toàn văn",
+  "The saved prompt is the built-in default.": "Prompt đã lưu là mặc định tích hợp.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Đỏ: chỉ có trong prompt đã lưu. Xanh lá: chỉ có trong mặc định tích hợp."
 }

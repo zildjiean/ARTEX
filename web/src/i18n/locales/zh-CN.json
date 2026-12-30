@@ -3268,5 +3268,9 @@
   "Unfinished tasks without a scope set by a person": "没有由人设置范围的未完成任务",
   "Work that names a host ARTEX cannot read": "提到了 ARTEX 无法识别的主机的工作",
   "Findings without bound traffic that lead to no recorded host": "未绑定流量且不指向任何已记录主机的发现",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "请在“总览”中手动添加范围、等待任务结束，或删除该任务。仅有关键词不够；由智能体填写的范围，在您亲自添加相同范围后才算数。"
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "请在“总览”中手动添加范围、等待任务结束，或删除该任务。仅有关键词不够；由智能体填写的范围，在您亲自添加相同范围后才算数。",
+  "View default": "查看默认值",
+  "Full text": "全文",
+  "The saved prompt is the built-in default.": "已保存的提示词就是内置默认值。",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "红色：仅在已保存的提示词中。绿色：仅在内置默认值中。"
 }

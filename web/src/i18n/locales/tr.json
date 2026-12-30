@@ -3268,5 +3268,9 @@
   "Unfinished tasks without a scope set by a person": "Bir kişi tarafından kapsam verilmemiş bitmemiş görevler",
   "Work that names a host ARTEX cannot read": "ARTEX'in okuyamadığı bir ana makineyi anan işler",
   "Findings without bound traffic that lead to no recorded host": "Bağlı trafiği olmayan ve kayıtlı hiçbir ana makineye götürmeyen bulgular",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Genel bakış altında elle bir kapsam ekleyin, görevin bitmesini bekleyin veya görevi silin. Anahtar kelime yetmez; bir ajanın girdiği kapsam, aynısını siz eklediğinizde sayılır."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Genel bakış altında elle bir kapsam ekleyin, görevin bitmesini bekleyin veya görevi silin. Anahtar kelime yetmez; bir ajanın girdiği kapsam, aynısını siz eklediğinizde sayılır.",
+  "View default": "Varsayılanı görüntüle",
+  "Full text": "Tam metin",
+  "The saved prompt is the built-in default.": "Kayıtlı prompt, yerleşik varsayılandır.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Kırmızı: yalnızca kayıtlı promptta. Yeşil: yalnızca yerleşik varsayılanda."
 }

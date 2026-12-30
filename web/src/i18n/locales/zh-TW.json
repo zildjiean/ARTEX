@@ -3268,5 +3268,9 @@
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "沒有由人設定範圍的未完成任務。設定此類範圍或任務結束後即解決",
   "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "提到了 ARTEX 無法識別的主機的工作。名稱更正或移除後即解決",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "未繫結流量且不指向任何已記錄主機的發現。僅關閉發現並不夠：請繫結其流量，或在試執行表格中選擇“允許刪除”",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "請在“總覽”中手動新增範圍、等待任務結束，或刪除該任務。僅有關鍵詞不夠。由智慧體填寫的範圍或公司規則，以及早於此版本的公司規則，在您親自新增相同內容後才算數。"
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "請在“總覽”中手動新增範圍、等待任務結束，或刪除該任務。僅有關鍵詞不夠。由智慧體填寫的範圍或公司規則，以及早於此版本的公司規則，在您親自新增相同內容後才算數。",
+  "View default": "檢視預設值",
+  "Full text": "全文",
+  "The saved prompt is the built-in default.": "已儲存的提示詞就是內建預設值。",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "紅色：僅在已儲存的提示詞中。綠色：僅在內建預設值中。"
 }

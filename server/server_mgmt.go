@@ -608,8 +608,9 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"agent": agentDTO(a), "prompt": cur, "variables": vars, "versions": vers,
-		"visibility":   map[string]any{"mcp": mcp, "skill": sk},
-		"llm_profiles": llmProfiles, // bindable LLM profile candidates
+		"prompt_default": defaultPrompts()[a.Key], // built-in default of this build, "" when the agent has none
+		"visibility":     map[string]any{"mcp": mcp, "skill": sk},
+		"llm_profiles":   llmProfiles, // bindable LLM profile candidates
 
 		"wrapup_prompt":            a.WrapupPrompt,                  // saved wrap-up prompt (empty = use the built-in default)
 		"wrapup_default":           agent.WrapupDefault(a.Key),      // built-in default (for placeholder / restore-default)
@@ -648,13 +649,14 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 // pgResetPrompt restores an agent's prompt body to the in-code built-in default
-// (section [A]). Only built-in agents have a code default; custom agents have none.
+// (section [A]). Only the agents of the product have a code default, reporter and
+// retester among them; custom agents have none.
 func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 	pg, a, ok := s.agentByKey(w, r)
 	if !ok {
 		return
 	}
-	tmpl, has := agent.BuiltinPromptSeeds()[a.Key]
+	tmpl, has := defaultPrompts()[a.Key]
 	if !has {
 		writeErr(w, 400, "this agent has no built-in default prompt to restore")
 		return
