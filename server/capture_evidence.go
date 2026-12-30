@@ -45,6 +45,7 @@ const (
 	pictureHumanCheck    = "human_check"
 	picturePageLonger    = "page_longer"
 	pictureNotLinked     = "not_linked"
+	pictureRequestGone   = "request_gone"
 	pictureOtherHost     = "other_host"
 )
 
@@ -57,6 +58,7 @@ var pictureWarningText = map[string]string{
 	pictureHumanCheck:    "the page shows a human check",
 	picturePageLonger:    "the page is longer than the picture; scroll to the proof and capture again if it is not in view",
 	pictureNotLinked:     "no recorded request fits this page",
+	pictureRequestGone:   "the recorded request of this page was deleted meanwhile, so it cannot be bound: send it again",
 }
 
 // capturedPage is one picture and what the browser says about the page.
@@ -403,7 +405,24 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 	if p.TrafficID = s.pictureTraffic(ctx, taskID, page); p.TrafficID == "" {
 		p.Warnings = append(p.Warnings, pictureNotLinked)
 	}
-	return store.SavePictureWithPage(ctx, p, page.Data, page.Words)
+	saved, err := store.SavePictureWithPage(ctx, p, page.Data, page.Words)
+	if err == nil && s.requestGone(ctx, saved.TrafficID) {
+		saved.Warnings = append(saved.Warnings, pictureRequestGone)
+	}
+	return saved, err
+}
+
+// requestGone reports that the traffic has no such request any more: the clean-up can
+// delete it before the picture that names it is stored. From then on it stays.
+func (s *Server) requestGone(ctx context.Context, id string) bool {
+	if id == "" || s.m.traffic == nil || s.m.traffic.DB() == nil {
+		return false
+	}
+	there, err := s.m.traffic.ExchangeExists(ctx, id)
+	if err != nil {
+		log.Printf("[pictures] look up the request of a picture: %v", err)
+	}
+	return err == nil && !there
 }
 
 func withoutUserinfo(raw string) string {

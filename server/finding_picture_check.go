@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -22,6 +24,7 @@ func (s *Server) registerPictureCheck(mux *apiMux) {
 	path := "/api/exploration/findings/{id}/pictures/{picture_id}"
 	s.handle(mux, "GET "+path+"/check", perm.Authenticated, s.getPictureCheck)
 	s.handle(mux, "PUT "+path+"/check", perm.Authenticated, s.putPictureCheck)
+	s.handle(mux, "POST "+path+"/texts", perm.Authenticated, s.postPictureTexts)
 	s.handle(mux, "GET "+path+"/copy", perm.Authenticated, s.getPictureCopy)
 }
 
@@ -53,6 +56,9 @@ type pictureCheckDTO struct {
 	// them together only. WordsLeft are those that can still be read, and where.
 	WordsJoined bool       `json:"words_joined"`
 	WordsLeft   []wordLeft `json:"words_left"`
+	// WordsLeftMore is the number of those that are not in the list.
+	WordsLeftMore int `json:"words_left_more"`
+	more          map[string]bool
 	// WordsMany is the number of hidden words that a masked report loses, 0 when they
 	// are few.
 	WordsMany int `json:"words_many"`
@@ -72,6 +78,11 @@ func (c *pictureCheckDTO) addPlace(w evidence.LeftWord, field string, step int, 
 	i := slices.IndexFunc(c.WordsLeft, func(o wordLeft) bool { return o.Text == w.Text })
 	if i < 0 {
 		if len(c.WordsLeft) >= maxWordsLeft {
+			if c.more == nil {
+				c.more = map[string]bool{}
+			}
+			c.more[w.Text] = true
+			c.WordsLeftMore = len(c.more)
 			return
 		}
 		i = len(c.WordsLeft)
@@ -230,6 +241,94 @@ func (s *Server) putPictureCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"check": check, "steps": steps})
+}
+
+// maskedText is a text of a report as it looks with the hidden values replaced. Kind is
+// url, title or role for the texts of this picture, else a kind of db.FindingText.
+type maskedText struct {
+	Kind string `json:"kind"`
+	Step int    `json:"step"`
+	Text string `json:"text"`
+}
+
+// postPictureTexts returns the texts that a person has to read before the check, as a
+// masked report has them with the boxes of the request. It saves nothing.
+func (s *Server) postPictureTexts(w http.ResponseWriter, r *http.Request) {
+	id, pid, ok := s.findingPicture(w, r, false)
+	if !ok {
+		return
+	}
+	var body struct {
+		Edits []db.PictureEdit `json:"edits"`
+		URL   string           `json:"url"`
+		Title string           `json:"title"`
+		Role  string           `json:"role"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil || body.Edits == nil {
+		writeErr(w, 400, "edits and a valid request body are required")
+		return
+	}
+	texts, err := s.maskedTexts(r.Context(), id, pid, body.Edits, [3]string{body.URL, body.Title, body.Role})
+	if errors.Is(err, errPictureEdits) {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err != nil {
+		pictureError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, 200, map[string]any{"texts": texts})
+}
+
+var errPictureEdits = errors.New("the boxes do not fit")
+
+func (s *Server) maskedTexts(ctx context.Context, findingID, id int64, edits []db.PictureEdit, own [3]string) ([]maskedText, error) {
+	p, err := s.m.pg.GetFindingPicture(ctx, findingID, id)
+	if err != nil {
+		return nil, err
+	}
+	check, words, err := s.m.pg.GetPictureCheck(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var hidden evidence.HiddenValues
+	if p.OriginalDeletedAt != nil {
+		// The boxes stay as they are, and only the stored values are left.
+		own = [3]string{check.URL, check.Title, check.Role}
+		if hidden.Phrases, err = s.m.pg.PictureHidden(ctx, id); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := db.CheckPictureEdits(edits, p.Width, p.Height); err != nil {
+			return nil, fmt.Errorf("%w: %w", errPictureEdits, err)
+		}
+		hidden = evidence.ValuesUnder(words, edits)
+		for i := range own {
+			own[i] = hidden.Hide(own[i])
+		}
+	}
+	out := []maskedText{}
+	add := func(kind string, step int, text string) {
+		if strings.TrimSpace(text) != "" {
+			out = append(out, maskedText{kind, step, text})
+		}
+	}
+	for i, kind := range []string{"url", "title", "role"} {
+		add(kind, 0, own[i])
+	}
+	texts, err := s.m.pg.FindingTexts(ctx, findingID)
+	if err != nil {
+		return nil, err
+	}
+	mask := hidden.Replacer()
+	for _, t := range texts {
+		if t.Kind == db.PictureOriginalText || t.Kind == "picture" && (t.Text == check.URL || t.Text == check.Title || t.Text == check.Role) {
+			continue
+		}
+		add(t.Kind, t.Step, mask(t.Text))
+	}
+	return out, nil
 }
 
 func (s *Server) getPictureCopy(w http.ResponseWriter, r *http.Request) {

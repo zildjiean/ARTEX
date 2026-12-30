@@ -123,6 +123,19 @@ func findingTexts(ctx context.Context, q findingReader, findingID int64) ([]Find
 	return out, nil
 }
 
+// PictureHidden returns the hidden values that a masked report gets with the picture.
+func (d *DB) PictureHidden(ctx context.Context, id int64) (out []string, err error) {
+	var raw []byte
+	err = d.QueryRowContext(ctx, `SELECT to_jsonb(COALESCE(hidden,'{}')) FROM xfinit_finding_picture_checks WHERE picture_id=$1`, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, json.Unmarshal(raw, &out)
+}
+
 // prunedHidden returns the new lists of the pictures of the finding that have no
 // original and a hidden value that no text of the finding has any more.
 func prunedHidden(ctx context.Context, q findingReader, findingID int64) (map[int64][]string, error) {
@@ -160,7 +173,7 @@ WHERE p.finding_id=$1 AND p.original_deleted_at IS NOT NULL AND cardinality(c.hi
 		left := slices.DeleteFunc(slices.Clone(values), func(v string) bool {
 			forms := HiddenForms(v)
 			return !slices.ContainsFunc(folded, func(t FoldedText) bool {
-				return slices.ContainsFunc(forms, func(form HiddenForm) bool { return len(t.Find(form)) > 0 })
+				return slices.ContainsFunc(forms, t.HasForm)
 			})
 		})
 		if len(left) == len(values) {
@@ -173,14 +186,15 @@ WHERE p.finding_id=$1 AND p.original_deleted_at IS NOT NULL AND cardinality(c.hi
 }
 
 // pruneHiddenTx drops the hidden values that no longer stand in any text of the
-// finding, for its pictures without an original. The caller holds the finding's row.
+// finding, for its pictures without an original. Somebody can write one there again, so
+// from then on there is a known gap. The caller holds the finding's row.
 func pruneHiddenTx(ctx context.Context, tx *sql.Tx, findingID int64) error {
 	pruned, err := prunedHidden(ctx, tx, findingID)
 	if err != nil {
 		return err
 	}
 	for id, left := range pruned {
-		if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET hidden=$2::text[] WHERE picture_id=$1`, id, left); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET hidden=$2::text[],hidden_gap_known=true WHERE picture_id=$1`, id, left); err != nil {
 			return err
 		}
 	}

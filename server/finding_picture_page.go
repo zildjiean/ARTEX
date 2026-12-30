@@ -51,7 +51,7 @@ const pageWordsProbe = `(() => {
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) && !/^(hidden|submit|button|reset|checkbox|radio|image|range|color|file)$/.test(n.type)) {
           const r = n.getBoundingClientRect();
           if (inView(r) && getComputedStyle(n).visibility !== 'hidden')
-            left -= out[out.push({ t: n.type === 'password' ? '' : String(n.value || '').slice(0, 4000), f: n.type === 'password' ? 'password' : 'field', ...place(r) }) - 1].t.length;
+            left -= out[out.push({ t: n.type === 'password' ? '' : String(n.value || '').slice(0, 4000), f: n.type === 'password' ? 'password' : n.tagName === 'SELECT' ? 'select' : 'field', ...place(r) }) - 1].t.length;
         }
         continue;
       }

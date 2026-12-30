@@ -2177,8 +2177,16 @@ export interface PictureCheck {
   words_joined: boolean;
   /** Words under a hide box that can still be read, and where. */
   words_left: PictureWordLeft[];
+  /** Number of those that are not in the list. */
+  words_left_more: number;
   /** Number of hidden words that a masked report loses; 0 when they are few. */
   words_many: number;
+}
+/** A text that a report prints, with the hidden values replaced. `step` is 0 outside the steps. */
+export interface PictureMaskedText {
+  kind: FindingTextKind | PictureTextField | "steps";
+  step: number;
+  text: string;
 }
 /** `w` is 0 when a box over that place would not hide the word alone. */
 export interface PictureWordLeft {

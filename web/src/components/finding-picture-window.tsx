@@ -59,6 +59,7 @@ import type {
   PictureCheck,
   PictureConflict,
   PictureEdit,
+  PictureMaskedText,
   PictureState,
   PictureSuggestion,
   PictureTextField,
@@ -461,9 +462,17 @@ const JOINED = t(
   "Your hide boxes cover several words that are written together. ARTEX hides them in the texts only where they stand together.",
 );
 
+/** So many words fit into a message. */
+const MESSAGE_WORDS = 5;
+
 /** All warnings of a save, the words that can still be read first. */
-function toastWarnings(check: PictureCheck): string[] {
-  const words = check.words_left.map((word) => word.text).join(", ");
+function saveWarnings(check: PictureCheck): string[] {
+  const more = check.words_left.length + check.words_left_more - MESSAGE_WORDS;
+  const some = check.words_left
+    .slice(0, MESSAGE_WORDS)
+    .map((word) => word.text)
+    .join(", ");
+  const words = more > 0 ? t("{words} and {count} more", { words: some, count: more }) : some;
   return [
     // One box in the window, so one warning.
     ...(words ? [`${t("Words that can still be read")}: ${words}`] : []),
@@ -514,22 +523,178 @@ function WordsLeft({
             </span>
             {word.w === 0 ? (
               <span className="text-xs">{t("Change this text yourself")}</span>
-            ) : edits.some(isBoxOf(word)) ? (
-              <span className="text-xs">{t("Hidden when you save")}</span>
             ) : (
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label={t("Hide this word too: {word}", { word: word.text })}
-                onClick={() => onHide(word)}
-              >
-                <EyeOffIcon data-icon="inline-start" />
-                {t("Hide this word too")}
-              </Button>
+              <HideWord word={word} hidden={edits.some(isBoxOf(word))} onHide={onHide} />
             )}
           </li>
         ))}
       </ul>
+      {check.words_left_more > 0 ? (
+        <p className="font-medium">
+          {t("More words that can still be read, not in this list: {count}", { count: check.words_left_more })}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Stays a button after the press, so the keyboard goes on from here to the next word. */
+function HideWord({
+  word,
+  hidden,
+  onHide,
+}: {
+  word: PictureWordLeft;
+  hidden: boolean;
+  onHide: (word: PictureWordLeft) => void;
+}) {
+  const label = hidden ? t("Hidden when you save") : t("Hide this word too");
+  return (
+    <Button
+      size="sm"
+      variant={hidden ? "ghost" : "outline"}
+      aria-disabled={hidden}
+      aria-label={hidden ? `${label}: ${word.text}` : t("Hide this word too: {word}", { word: word.text })}
+      onClick={() => (hidden ? undefined : onHide(word))}
+    >
+      {hidden ? <CheckIcon data-icon="inline-start" /> : <EyeOffIcon data-icon="inline-start" />}
+      {label}
+    </Button>
+  );
+}
+
+function maskedTextLabel({ kind, step }: PictureMaskedText): string {
+  if (kind === "steps") return t("Step {n}", { n: step });
+  if (kind in TEXT_KINDS) return TEXT_KINDS[kind as FindingTextKind];
+  return fieldLabels([kind as PictureTextField]).join("");
+}
+
+type MaskedTexts = {
+  texts: PictureMaskedText[] | null;
+  /** The texts belong to the hide boxes on the screen. */
+  ready: boolean;
+  error: string;
+  retry: () => void;
+};
+
+/** The texts that a person has to read, as they are with the boxes on the screen. Without a hide box there are none. */
+function useMaskedTexts(
+  boxes: string,
+  { url, title, role }: PictureTexts,
+  findingId: string,
+  pictureId: string,
+  contextTask?: string,
+): MaskedTexts {
+  const [loaded, setLoaded] = React.useState<{ boxes: string; texts: PictureMaskedText[] } | null>(null);
+  const [error, setError] = React.useState("");
+  const [again, setAgain] = React.useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `again` loads once more.
+  React.useEffect(() => {
+    setError("");
+    if (!boxes) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      api
+        .pictureTexts(findingId, pictureId, { edits: JSON.parse(boxes), url, title, role }, contextTask)
+        .then((texts) => stale || setLoaded({ boxes, texts }))
+        .catch((e: Error) => stale || setError(e.message));
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [boxes, url, title, role, findingId, pictureId, contextTask, again]);
+  return {
+    texts: loaded?.texts ?? null,
+    ready: loaded?.boxes === boxes && !error,
+    error,
+    retry: () => setAgain((n) => n + 1),
+  };
+}
+
+/** ARTEX cannot promise that it hides everything in the texts, so a person reads them. */
+function TextsToRead({ masked, ref }: { masked: MaskedTexts; ref: React.Ref<HTMLElement> }) {
+  return (
+    <section ref={ref} tabIndex={-1} className="flex min-w-0 scroll-mt-4 flex-col gap-2 outline-none">
+      <h3 className="font-medium">{t("Texts to read")}</h3>
+      <p>
+        {t(
+          "ARTEX hides only what it recognises. Please read the address, title, account, steps and other texts of the finding. Here they are as your boxes leave them in a masked report.",
+        )}
+      </p>
+      {masked.error ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="wrap-anywhere">{t("The texts could not be loaded: {error}", { error: masked.error })}</p>
+          <Button size="sm" variant="outline" onClick={masked.retry}>
+            {t("Retry")}
+          </Button>
+        </div>
+      ) : null}
+      {masked.texts ? (
+        // biome-ignore lint/a11y/useSemanticElements: a list that scrolls, with a name for the keyboard.
+        <div
+          role="group"
+          aria-label={t("Texts to read")}
+          aria-busy={!masked.ready}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: without it the keyboard cannot scroll.
+          tabIndex={0}
+          className={cn(
+            "max-h-96 overflow-y-auto rounded-md border p-3 focus-visible:outline-2 focus-visible:outline-ring",
+            !masked.ready && "opacity-60",
+          )}
+        >
+          <dl className="flex flex-col gap-2">
+            {masked.texts.map((text, i) => {
+              const label = maskedTextLabel(text);
+              const before = masked.texts?.[i - 1];
+              return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the texts have no name of their own.
+                <div key={i}>
+                  {before && maskedTextLabel(before) === label ? null : (
+                    <dt className="text-muted-foreground text-xs">{label}</dt>
+                  )}
+                  <dd className="wrap-anywhere whitespace-pre-wrap">
+                    <bdi>{text.text}</bdi>
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        </div>
+      ) : masked.error ? null : (
+        <Skeleton className="h-32 w-full" />
+      )}
+    </section>
+  );
+}
+
+/** What a save did, while the window stays open. It has its own place and covers no button. */
+type Notice = { kind: "done" | "warning" | "error"; title: string; text?: string; more?: string };
+
+function NoticeLine({ notice, onClose }: { notice: Notice; onClose: () => void }) {
+  return (
+    <div
+      className={cn(
+        "mb-3 flex items-start gap-2 rounded-md border p-2",
+        notice.kind === "warning" && "border-amber-500/40 bg-amber-500/5",
+        notice.kind === "error" && "border-destructive/40 text-destructive",
+      )}
+    >
+      {notice.kind === "done" ? (
+        <CheckIcon className="mt-0.5 size-4 shrink-0" />
+      ) : (
+        <TriangleAlertIcon
+          className={cn("mt-0.5 size-4 shrink-0", notice.kind === "warning" && "text-amber-700 dark:text-amber-400")}
+        />
+      )}
+      <div className="me-auto min-w-0">
+        <p className="wrap-anywhere font-medium">{notice.title}</p>
+        {notice.text ? <p className="line-clamp-3 wrap-anywhere">{notice.text}</p> : null}
+        {notice.more ? <p className="text-muted-foreground text-xs">{notice.more}</p> : null}
+      </div>
+      <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label={t("Close")} onClick={onClose}>
+        <XIcon />
+      </Button>
     </div>
   );
 }
@@ -567,9 +732,19 @@ export function PictureWindow({
   const canEdit = !readOnly && !originalGone && check !== null;
   const open = openSuggestions(state);
   const list = numbered(state.edits);
+  const [notice, setNotice] = React.useState<Notice | null>(null);
+  const hideBoxes = editsToSave(state).filter((e) => e.kind === "hide");
+  const boxes = hideBoxes.length > 0 && !readOnly ? JSON.stringify(hideBoxes) : "";
+  const masked = useMaskedTexts(boxes, state.texts, findingId, picture.id, contextTask);
+  const textsRef = React.useRef<HTMLElement>(null);
+  const footerRef = React.useRef<HTMLDivElement>(null);
+  // Other boxes are another picture and other texts.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the boxes change.
+  React.useEffect(() => setLooked(false), [boxes]);
 
   const load = React.useCallback(() => {
     setLoadError("");
+    setNotice(null);
     api
       .pictureCheck(findingId, picture.id, contextTask)
       .then((c) => {
@@ -585,6 +760,7 @@ export function PictureWindow({
   async function save(next: PictureState) {
     if (state.version === null) return;
     setBusy(true);
+    setNotice(null);
     try {
       const saved = await api.savePictureCheck(
         findingId,
@@ -596,32 +772,28 @@ export function PictureWindow({
       if (next === "open") {
         setCheck(saved.check);
         dispatch({ type: "loaded", check: saved.check });
-        toast.success(t("Draft saved. The picture is not checked."));
+        setNotice({ kind: "done", title: t("Draft saved. The picture is not checked.") });
         return;
       }
-      toast.success(next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report"));
-      const [first, ...more] = toastWarnings(saved.check);
-      if (first) {
-        // One toast: of several the oldest would not be seen.
-        toast.warning(first, {
-          duration: 15_000,
-          description:
-            more.length > 0
-              ? t("Warnings in the picture window besides this one: {count}", { count: more.length })
-              : undefined,
-        });
-      }
+      const title = next === "checked" ? t("Picture checked") : t("Picture marked as not usable for a report");
+      const [first, ...others] = saveWarnings(saved.check);
       if (next === "checked" && first) {
         // The window stays and has all warnings: here a person can still hide something.
+        const more =
+          others.length > 0
+            ? t("Warnings in the picture window besides this one: {count}", { count: others.length })
+            : undefined;
+        setNotice({ kind: "warning", title, text: first, more });
         setCheck(saved.check);
         setLooked(false);
         dispatch({ type: "loaded", check: saved.check });
         return;
       }
+      toast.success(title);
       onClose();
     } catch (e) {
       if (e instanceof PictureConflictError) setConflict(e.current);
-      else toast.error((e as Error).message);
+      else setNotice({ kind: "error", title: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -809,6 +981,7 @@ export function PictureWindow({
                     ))}
                   </ul>
                 ) : null}
+                {boxes ? <TextsToRead masked={masked} ref={textsRef} /> : null}
                 <div className="flex gap-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                   <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <p>
@@ -925,44 +1098,79 @@ export function PictureWindow({
                 </Section>
               </>
             ) : null}
+            {boxes && originalGone ? <TextsToRead masked={masked} ref={textsRef} /> : null}
             <Section title={t("Details")}>
               <PictureFacts picture={picture} />
             </Section>
           </div>
         </div>
         {readOnly || !check ? null : (
-          <div className="-mx-4 sticky -bottom-4 -mb-4 flex flex-wrap items-center justify-end gap-2 border-t bg-popover p-4">
-            <div className="me-auto flex min-w-0 flex-col gap-1">
-              {/* biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside the label. */}
-              <label className="flex items-center gap-2 font-medium">
-                <Checkbox checked={looked} onCheckedChange={(v) => setLooked(v === true)} />
-                {t("I looked at the whole picture")}
-              </label>
-              <p className="text-muted-foreground text-xs">
-                {originalGone
-                  ? t("The original was deleted. You can only decide whether the copy may be used.")
-                  : t("A report only gets a checked picture. The original goes {days} days after the check.", {
-                      days: 90,
-                    })}
-                {open.length > 0 && canEdit ? (
-                  <Badge variant="outline" className="ms-2 border-amber-500/40 text-amber-800 dark:text-amber-300">
-                    {t("Suggestions not hidden: {count}", { count: open.length })}
-                  </Badge>
-                ) : null}
-              </p>
+          <div
+            ref={footerRef}
+            tabIndex={-1}
+            className="-mx-4 sticky -bottom-4 -mb-4 border-t bg-popover p-4 outline-none"
+          >
+            <div aria-live="polite">
+              {notice ? (
+                <NoticeLine
+                  notice={notice}
+                  onClose={() => {
+                    setNotice(null);
+                    footerRef.current?.focus();
+                  }}
+                />
+              ) : null}
             </div>
-            <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("unusable")}>
-              {t("Not usable for a report")}
-            </Button>
-            {originalGone ? null : (
-              <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("open")}>
-                {t("Save draft")}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="me-auto flex min-w-0 flex-col gap-1">
+                {/* biome-ignore lint/a11y/noLabelWithoutControl: the checkbox is inside the label. */}
+                <label className="flex items-center gap-2 font-medium">
+                  <Checkbox
+                    checked={looked}
+                    disabled={!!boxes && !masked.ready}
+                    onCheckedChange={(v) => setLooked(v === true)}
+                  />
+                  {boxes ? t("I looked at the whole picture and read the texts") : t("I looked at the whole picture")}
+                </label>
+                {boxes ? (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto self-start p-0 underline"
+                    onClick={() => {
+                      textsRef.current?.scrollIntoView({ block: "start" });
+                      textsRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    {t("Show the texts")}
+                  </Button>
+                ) : null}
+                <p className="text-muted-foreground text-xs">
+                  {originalGone
+                    ? t("The original was deleted. You can only decide whether the copy may be used.")
+                    : t("A report only gets a checked picture. The original goes {days} days after the check.", {
+                        days: 90,
+                      })}
+                  {open.length > 0 && canEdit ? (
+                    <Badge variant="outline" className="ms-2 border-amber-500/40 text-amber-800 dark:text-amber-300">
+                      {t("Suggestions not hidden: {count}", { count: open.length })}
+                    </Badge>
+                  ) : null}
+                </p>
+              </div>
+              <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("unusable")}>
+                {t("Not usable for a report")}
               </Button>
-            )}
-            <Button disabled={busy || !looked || !!conflict} onClick={() => void save("checked")}>
-              <CheckIcon data-icon="inline-start" />
-              {t("Save as checked")}
-            </Button>
+              {originalGone ? null : (
+                <Button variant="outline" disabled={busy || !!conflict} onClick={() => void save("open")}>
+                  {t("Save draft")}
+                </Button>
+              )}
+              <Button disabled={busy || !looked || !!conflict} onClick={() => void save("checked")}>
+                <CheckIcon data-icon="inline-start" />
+                {t("Save as checked")}
+              </Button>
+            </div>
           </div>
         )}
         <AlertDialog open={leaving} onOpenChange={setLeaving}>

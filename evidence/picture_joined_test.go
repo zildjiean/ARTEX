@@ -98,7 +98,8 @@ func TestABoxOverANameAndOtherWords(t *testing.T) {
 
 func TestWhenAllWordsAreHiddenOneByOne(t *testing.T) {
 	for _, page := range []string{"สมชาย", "คุณ|สมชาย", "田中|さん", "สมชาย|,|สมหญิง", "Jane|:"} {
-		if v := ValuesUnder(together(page), hideAll); v.Joined || v.Unsure || !v.Complete() {
+		words := together(page)
+		if v := ValuesUnder(words, []db.PictureEdit{boxOver(words...)}); v.Joined || v.GapKnown() {
 			t.Errorf("%s: %+v", page, v)
 		}
 	}
@@ -118,10 +119,10 @@ func TestWhenAllWordsAreHiddenOneByOne(t *testing.T) {
 // What the browser cannot part has no box, but it has a warning.
 func TestNamesThatThePageDoesNotPart(t *testing.T) {
 	v := ValuesUnder([]db.PictureWord{{Field: "field", Text: "Jane Sample", X: 10, Y: 50, W: 400, H: 20}}, hideAll)
-	if got := v.Reviewer()("Order of Jane").Parts; len(got) != 1 || got[0] != (LeftWord{Text: "Jane"}) || v.Complete() {
+	if got := v.Reviewer()("Order of Jane").Parts; len(got) != 1 || got[0] != (LeftWord{Text: "Jane"}) || !v.GapKnown() {
 		t.Errorf("%+v", got)
 	}
-	if v = ValuesUnder([]db.PictureWord{{Field: "field", Text: "Jane", X: 10, Y: 50, W: 400, H: 20}}, hideAll); !v.Complete() {
+	if v = ValuesUnder([]db.PictureWord{{Field: "field", Text: "Jane", X: 10, Y: 50, W: 400, H: 20}}, []db.PictureEdit{{Kind: db.EditHide, X: 5, Y: 45, W: 410, H: 30}}); v.GapKnown() {
 		t.Errorf("%+v", v)
 	}
 	v = ValuesUnder(line(1, 50, "", "김철수는"), hideAll)
@@ -205,17 +206,82 @@ func TestBoxOverManyOrdinaryWords(t *testing.T) {
 	}
 }
 
-// The largest page and a long report must not hold up a check.
-func BenchmarkReviewOfALargePage(b *testing.B) {
-	var words []db.PictureWord
-	for i := range db.MaxPictureWords {
-		words = append(words, db.PictureWord{Text: fmt.Sprintf("คำ%dที่ยาว", i), X: 10 + i%80*10, Y: 10, W: 10, H: 10, Group: 1 + i/100})
+// What ARTEX can know that a masked report will miss. Each of these said that nothing is
+// missing. parts are the words that the window names.
+func TestKnownGaps(t *testing.T) {
+	field := func(kind, text string) []db.PictureWord {
+		return []db.PictureWord{{Field: kind, Text: text, X: 10, Y: 50, W: 200, H: 20}}
 	}
-	text := strings.Repeat("The customer opens the order page. คำสั่งซื้อของลูกค้า ", 60)
-	for b.Loop() {
-		review := ValuesUnder(words, hideAll).Reviewer()
-		for range 30 {
-			review(text)
+	for name, tc := range map[string]struct {
+		words       []db.PictureWord
+		text, parts string
+	}{
+		"Korean, a particle":    {line(1, 50, "", "김철수는"), "김철수 주문", "김철수"},
+		"Korean, a title":       {line(1, 50, "", "김철수님의"), "김철수 주문", "김철수"},
+		"Korean, a word before": {line(1, 50, "", "고객김철수"), "김철수 주문", ""},
+		"an ending":             {line(1, 50, "", "Jane's"), "Account of Jane", "Jane"},
+		"an address":            {line(1, 50, "", "jane.sample@example.com"), "Account of Jane", "jane"},
+		"a link":                {line(1, 50, "", "/reset?user=quixmark"), "for quixmark", "quixmark"},
+		"a number with signs":   {line(1, 50, "", "081-234-5678"), "tel=0812345678", ""},
+		"a label and a name":    {line(1, 50, "", "Customer:Jane"), "Account of Jane", "Jane"},
+		"two names, comma":      {line(1, 50, "", "Sample,Jane"), "Account of Jane", "Jane"},
+		"two names, slash":      {line(1, 50, "", "Sample/Jane"), "Account of Jane", "Jane"},
+		"a label and a number":  {line(1, 50, "", "Order#4711"), "order 4711", "Order,4711"},
+		"a short word":          {line(1, 50, "", "li wei"), "order of li", ""},
+		"Thai in a field":       {field("field", "ลูกค้าสมชาย"), "บัญชีสมชาย", ""},
+		"Chinese in a field":    {field("field", "客户王芳"), "王芳的账户", ""},
+		"a list":                {field("select", "17"), "Jane", ""},
+		"an empty field":        {field("field", ""), "Jane", ""},
+		"a password":            {field("password", ""), "Jane", ""},
+		"beside an image":       {line(1, 50, "", "Customer:"), "Jane", ""},
+		"only a sign":           {line(1, 50, "", "***"), "Jane", ""},
+	} {
+		box := boxOver(tc.words...)
+		if name == "beside an image" {
+			box.W *= 3
 		}
+		v := ValuesUnder(tc.words, []db.PictureEdit{box})
+		if !v.GapKnown() {
+			t.Errorf("%s: no known gap", name)
+		}
+		if got := leftTexts(v.Reviewer()(tc.text).Parts); got != tc.parts {
+			t.Errorf("%s: the window names %q, want %q", name, got, tc.parts)
+		}
+	}
+	// No rule sees these, so the window always asks a person to read the texts.
+	for page, text := range map[string]string{"Ивана": "Иван", "لعلي": "علي", "Müller": "Mueller"} {
+		words := line(1, 50, "", page)
+		if v := ValuesUnder(words, []db.PictureEdit{boxOver(words...)}); v.GapKnown() || v.Hide(text) != text {
+			t.Errorf("%s is known now: say so in docs/FINDING-PICTURES.md", page)
+		}
+	}
+}
+
+// The largest page and a long report must not hold up a check: the page comes from the
+// tested site. All that one answer of the server does.
+func BenchmarkReviewOfALargePage(b *testing.B) {
+	for name, word := range map[string]string{"Thai": "คำ%dที่ยาว", "Latin": "word%dlong", "signs": "user%d@example.com"} {
+		var words []db.PictureWord
+		for i := range db.MaxPictureWords {
+			words = append(words, db.PictureWord{Text: fmt.Sprintf(word, i), X: 10 + i%80*10, Y: 10, W: 10, H: 10, Group: 1 + i/100, Space: name != "Thai"})
+		}
+		var texts []string
+		for i := range 30 {
+			var s strings.Builder
+			for n := 0; s.Len() < 7000; n++ {
+				fmt.Fprintf(&s, "The customer opens คำสั่งซื้อของลูกค้า "+word+" ", (i*200+n)%db.MaxPictureWords)
+			}
+			texts = append(texts, s.String())
+		}
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				v := ValuesUnder(words, hideAll)
+				review := v.Reviewer()
+				for _, s := range texts {
+					review(s)
+				}
+				v.WordsIn(texts)
+			}
+		})
 	}
 }

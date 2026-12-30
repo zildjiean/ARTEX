@@ -21,7 +21,9 @@ type HiddenValues struct {
 	Phrases, Words []string
 	Unsure         bool
 	Joined         bool
+	gap            bool
 	runs           []wordRun
+	forms          map[string][]db.HiddenForm // of the values, made once
 }
 
 // wordRun are the words of the page under a box between two spaces.
@@ -29,7 +31,6 @@ type wordRun struct {
 	parts []wordPart
 	// ending: these are the letters of one Korean word, and it may end in a particle.
 	ending bool
-	field  bool // one word of an input field
 }
 
 type wordPart struct {
@@ -48,8 +49,8 @@ var (
 
 // ValuesUnder returns what the page showed under the hide boxes.
 func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
-	out := HiddenValues{Unsure: db.PictureTextCut(words) && slices.ContainsFunc(edits, func(e db.PictureEdit) bool { return e.Kind == db.EditHide })}
-	touched := make([]bool, len(edits))
+	out := HiddenValues{forms: map[string][]db.HiddenForm{}, Unsure: db.PictureTextCut(words) && slices.ContainsFunc(edits, func(e db.PictureEdit) bool { return e.Kind == db.EditHide })}
+	touched, covers := make([]bool, len(edits)), make([]int, len(edits))
 	covered := func(w db.PictureWord) (yes bool, boxes []int) {
 		cut := false
 		for i, e := range edits {
@@ -61,13 +62,16 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 			if x <= 0 || y <= 0 {
 				continue
 			}
+			covers[i] += x * y
 			across, down := float64(x)/float64(w.W), float64(y)/float64(w.H)
 			switch {
 			case w.Field != "":
 				// Its text fills only a part of a field.
 				if x >= min(8, w.W) && down >= .4 {
 					yes, touched[i] = true, true
-					cut = cut || w.Field == "password" // its value is not known
+					// A password has no value here, a list shows another text than its
+					// value, and an empty field can show a hint.
+					cut = cut || w.Field != "field" || w.Text == ""
 				}
 			case across*down >= .4:
 				yes, touched[i] = true, true
@@ -78,6 +82,7 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 			}
 		}
 		out.Unsure = out.Unsure || cut || yes && utf8.RuneCountInString(w.Text) >= db.MaxPictureWordLength
+		out.gap = out.gap || yes && koreanLetters(w.Text) >= 3
 		return yes, boxes
 	}
 	type value struct {
@@ -91,18 +96,16 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 			*list = append(*list, s)
 		}
 	}
+	var pieces []string
 	for _, w := range words {
 		if w.Field == "" {
 			continue
 		}
 		if yes, _ := covered(w); yes && w.Text != "" {
 			out.addPhrase(w.Text, add)
-			// The page does not say where a word in a field stands.
-			if fields := strings.Fields(w.Text); len(fields) > 1 {
-				for _, f := range fields {
-					out.runs = append(out.runs, wordRun{parts: []wordPart{{PictureWord: db.PictureWord{Text: f}}}, field: true})
-				}
-			}
+			// The page does not say where a word in a field stands or ends.
+			pieces = append(pieces, wordPieces(w.Text)...)
+			out.gap = out.gap || strings.ContainsFunc(w.Text, db.UnspacedScript)
 		}
 	}
 	for _, b := range textBlocks(words) {
@@ -140,24 +143,43 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 				}
 			}
 			phrase += w.Text
+			if p := wordPieces(w.Text); len(p) > 1 {
+				pieces = append(pieces, p...)
+			}
 			run = append(run, wordPart{w, boxes})
 		}
 		end()
 	}
 	for i, e := range edits {
 		out.Unsure = out.Unsure || e.Kind == db.EditHide && !touched[i]
+		// Without any value the portal could not see that there is a box.
+		out.gap = out.gap || e.Kind == db.EditHide && (covers[i]*2 < e.W*e.H || len(out.Phrases) == 0)
+	}
+	alone := func(s string) bool {
+		return formOfAddress(s) || known[value{&out.Words, s}] || known[value{&out.Phrases, s}]
 	}
 	out.runs = slices.DeleteFunc(out.runs, func(r wordRun) bool {
 		n, left := 0, false
 		for _, p := range r.parts {
 			if s := strings.TrimFunc(p.Text, func(r rune) bool { return !partOfWord(r) }); s != "" {
 				n++
-				left = left || !formOfAddress(s) && !known[value{&out.Words, s}] && !known[value{&out.Phrases, s}]
+				left = left || !alone(s)
 			}
 		}
 		out.Joined = out.Joined || left && n > 1
 		return !left
 	})
+	// Customer:Jane and Jane's are one word of the page. ARTEX knows that it has parts,
+	// but not where they stand.
+	for _, s := range pieces {
+		if alone(s) {
+			continue
+		}
+		out.gap = true
+		if len(s) > 2 || strings.ContainsFunc(s, unicode.IsLetter) {
+			out.runs = append(out.runs, wordRun{parts: []wordPart{{PictureWord: db.PictureWord{Text: s}}}})
+		}
+	}
 	for _, w := range out.Words {
 		out.addKorean(w)
 	}
@@ -167,10 +189,23 @@ func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
 	return out
 }
 
-// Complete reports whether every word under the boxes is hidden by itself, so that a
-// masked report can hide it in every text.
-func (v HiddenValues) Complete() bool {
-	return !v.Unsure && !v.Joined && !slices.ContainsFunc(v.runs, func(r wordRun) bool { return r.field && !smallWord(r.parts[0].Text) })
+// GapKnown reports whether ARTEX knows of something under the boxes that a masked
+// report will not hide everywhere by itself. False is no promise: a name with an ending
+// or in another spelling is a gap that nobody knows of.
+func (v HiddenValues) GapKnown() bool { return v.Unsure || v.Joined || v.gap || len(v.runs) > 0 }
+
+// wordPieces are the parts of a word between its signs.
+func wordPieces(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return !partOfWord(r) })
+}
+
+func koreanLetters(s string) (n int) {
+	for _, r := range s {
+		if unicode.Is(unicode.Hangul, r) {
+			n++
+		}
+	}
+	return n
 }
 
 func textOf(parts []wordPart) string {
@@ -332,22 +367,32 @@ func (v HiddenValues) List() []string {
 	return out
 }
 
-func hiddenForms(values []string) []db.HiddenForm {
+func (v HiddenValues) formsOf(s string) []db.HiddenForm {
+	f, ok := v.forms[s]
+	if !ok {
+		if f = db.HiddenForms(s); v.forms != nil {
+			v.forms[s] = f
+		}
+	}
+	return f
+}
+
+func (v HiddenValues) hiddenForms(values []string) []db.HiddenForm {
 	var out []db.HiddenForm
 	for _, s := range values {
-		out = append(out, db.HiddenForms(s)...)
+		out = append(out, v.formsOf(s)...)
 	}
 	return out
 }
 
 // Hide replaces the hidden values, and everything that looks like personal data
 // or a secret, in a text that goes with the copy.
-func (v HiddenValues) Hide(s string) string { return hidePatterns(v.replacer()(s)) }
+func (v HiddenValues) Hide(s string) string { return hidePatterns(v.Replacer()(s)) }
 
-// replacer replaces the hidden values only, as a masked report does with the texts of
+// Replacer replaces the hidden values only, as a masked report does with the texts of
 // the finding.
-func (v HiddenValues) replacer() func(string) string {
-	forms := hiddenForms(v.List())
+func (v HiddenValues) Replacer() func(string) string {
+	forms := v.hiddenForms(v.List())
 	return func(s string) string { return replaceForms(s, forms) }
 }
 
@@ -390,24 +435,24 @@ func smallWord(s string) bool {
 // Hide has. The small words of a longer phrase, as in "the order of", do not count:
 // nearly every text has them.
 func (v HiddenValues) ShownIn() func(string) bool {
-	forms := hiddenForms(v.notable())
+	forms := v.hiddenForms(v.notable())
 	return func(s string) bool {
 		text := db.FoldText(s)
-		return slices.ContainsFunc(forms, func(form db.HiddenForm) bool { return len(text.Find(form)) > 0 })
+		return slices.ContainsFunc(forms, text.HasForm)
 	}
 }
 
 // LeftIn reports whether a text of the copy still has a hidden value inside a longer
 // word. It stays there, because "Ann" is not hidden in "Annual": a person must look.
-func (v HiddenValues) LeftIn(s string) bool { return leftIn(v.List())(s) }
+func (v HiddenValues) LeftIn(s string) bool { return v.leftIn(v.List())(s) }
 
-func leftIn(values []string) func(string) bool {
-	forms := hiddenForms(slices.DeleteFunc(slices.Clone(values), func(s string) bool {
+func (v HiddenValues) leftIn(values []string) func(string) bool {
+	forms := v.hiddenForms(slices.DeleteFunc(slices.Clone(values), func(s string) bool {
 		return db.TextLength(s) < 2 || utf8.RuneCountInString(s) < 3 // with the vowels of Hindi, which are marks
 	}))
 	return func(s string) bool {
 		text := db.FoldText(s)
-		return slices.ContainsFunc(forms, func(form db.HiddenForm) bool { return len(text.FindInside(form)) > 0 })
+		return slices.ContainsFunc(forms, text.HasInside)
 	}
 }
 
@@ -430,17 +475,9 @@ func oneLetter(s string) bool { return db.TextLength(s) == 1 && !strings.Contain
 // hidden values are replaced already. Single letters that stand together there are one
 // word: the browser cuts a name that it does not know.
 func (v HiddenValues) partsLeft() func(string) []LeftWord {
-	forms := map[string][]db.HiddenForm{}
 	return func(s string) (out []LeftWord) {
-		text := db.FoldText(s)
-		has := func(s string) bool {
-			f, ok := forms[s]
-			if !ok {
-				f = db.HiddenForms(s)
-				forms[s] = f
-			}
-			return slices.ContainsFunc(f, func(form db.HiddenForm) bool { return len(text.Find(form)) > 0 })
-		}
+		text, known := db.FoldText(s), map[string]bool{}
+		has := func(s string) bool { return slices.ContainsFunc(v.formsOf(s), text.HasForm) }
 		for _, run := range v.runs {
 			for i := 0; i < len(run.parts) && (i == 0 || !run.ending); i++ {
 				if !strings.ContainsFunc(run.parts[i].Text, partOfWord) {
@@ -474,7 +511,8 @@ func (v HiddenValues) partsLeft() func(string) []LeftWord {
 				if oneLine {
 					w.X, w.Y, w.W, w.H = box.X, box.Y, box.W, box.H
 				}
-				if !slices.ContainsFunc(out, func(o LeftWord) bool { return o.Text == w.Text }) {
+				if !known[w.Text] {
+					known[w.Text] = true
 					out = append(out, w)
 				}
 				i = end - 1
@@ -493,7 +531,7 @@ type TextReview struct {
 
 // Reviewer returns the test for the texts of a finding.
 func (v HiddenValues) Reviewer() func(string) TextReview {
-	replace, shown, left, parts := v.replacer(), v.ShownIn(), leftIn(v.notable()), v.partsLeft()
+	replace, shown, left, parts := v.Replacer(), v.ShownIn(), v.leftIn(v.notable()), v.partsLeft()
 	return func(s string) TextReview {
 		masked := replace(s)
 		return TextReview{Shown: shown(s), Left: left(masked), Parts: parts(masked)}
@@ -511,7 +549,7 @@ func (v HiddenValues) WordsIn(texts []string) (n int) {
 		folded[i] = db.FoldText(s)
 	}
 	for _, w := range v.Words {
-		if slices.ContainsFunc(folded, func(t db.FoldedText) bool { return t.Has(w) }) {
+		if slices.ContainsFunc(folded, func(t db.FoldedText) bool { return slices.ContainsFunc(v.formsOf(w), t.HasForm) }) {
 			n++
 		}
 	}
@@ -524,6 +562,6 @@ func (v HiddenValues) CutFrom(recorded string) bool {
 	text := db.FoldText(recorded)
 	return slices.ContainsFunc(v.List(), func(value string) bool {
 		return db.TextLength(value) <= 3 && strings.ContainsFunc(value, db.UnspacedScript) &&
-			slices.ContainsFunc(db.HiddenForms(value), func(form db.HiddenForm) bool { return len(text.Find(form)) > 0 })
+			slices.ContainsFunc(v.formsOf(value), text.HasForm)
 	})
 }

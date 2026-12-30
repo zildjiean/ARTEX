@@ -47,6 +47,7 @@ const WARNINGS: Record<string, string> = {
   human_check: t("The page shows a human check"),
   page_longer: t("The page is longer than the picture"),
   not_linked: t("Not linked to traffic"),
+  request_gone: t("The recorded request of this picture was deleted"),
 };
 
 const NO_PICTURE: Record<NoPictureReason, { title: string; text: string }> = {

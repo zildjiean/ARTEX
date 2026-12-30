@@ -53,8 +53,12 @@ type foldedRune struct {
 type FoldedText struct {
 	text  string
 	runes []foldedRune
-	start []int // of each rune in text
+	start []int    // of each rune in text
+	pairs []uint64 // a bit for each two characters side by side; nil in a short text
 }
+
+// pairOf is the bit of two characters in FoldedText.pairs. Others can have the same.
+func pairOf(a, b rune) uint16 { return uint16(uint32(a)*40503 ^ uint32(b)*30011) }
 
 // FoldText prepares s. Escapes are read up to three deep.
 func FoldText(s string) FoldedText {
@@ -124,6 +128,13 @@ func FoldText(s string) FoldedText {
 		b.WriteRune(f.r)
 	}
 	t.text = b.String()
+	if len(out) > 64 {
+		t.pairs = make([]uint64, 1<<10)
+		for i := 1; i < len(out); i++ {
+			n := pairOf(out[i-1].r, out[i].r)
+			t.pairs[n>>6] |= 1 << (n & 63)
+		}
+	}
 	return t
 }
 
@@ -334,18 +345,30 @@ type HiddenForm struct {
 	text        string
 	first, last rune // without marks
 	word        bool // counts only as a word of its own
+	pairs       []uint16
 }
 
 // HiddenForms returns them for a value, ready to be searched.
 func HiddenForms(value string) []HiddenForm {
 	var out []HiddenForm
-	for _, raw := range []string{value, url.QueryEscape(value), strings.ReplaceAll(value, " ", "-"), strings.ReplaceAll(value, " ", "_"), strings.ReplaceAll(value, " ", "")} {
+	raws := []string{value}
+	// An escaped word without signs folds to the word itself.
+	if strings.ContainsFunc(value, func(r rune) bool { return !alnum(r) && !unicode.IsMark(r) }) {
+		raws = append(raws, url.QueryEscape(value))
+	}
+	if strings.Contains(value, " ") {
+		raws = append(raws, strings.ReplaceAll(value, " ", "-"), strings.ReplaceAll(value, " ", "_"), strings.ReplaceAll(value, " ", ""))
+	}
+	for _, raw := range raws {
 		f := FoldText(strings.TrimSpace(raw))
 		if f.text == "" || slices.ContainsFunc(out, func(o HiddenForm) bool { return o.text == f.text }) {
 			continue
 		}
 		form := HiddenForm{text: f.text, word: TextLength(f.text) < 6}
 		form.first, form.last = f.near(0, 1), f.near(len(f.runes)-1, -1)
+		for i := 1; i < len(f.runes); i++ {
+			form.pairs = append(form.pairs, pairOf(f.runes[i-1].r, f.runes[i].r))
+		}
 		out = append(out, form)
 	}
 	return out
@@ -369,12 +392,22 @@ func apart(a, b rune) bool {
 // Find returns the places of the form in the text that was folded, in bytes. A short
 // form counts only as a word: not where a letter or digit is beside it, unless one of
 // the two belongs to a script that has no spaces.
-func (t FoldedText) Find(form HiddenForm) [][2]int { return t.find(form, form.word) }
+func (t FoldedText) Find(form HiddenForm) [][2]int { return t.find(form, form.word, false) }
 
-// FindInside is Find for a short form inside a longer word too.
-func (t FoldedText) FindInside(form HiddenForm) [][2]int { return t.find(form, false) }
+// HasForm reports whether Find finds the form.
+func (t FoldedText) HasForm(form HiddenForm) bool { return len(t.find(form, form.word, true)) > 0 }
 
-func (t FoldedText) find(form HiddenForm, word bool) (out [][2]int) {
+// HasInside is HasForm for a short form inside a longer word too.
+func (t FoldedText) HasInside(form HiddenForm) bool { return len(t.find(form, false, true)) > 0 }
+
+func (t FoldedText) find(form HiddenForm, word, one bool) (out [][2]int) {
+	if t.pairs != nil {
+		for _, n := range form.pairs {
+			if t.pairs[n>>6]&(1<<(n&63)) == 0 {
+				return nil
+			}
+		}
+	}
 	for at := 0; form.text != ""; {
 		n := strings.Index(t.text[at:], form.text)
 		if n < 0 {
@@ -398,13 +431,10 @@ func (t FoldedText) find(form HiddenForm, word bool) (out [][2]int) {
 		for _, f := range t.runes[first:next] {
 			place[0], place[1] = min(place[0], f.from), max(place[1], f.to)
 		}
-		out = append(out, place)
+		if out = append(out, place); one {
+			break
+		}
 		at = n + len(form.text)
 	}
 	return out
-}
-
-// Has reports whether the value stands in the text, in any form.
-func (t FoldedText) Has(value string) bool {
-	return slices.ContainsFunc(HiddenForms(value), func(form HiddenForm) bool { return len(t.Find(form)) > 0 })
 }

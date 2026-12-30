@@ -233,8 +233,9 @@ type PictureReview struct {
 	// Hidden is what the page showed under the hide boxes, for PictureChecked; nil
 	// when the words of the page are not known.
 	Hidden []string
-	// HiddenUnsure: something under the boxes is not in Hidden by itself. Nil with it.
-	HiddenUnsure *bool
+	// HiddenGapKnown: ARTEX knows that Hidden misses something under the boxes. False says
+	// only that it knows of no gap, never that Hidden is complete. Nil with Hidden.
+	HiddenGapKnown *bool
 }
 
 // CheckPictureEdits refuses what does not fit on the picture.
@@ -320,14 +321,14 @@ func (d *DB) SavePictureCheck(ctx context.Context, findingID, id int64, by Pictu
 			if in.Copy == nil || in.Real == nil || !in.Copy.fits() || !in.Real.fits() {
 				return errors.New("a checked picture needs its copies")
 			}
-			original, copied, real, hidden, unsure = p.SHA256, in.Copy, in.Real, in.Hidden, in.HiddenUnsure
+			original, copied, real, hidden, unsure = p.SHA256, in.Copy, in.Real, in.Hidden, in.HiddenGapKnown
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_picture_checks AS c(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,hidden,hidden_unsure)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_picture_checks AS c(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,hidden,hidden_gap_known)
 VALUES($1,1,$2,$3::jsonb,$4,$5,$6,$7,$8,now(),$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::text[],$19)
 ON CONFLICT(picture_id) DO UPDATE SET version=c.version+1,state=EXCLUDED.state,edits=EXCLUDED.edits,url=EXCLUDED.url,title=EXCLUDED.title,role=EXCLUDED.role,
 updated_by=EXCLUDED.updated_by,updated_by_id=EXCLUDED.updated_by_id,updated_at=EXCLUDED.updated_at,original_sha256=EXCLUDED.original_sha256,
 copy_sha256=EXCLUDED.copy_sha256,copy_mime=EXCLUDED.copy_mime,copy_width=EXCLUDED.copy_width,copy_height=EXCLUDED.copy_height,copy_data=EXCLUDED.copy_data,
-real_sha256=EXCLUDED.real_sha256,real_mime=EXCLUDED.real_mime,real_data=EXCLUDED.real_data,hidden=EXCLUDED.hidden,hidden_unsure=EXCLUDED.hidden_unsure`,
+real_sha256=EXCLUDED.real_sha256,real_mime=EXCLUDED.real_mime,real_data=EXCLUDED.real_data,hidden=EXCLUDED.hidden,hidden_gap_known=EXCLUDED.hidden_gap_known`,
 			id, in.State, string(edits), texts.URL, texts.Title, texts.Role, by.Name, by.ID, original,
 			copied.SHA256, copied.Mime, copied.Width, copied.Height, bytesOrNull(copied.Data), real.SHA256, real.Mime, bytesOrNull(real.Data), hidden, unsure); err != nil {
 			return err
@@ -356,7 +357,7 @@ func saveWithoutOriginalTx(ctx context.Context, tx *sql.Tx, current *PictureChec
 // original is no longer the one that was checked.
 func ReopenPictureTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	res, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET version=version+1,state='open',updated_by='',updated_by_id=0,updated_at=now(),
-original_sha256='',copy_sha256='',copy_mime='',copy_width=0,copy_height=0,copy_data=NULL,real_sha256='',real_mime='',real_data=NULL,hidden=NULL,hidden_unsure=NULL WHERE picture_id=$1 AND state='checked'`, id)
+original_sha256='',copy_sha256='',copy_mime='',copy_width=0,copy_height=0,copy_data=NULL,real_sha256='',real_mime='',real_data=NULL,hidden=NULL,hidden_gap_known=NULL WHERE picture_id=$1 AND state='checked'`, id)
 	if err != nil {
 		return err
 	}
@@ -486,7 +487,7 @@ const reportPictureRule = `c.state='checked' AND p.checked_at IS NOT NULL AND c.
 const (
 	reportPictureFrames = `(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',e.edit->'kind','x',e.edit->'x','y',e.edit->'y','w',e.edit->'w','h',e.edit->'h') ORDER BY e.n),'[]'::jsonb)
 FROM jsonb_array_elements(c.edits) WITH ORDINALITY AS e(edit,n) WHERE e.edit->>'kind' IN ('frame','arrow')) AS frames`
-	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks,c.hidden,c.hidden_unsure,` + reportPictureFrames + `
+	maskedReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.copy_sha256 AS sha256,c.copy_mime AS mime,c.copy_data AS data,c.url,c.title,c.role,false AS real,jsonb_array_length(c.edits) AS marks,c.hidden,c.hidden_gap_known,` + reportPictureFrames + `
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule
 	realReportPicturesQuery = `SELECT p.id,p.finding_id,p.captured_at,p.checked_at,p.http_status,p.sha256 AS original_sha256,c.real_sha256 AS sha256,c.real_mime AS mime,c.real_data AS data,p.url,p.title,p.role,true AS real,jsonb_array_length(c.edits) AS marks,` + reportPictureFrames + `
 FROM xfinit_finding_pictures p JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id WHERE ` + reportPictureRule + ` AND c.real_data IS NOT NULL AND encode(sha256(c.real_data),'hex')=c.real_sha256`
@@ -543,7 +544,7 @@ const pictureChecksArchiveTable = "xfinit_finding_picture_checks"
 
 // The bytes are written as base64, half the size of the hex text of a bytea.
 const pictureChecksArchiveQuery = `SELECT c.picture_id,c.version,c.state,c.edits,c.url,c.title,c.role,c.updated_by,c.updated_by_id,c.updated_at,c.original_sha256,c.copy_sha256,c.copy_mime,c.copy_width,c.copy_height,
-encode(c.copy_data,'base64') AS copy_data,c.real_sha256,c.real_mime,encode(c.real_data,'base64') AS real_data,c.page,c.hidden,c.hidden_unsure
+encode(c.copy_data,'base64') AS copy_data,c.real_sha256,c.real_mime,encode(c.real_data,'base64') AS real_data,c.page,c.hidden,c.hidden_gap_known
 FROM xfinit_finding_picture_checks c JOIN xfinit_finding_pictures p ON p.id=c.picture_id WHERE p.task_id=$1 ORDER BY c.picture_id`
 
 type archivedPictureCheck struct {
@@ -556,7 +557,7 @@ type archivedPictureCheck struct {
 	RealData    []byte          `json:"real_data"`
 	Page        json.RawMessage `json:"page"`
 	Hidden      []string        `json:"hidden"`
-	Unsure      *bool           `json:"hidden_unsure"`
+	Unsure      *bool           `json:"hidden_gap_known"`
 }
 
 // ExpireArchivedPictures changes an archive before it is restored: a picture whose
@@ -638,7 +639,7 @@ func restorePictureChecksTx(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 			if len(r.Page) > 0 && string(r.Page) != "null" {
 				page = string(r.Page)
 			}
-			res, err := tx.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,page,hidden,hidden_unsure)
+			res, err := tx.Exec(`INSERT INTO xfinit_finding_picture_checks(picture_id,version,state,edits,url,title,role,updated_by,updated_by_id,updated_at,original_sha256,copy_sha256,copy_mime,copy_width,copy_height,copy_data,real_sha256,real_mime,real_data,page,hidden,hidden_gap_known)
 SELECT p.id,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::text[],$23 FROM xfinit_finding_pictures p WHERE p.id=$1 AND p.task_id=$22`,
 				r.PictureID, r.Version, r.State, string(edits), r.URL, r.Title, r.Role, r.UpdatedBy, r.UpdatedByID, r.UpdatedAt, r.OriginalSHA256, r.CopySHA256, r.CopyMime, r.CopyWidth, r.CopyHeight,
 				bytesOrNull(r.CopyData), r.RealSHA256, r.RealMime, bytesOrNull(r.RealData), page, r.Hidden, snapshot.TaskID, r.Unsure)

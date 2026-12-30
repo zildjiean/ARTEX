@@ -103,7 +103,7 @@ func TestPictureCheckAPI(t *testing.T) {
 		t.Fatalf("%+v", again)
 	}
 	// Without a session nothing answers, and another finding does not either.
-	for _, call := range [][2]string{{"GET", "/check"}, {"PUT", "/check"}, {"GET", "/copy"}} {
+	for _, call := range [][2]string{{"GET", "/check"}, {"PUT", "/check"}, {"GET", "/copy"}, {"POST", "/texts"}} {
 		anon := httptest.NewRecorder()
 		s.Handler().ServeHTTP(anon, httptest.NewRequest(call[0], path+call[1], strings.NewReader(`{"version":2,"state":"checked","edits":[]}`)))
 		if anon.Code != 401 {
@@ -182,8 +182,8 @@ func TestOnlyTheWindowChecksAPicture(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"SavePictureCheck": "ReviewPicture", "ReviewPicture": "putPictureCheck", "putPictureCheck": "registerPictureCheck",
-		"GetPictureCheck": "pictureCheckDTO ReviewPicture", // the words of the page
-		"ReportPictures":  "",                              // open to nothing yet
+		"GetPictureCheck": "pictureCheckDTO maskedTexts ReviewPicture", // the words of the page
+		"ReportPictures":  "",                                          // open to nothing yet
 	} {
 		if got := strings.Join(callers[name], " "); got != want {
 			t.Errorf("%s is called by %q, want %q", name, got, want)
@@ -336,7 +336,7 @@ func TestABoxOverTwoWordsWarns(t *testing.T) {
 	}
 	portal := func() (out string) {
 		t.Helper()
-		if err := pg.QueryRow(`SELECT concat_ws('|',title,hidden,COALESCE(hidden_unsure::text,'none')) FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&out); err != nil {
+		if err := pg.QueryRow(`SELECT concat_ws('|',title,hidden,COALESCE(hidden_gap_known::text,'none')) FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out
@@ -371,7 +371,7 @@ func TestABoxOverTwoWordsWarns(t *testing.T) {
 	}
 }
 
-// A box over the name alone leaves nothing open.
+// A box over the name alone leaves no known gap.
 func TestABoxOverTheNameAlone(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	words := []db.PictureWord{{Text: "ลูกค้า", X: 2, Y: 2, W: 12, H: 5, Group: 1}, {Text: "Jane", X: 14, Y: 2, W: 12, H: 5, Group: 1}}
@@ -394,8 +394,8 @@ func TestABoxOverTheNameAlone(t *testing.T) {
 	if c.WordsJoined || c.BoxesUnsure || len(c.WordsLeft)+len(c.StepsShowing)+len(c.TextsShowing)+c.WordsMany != 0 || fmt.Sprint(c.StepsLeft, c.TextsLeft) != "[1] [summary]" {
 		t.Fatalf("%+v", c)
 	}
-	var unsure bool
-	if err := s.m.pg.QueryRow(`SELECT hidden_unsure FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&unsure); err != nil || unsure {
-		t.Fatal(unsure, err)
+	var gap bool
+	if err := s.m.pg.QueryRow(`SELECT hidden_gap_known FROM xfinit_report_pictures_masked WHERE id=$1`, p.ID).Scan(&gap); err != nil || gap {
+		t.Fatal(gap, err)
 	}
 }

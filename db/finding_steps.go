@@ -234,42 +234,38 @@ func (d *DB) SaveOperatorFindingSteps(ctx context.Context, findingID, version in
 
 // writeFindingSteps holds the finding's row, so writes are in order, and refuses
 // a finding whose task is being archived. It changes no column of findings:
-// steps do not make the traffic evidence or the report out of date.
+// steps do not make the traffic evidence or the report out of date. A step can name
+// the only copy of a request, so it takes the evidence lock like a binding: the
+// clean-up of the traffic either sees the step or is done before it.
 func (d *DB) writeFindingSteps(ctx context.Context, findingID int64, by string, steps []FindingStep, check func(*FindingSteps) error) error {
 	if steps == nil {
 		steps = []FindingStep{}
 	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
-		return err
-	}
-	current, err := scanFindingSteps(findingID, tx.QueryRowContext(ctx, findingStepsQuery, findingID))
-	if err != nil {
-		return err
-	}
-	if err := check(current); err != nil {
-		return err
-	}
-	if err := linkStepPicturesTx(ctx, tx, findingID, by, current.Steps, steps); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(steps)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_steps(finding_id,steps,updated_by) VALUES($1,$2::jsonb,$3)
+	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		current, err := scanFindingSteps(findingID, tx.QueryRowContext(ctx, findingStepsQuery, findingID))
+		if err != nil {
+			return err
+		}
+		if err := check(current); err != nil {
+			return err
+		}
+		if err := linkStepPicturesTx(ctx, tx, findingID, by, current.Steps, steps); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(steps)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO xfinit_finding_steps(finding_id,steps,updated_by) VALUES($1,$2::jsonb,$3)
 ON CONFLICT (finding_id) DO UPDATE SET steps=EXCLUDED.steps,updated_by=EXCLUDED.updated_by,version=xfinit_finding_steps.version+1,updated_at=now()`,
-		findingID, string(raw), by); err != nil {
-		return err
-	}
-	if err := pruneHiddenTx(ctx, tx, findingID); err != nil {
-		return err
-	}
-	return tx.Commit()
+			findingID, string(raw), by); err != nil {
+			return err
+		}
+		return pruneHiddenTx(ctx, tx, findingID)
+	})
 }
 
 // findingStepsArchiveTable is the name of the steps in a task archive.

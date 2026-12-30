@@ -57,7 +57,10 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
   finding page does not show such a picture.
 - Traffic retention by task never deletes a picture: pictures are not traffic. It keeps the recorded request that
   a picture or a step names, also when it is not bound to the finding, and holds a host that only the address of a
-  picture of the finding names, like a host in the report.
+  picture of the finding names, like a host in the report. Steps are stored under the same lock as bindings, so the
+  clean-up sees a step that names a request, or has deleted the request before the step was stored.
+- A picture can come after its request was deleted. It is stored, and the finding says "The recorded request of this
+  picture was deleted"; the agent reads that it has to send the request again before it can bind it.
 - A task archive takes the request that a picture or a step names along by its id, also of a host that does not
   belong to the task.
 - A task archive takes rows and files along, and a restore checks the hash. Older archives restore without
@@ -77,6 +80,13 @@ which the server read when it took the picture: e-mail addresses, phone, ID and 
 and filled-in fields. No model sees the words or the picture. A picture added by hand has no words, so it has
 no suggestions. Suggestions miss data: names, addresses and text inside images. The window says so, and a
 person must confirm to have looked at the whole picture.
+
+**A person reads the texts.** ARTEX hides only what it recognises, and no program can promise that a text has no
+name left. So nothing here says "complete". As soon as there is a hide box, the window says this in one sentence and
+shows the texts to read, as the boxes on the screen leave them in a masked report: address, title, account, steps
+and the other texts of the finding (`POST …/pictures/{id}/texts`, which saves nothing). The confirmation is then "I
+looked at the whole picture and read the texts"; it cannot be ticked before the texts are there, and a change of the
+boxes takes it back. Everything below is help for this reading, not a replacement.
 
 **States.** Not checked, Checked, and Not usable for a report. Only `PUT …/pictures/{id}/check` with a signed-in
 operator sets the last two; no tool, MCP call, template or API of an agent does
@@ -111,14 +121,18 @@ without a space. The browser gives the single words, but not which of them is th
 take `ลูกค้า` out of the whole report. So ARTEX hides them only where they stand together, and the window always says
 so. It lists each of these words that can still be read, with the places: address, title, account, steps and texts
 of the finding. "Hide this word too" draws a box over that word alone, and a word with a box of its own is hidden
-everywhere; so does a box that a person draws over the name. The window stays open after "Save as checked" while it
-has any warning; the message beside it has the most important one and the number of the others. There is no such warning when every word is hidden by itself, or is a form of address (`คุณ`, `さん`).
-For words in an input field, and for a Korean name with a particle (`김철수는`), the page gives no place: the window
-names them, and the person changes the text.
+everywhere; so does a box that a person draws over the name. There is no such warning when every word is hidden by
+itself, or is a form of address (`คุณ`, `さん`). For the parts of a word with signs in it (`Customer:Jane`, `Jane's`,
+an e-mail address), for words in an input field, and for a Korean name with a particle (`김철수는`), the page gives no
+place: the window names them, and the person changes the text. The list has 50 words at most and says how many more
+there are.
+
+The window stays open after "Save as checked" while it has any warning. A line above the buttons then has the most
+important one and the number of the others. It covers nothing and can be closed.
 
 The window also warns when
-- the text under a box is not fully known: the box cuts a word, lies on no known text or on a password, the text
-  of the page was too long, or it covers a long run without spaces, in which nothing says where the name is;
+- the text under a box is not fully known: the box cuts a word, lies on no known text, on a password, a list or an
+  empty field, the text of the page was too long, or it covers a long run without spaces, in which nothing says where the name is;
 - a hidden value of three or more characters stays inside a longer word of the address, title, account, steps or
   another text of the finding (`Ann` in `Annual`, a name with a prefix or an ending);
 - eight or more different hidden words stand in the finding: a box over a whole sentence or table takes ordinary
@@ -208,7 +222,7 @@ changes when a person sorts or removes requests, so read it together with the re
 by itself; only a bound one proves anything, so the view gives no number for the others.
 
 **`xfinit_report_pictures_masked`** and **`xfinit_report_pictures_real`**, one row per picture. The
-columns are the same, except `hidden` and `hidden_unsure`:
+columns are the same, except `hidden` and `hidden_gap_known`:
 
 | Column | Type | |
 |---|---|---|
@@ -222,7 +236,7 @@ columns are the same, except `hidden` and `hidden_unsure`:
 | `marks` | int | number of boxes, frames and arrows |
 | `frames` | jsonb | the frames and arrows in the order drawn, each `{kind, x, y, w, h}` in pixels of the original, which has the size of both images; `[]` when there are none. An arrow goes from `x,y` to `x+w,y+h`, so `w` and `h` can be negative. Hide boxes are never in it |
 | `hidden` | text[] | **only in the masked view**: the phrases and words under the hide boxes, longest first; NULL when not known |
-| `hidden_unsure` | boolean | **only in the masked view**: true when something under the boxes is not in `hidden` by itself, so a name can still stand in the texts; false when all of it is; NULL when `hidden` is NULL, or not known |
+| `hidden_gap_known` | boolean | **only in the masked view**: true when ARTEX knows that `hidden` misses something; false when it knows of no gap, **which does not mean that there is none**; NULL when `hidden` is NULL, or not known |
 
 **`xfinit_report_pictures_archived`**, for reports that the portal made before and keeps. An archive takes the
 pictures out of the other views, and with them the news that a picture was checked again or withdrawn. This view
@@ -271,12 +285,19 @@ How to read them:
   use them all. **A reader that takes every short value only where no letter is beside it leaves Thai names readable.**
 - `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
   the person who checked the picture was told to look at the texts of the finding. An empty list means that no known word is left.
-- **Only `hidden_unsure = false` means that `hidden` is complete.** With true or NULL a masked report must not look as
-  if everything were hidden: say so, and let a person read the texts first. The words that are missing are not in the
-  view; the picture window lists them. It is the state at the time of the check and stays without the original. It
-  stays true after "Hide this word too", because the other words are still not hidden by themselves; it becomes false
-  with a box over the secret alone. False does not cover a name inside a longer word, a Korean name whose particle was
-  under the box too, or a name that was in no picture.
+- **`hidden` is never a promise that the texts are complete.** Whatever `hidden_gap_known` says, a masked report with a
+  picture that has a hide box needs a person who reads the texts before it goes out: the portal has to say so for
+  each such picture (`hidden` is NULL or not empty, or `hidden_gap_known` is true).
+- `hidden_gap_known` only makes that sentence stronger. It is true when
+  - the text under a box is not fully known (above), or less than half of a box lies on known text;
+  - a box covers several words that are written together, also after "Hide this word too";
+  - a word has signs inside whose parts are not hidden by themselves (`Jane's`, `Customer:Jane`, `081-234-5678`), or a
+    short word was left out (`li` in `li wei`);
+  - a word has three or more Korean letters, or a field has text of a script without spaces;
+  - a word went out of `hidden` after the original was gone, because someone can write it into a text again.
+
+  False says only that none of these is the case. A name with an ending or a prefix (`Ивана`, `لعلي`), another
+  transcription, a text in an image and a name that was in no picture are gaps that ARTEX does not know of.
 - After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
   "Hidden words". Heads and bodies of the bound requests are not among them, nor is the description of the task:
   a word that stands only there is no longer known.

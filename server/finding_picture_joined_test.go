@@ -44,8 +44,8 @@ func TestABoxOverTwoWordsIsNeverSilent(t *testing.T) {
 			if out.Check["words_joined"] != true || len(left) != 1 {
 				t.Errorf("the name is in the title and the window says nothing: joined %v, left %v, unsure %v", out.Check["words_joined"], left, out.Check["boxes_unsure"])
 			}
-			if row["hidden_unsure"] != true {
-				t.Errorf("the portal is not told: hidden %v, unsure %v", row["hidden"], row["hidden_unsure"])
+			if row["hidden_gap_known"] != true {
+				t.Errorf("the portal is not told: hidden %v, unsure %v", row["hidden"], row["hidden_gap_known"])
 			}
 		})
 	}

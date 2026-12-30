@@ -94,6 +94,7 @@ import type {
   NotificationMeta,
   PictureCheck,
   PictureConflict,
+  PictureMaskedText,
   PictureReview,
   PromptVar,
   PromptVersion,
@@ -1033,6 +1034,20 @@ export const api = {
     get<PictureCheck>(
       `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
+  /** The texts of the finding and the picture as a masked report has them with these boxes. Saves nothing. */
+  pictureTexts: async (
+    id: string,
+    pictureId: string,
+    body: Pick<PictureReview, "edits" | "url" | "title" | "role">,
+    contextTask?: string,
+  ) => {
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}/texts${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
+    );
+    if (!r.ok) throw new ApiError(await errorMessage(r, `HTTP ${r.status}`), r.status);
+    return ((await r.json()) as { texts: PictureMaskedText[] }).texts;
+  },
   /** Throws PictureConflictError when someone else saved the picture first. */
   savePictureCheck: async (id: string, pictureId: string, review: PictureReview, contextTask?: string) => {
     const r = await apiFetch(
