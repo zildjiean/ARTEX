@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -181,6 +182,34 @@ func hostMentions(text string, hosts []string) []hostMention {
 		out = append(out, m)
 	}
 	return out
+}
+
+// proseScripts are written without spaces, or with endings on a foreign name, so
+// one of their letters next to a name does not belong to it: "ทดสอบexample.com".
+var proseScripts = []*unicode.RangeTable{unicode.Thai, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Lao, unicode.Khmer, unicode.Myanmar}
+
+func isProse(r rune) bool { return unicode.In(r, proseScripts...) }
+
+func isIDNLetter(r rune) bool {
+	return r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r))
+}
+
+// findDomains is reDomain without the names that are only the ASCII part of a
+// longer one: "cher.example" in "bücher.example".
+func findDomains(text string) [][]int {
+	return slices.DeleteFunc(reDomain.FindAllStringSubmatchIndex(text, -1), func(m []int) bool {
+		before, after := text[:m[2]], text[m[3]:]
+		label := strings.TrimRight(before[max(0, len(before)-8):], "-_")
+		if up, ok := strings.CutSuffix(label, "."); ok { // a label of its own, in any script
+			if r, _ := utf8.DecodeLastRuneInString(up); isIDNLetter(r) {
+				return true
+			}
+		} else if r, _ := utf8.DecodeLastRuneInString(label); isIDNLetter(r) && !isProse(r) {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(strings.TrimPrefix(after, "."))
+		return isIDNLetter(r) && !isProse(r)
+	})
 }
 
 func namesFile(host string) bool {

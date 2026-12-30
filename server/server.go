@@ -3026,7 +3026,7 @@ func findTargetCandidates(text string, appScopes map[string]bool, androidTask bo
 		p := portOr(submatch(text, m, 2), 80)
 		all = append(all, targetCandidate{start: m[0], end: m[1], scheme: schemeForPort(p), host: text[m[2]:m[3]], port: p})
 	}
-	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
+	for _, m := range findDomains(string(masked)) {
 		c := targetCandidate{start: m[0], end: m[1], scheme: "https", host: strings.ToLower(text[m[2]:m[3]]), port: 443}
 		if notWebHost(text, m[2], m[3], c.host, submatch(text, m, 2), appScopes, androidTask) {
 			continue
