@@ -425,11 +425,18 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 			if !r.Enabled {
 				continue
 			}
+			// Like a block rule, a stored one may be older than the checks. One that
+			// cannot be read is left out: it opens nothing and closes nothing else.
+			req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+			if err := normalizeInterceptRule(&req, db.StoredRuleDomain); err != nil {
+				log.Printf("[sandbox] task %s: allow rule %d opens nothing: %v", taskID, r.ID, err)
+				continue
+			}
 			switch r.Kind {
 			case "exact_domain", "domain_suffix":
 				addDom(r.Pattern)
 			case "cidr", "exact_ip":
-				addCIDR(r.Pattern)
+				addCIDR(req.Pattern)
 			}
 		}
 		for _, r := range block {

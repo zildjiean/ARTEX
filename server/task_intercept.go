@@ -139,11 +139,14 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 	if req.Action == "" {
 		req.Action = "block"
 	}
-	if req.Action == "block" && keepsStoredPattern(rules, ruleID, "block", req.Kind, req.Pattern) {
+	kept := keepsStoredPattern(rules, ruleID, req.Action, req.Kind, req.Pattern)
+	switch {
+	case kept && !req.Enabled: // a rule that is not valid can always be switched off
+	case kept && req.Action == "block":
 		v := assetInterceptRuleReq{Kind: req.Kind, Pattern: req.Pattern}
 		err = validateStoredBlockRule(&v)
 		req.Pattern = v.Pattern
-	} else {
+	default:
 		err = validateTaskInterceptRuleReq(&req)
 	}
 	if err != nil {
@@ -209,7 +212,7 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if err := checkBlockRuleSwitchOn(rules, ruleID); err != nil {
+		if err := checkRuleSwitchOn(rules, ruleID); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}

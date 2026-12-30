@@ -77,6 +77,9 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 	validate := validateAssetInterceptRuleReq
 	if keepsStoredPattern(rules, id, "", req.Kind, req.Pattern) {
 		validate = validateStoredBlockRule
+		if !req.Enabled { // a rule that cannot be enforced can always be switched off
+			validate = func(*assetInterceptRuleReq) error { return nil }
+		}
 	}
 	if err := validate(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -130,7 +133,7 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if err := checkBlockRuleSwitchOn(rules, id); err != nil {
+		if err := checkRuleSwitchOn(rules, id); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -165,9 +168,9 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 
 // validateStoredBlockRule is validateAssetInterceptRuleReq for a rule read from the
 // database. A rule can be older than a check of the write path, so it takes all that the
-// write path takes and also every single-label name (db.StoredBlockDomain).
+// write path takes and also every single-label name (db.StoredRuleDomain).
 func validateStoredBlockRule(req *assetInterceptRuleReq) error {
-	return validateBlockRule(req, db.StoredBlockDomain)
+	return validateBlockRule(req, db.StoredRuleDomain)
 }
 
 func ruleByID(rules []db.AssetInterceptRule, id int64) (db.AssetInterceptRule, bool) {
@@ -178,15 +181,23 @@ func ruleByID(rules []db.AssetInterceptRule, id int64) (db.AssetInterceptRule, b
 	return rules[i], true
 }
 
-// checkBlockRuleSwitchOn refuses to switch on a stored block rule that cannot be
-// enforced: with such a rule on, the egress scope of every task it applies to is closed.
-func checkBlockRuleSwitchOn(rules []db.AssetInterceptRule, id int64) error {
+// checkRuleSwitchOn refuses to switch on a stored block rule that cannot be enforced: with
+// such a rule on, the egress scope of every task it applies to is closed. An allow rule
+// must pass the check for new ones, because it opens egress.
+func checkRuleSwitchOn(rules []db.AssetInterceptRule, id int64) error {
 	r, ok := ruleByID(rules, id)
-	if !ok || r.Action == "allow" {
+	if !ok {
 		return nil
 	}
-	if err := validateStoredBlockRule(&assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}); err != nil {
-		return fmt.Errorf("this rule cannot be enforced and would stop all sandbox egress, so it stays off; correct or delete it: %w", err)
+	req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+	if r.Action == "allow" {
+		if err := normalizeInterceptRule(&req, db.ValidInterceptDomain); err != nil {
+			return fmt.Errorf("this allow rule is not valid, so it was not switched on; correct or delete it: %w", err)
+		}
+		return nil
+	}
+	if err := validateStoredBlockRule(&req); err != nil {
+		return fmt.Errorf("this rule cannot be enforced and would stop all sandbox egress, so it was not switched on; correct or delete it: %w", err)
 	}
 	return nil
 }
@@ -195,7 +206,7 @@ func checkBlockRuleSwitchOn(rules []db.AssetInterceptRule, id int64) error {
 // rule as they are, for example when only its note changes.
 func keepsStoredPattern(rules []db.AssetInterceptRule, id int64, action, kind, pattern string) bool {
 	r, ok := ruleByID(rules, id)
-	return ok && r.Action == action && r.Kind == kind && r.Pattern == strings.TrimSpace(pattern)
+	return ok && r.Action == action && r.Kind == kind && strings.TrimSpace(r.Pattern) == strings.TrimSpace(pattern)
 }
 
 // validateBlockRule also asks the egress policy: it refuses to start with a rule that it

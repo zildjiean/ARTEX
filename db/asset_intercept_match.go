@@ -91,9 +91,9 @@ func domainSuffixPatternPerLabel(s string) string {
 //     drops only one);
 //   - a single label ("com"): it would match nothing as an exact_domain, and
 //     as a domain_suffix it would cover a whole TLD, so it is refused;
-//   - an IP literal, or a name whose last label is all digits: IPs are
-//     exact_ip or cidr rules, and the intercept layer reads such a host as
-//     an address;
+//   - an IP literal, or a name whose last label is a number, decimal or
+//     hexadecimal ("192.0.2.0x1"): IPs are exact_ip or cidr rules, and the
+//     intercept layer reads such a host as an address;
 //   - a URL or wildcard character ("*", "/" or ":"): exact_domain and
 //     domain_suffix take a host name, not a URL or a pattern, and such a rule
 //     would be stored and never match;
@@ -122,15 +122,20 @@ func ValidBlockDomain(s string) (string, error) {
 	return validInterceptDomain(s, func(label string) bool { return reservedNames[label] })
 }
 
-// StoredBlockDomain is ValidInterceptDomain for the domain of a block rule that is
-// already stored, maybe from before the names were checked. It takes every single label:
-// the target gate and the egress policy both enforce one, and enforcing it only denies more.
-// A hexadecimal number is refused as a decimal one is: the gate reads it as an IP address.
-func StoredBlockDomain(s string) (string, error) {
-	return validInterceptDomain(s, func(label string) bool {
-		digits, hex := strings.CutPrefix(label, "0x")
-		return !hex || strings.Trim(digits, "0123456789abcdef") != ""
-	})
+// StoredRuleDomain is ValidInterceptDomain for the domain of a rule that is already
+// stored, maybe from before the names were checked. It takes every single label: the
+// target gate and the egress policy both read one.
+func StoredRuleDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(string) bool { return true })
+}
+
+// isNumberLabel reports whether a lower-case label is a decimal or a hexadecimal number.
+// A host that ends in one is an IPv4 address or no valid host, never a name.
+func isNumberLabel(label string) bool {
+	if digits, ok := strings.CutPrefix(label, "0x"); ok {
+		return strings.Trim(digits, "0123456789abcdef") == ""
+	}
+	return strings.Trim(label, "0123456789") == ""
 }
 
 func validInterceptDomain(s string, singleLabel func(string) bool) (string, error) {
@@ -152,11 +157,11 @@ func validInterceptDomain(s string, singleLabel func(string) bool) (string, erro
 			return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
 		}
 	}
+	if isNumberLabel(labels[len(labels)-1]) {
+		return "", fmt.Errorf("looks like an IP address (use exact_ip or cidr)")
+	}
 	if len(labels) < 2 && !singleLabel(d) {
 		return "", fmt.Errorf("is a single label, not a domain (e.g. example.com)")
-	}
-	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
-		return "", fmt.Errorf("looks like an IP address (use exact_ip or cidr)")
 	}
 	if strings.ContainsAny(d, "*/:") {
 		return "", fmt.Errorf("contains a URL or wildcard character (*, / or :)")

@@ -51,7 +51,7 @@ patches below.
 | AH | Stored prompts of the built-in agents follow the default, edited ones stay | none | fork only, part of V before. At every start `refreshPrompts` (`server/prompt_refresh.go`) gives each agent whose prompt the system wrote the current default as a new version. A prompt saved in the UI is never replaced, and one log line lists those that differ from the default. The agent editor shows the default of the running version beside the saved prompt ("View default", `prompt_default` of `GET /api/agents/{key}`), and "Restore default" also works for reporter and retester. **At an upstream merge:** it replaces upstream's `reseedGoalsPrompt`, `reseedMainAgentPrompt`, `reseedAutoPrompt`, `reseedPlannerPrompt` and `reseedWorkerPrompt`, which overwrite edited prompts whenever upstream moves a flag; do not take these calls, or a new one like them, back in. Tests: `TestPromptRefresh`, `TestPromptDefaultInTheEditor` |
 | AI | fix(server): a stored block rule for a single-label name (`localhost`, `*.test`) stays in force and no longer empties the egress scope of every task | BaaRai/ARTEX#2629, open (owner decision, 2026-12-30) | upstream has the same fault since 2a0cc374 (12 December 2026): `taskSandboxRunInfoCheckedContext` ran the check for new rules on stored ones. Stored block rules now go through `validateStoredBlockRule`, new ones through `validateAssetInterceptRuleReq`, which takes the reserved names and asks `sandbox.CheckDenyRule`, so a rule that the egress policy cannot enforce is refused when it is saved. An allow rule still needs two labels. A stored rule that cannot be enforced still closes the scope. Tests: `TestStoredReservedNameRulesKeepTheScopePG`, `TestBlockRuleWriteAndReadAgree`, `TestTaskAllowRuleRefusesASingleLabel` |
 | AJ | fix(agent,intercept): a block rule for loopback no longer stops WebFetch and `cve_lookup` at our own recording proxy | none | not upstream. With `ARTEX_SANDBOX=required` and capture on, both tools dial the proxy through the target gate, and there a block rule wins over the exemption of the proxy. `dialRecordingProxyHop` marks that one address (`intercept.WithRecordingProxyHop`). Targets on loopback stay blocked at the call, at a redirect and at the connection that the proxy opens. The http tool, enrich, the fingerprint and the wire tools were not hit. Test: `TestLoopbackBlockRuleLeavesTheRecordingProxy`. (AI is the patch of PR 31.) |
-| AK | fix(server): what QA of AI left: switching on a stored block rule that cannot be enforced is refused with a message, instead of closing the scope of every task; a running finding retest follows block rules that change; the note of a stored rule such as `*.com` can be edited; a task whose scope could not be read no longer says that an approval is missing | none | not upstream. `checkBlockRuleSwitchOn` and `keepsStoredPattern` in `server/asset_intercept.go`, `retestSandboxContext`, `emptyEgressScopeWarning`. A rule that is on already is not touched. Tests: `TestStoredBlockRuleSwitchAndEditPG`, `TestRunningRetestFollowsBlockRules`, `TestEmptyEgressScopeWarning` |
+| AK | fix(server,web): what QA of AI left: switching on a stored block rule that cannot be enforced, or a stored allow rule that is not valid, is refused with a message that the task page shows too; the edit form can switch such a rule off; a stored allow rule that cannot be read opens nothing and no longer stops the rest of the scope; a name that ends in a hexadecimal number (`192.0.2.0x1`) is refused as the decimal form is, because the target gate reads it as an IP address; a running finding retest follows block rules that change; the note of a stored rule such as `*.com` can be edited; a task whose scope could not be read no longer says that an approval is missing | none | not upstream. `checkRuleSwitchOn` and `keepsStoredPattern` in `server/asset_intercept.go`, `isNumberLabel` in `db/asset_intercept_match.go`, the allow rules in `taskSandboxRunInfoCheckedContext`, `retestSandboxContext`, `emptyEgressScopeWarning`. A readable rule that is on already is not touched, also not an allow rule for a whole TLD. A stored block rule for a name that ends in a hexadecimal number closes the scope of its tasks while it is on: count these before a deploy. A `fuzzy_domain` rule for a number is still taken; the egress proxy enforces it, the target gate does not. Tests: `TestStoredBlockRuleSwitchAndEditPG`, `TestStoredAllowRuleSwitchAndScopePG`, `TestNameRuleRefusesWhatTheGateReadsAsAnAddress`, `TestRunningRetestFollowsBlockRules`, `TestEmptyEgressScopeWarning` |
 
 Base: upstream `86a0b018` (main of 2026-12-29, after v0.7.2), merged with a merge commit.
 
@@ -61,14 +61,22 @@ something else stops the panel at start. Ours have no numbered migration now; th
 when migration 25 was applied: that is upstream's `0025_company_scope_approved.sql`, the same file on both sides.
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9`, `xfinit-f302d6c` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `51be1d9` (patches A-AH on upstream 86a0b018) on 2026-12-30 07:46 (UTC+7), images
+Deployed on the deployment host: `f302d6cc` (PR 30 and PR 31 on `51be1d9`) on 2026-12-30 11:47 (UTC+7), only the panel image
+`artex` of the tag `xfinit-f302d6c`. Runner, worker, egress proxy and Postgres stayed as below; no migration (schema 52), no `.env`
+change. The page was away for 5 seconds. After it the five block rules for single-label names (`localhost`, `*.test` and so on) were
+switched on again.
+
+The way back is the panel image `xfinit-51be1d9`, without a database step. **First switch off every block rule for a single-label
+name, global and of a task, then change the image:** `51be1d9` lets such a rule close the egress scope of every task.
+
+The deploy before: `51be1d9` (patches A-AH on upstream 86a0b018) on 2026-12-30 07:46 (UTC+7), images
 `artex`, `artex-runner`, `artex-worker` and `artex-egress-proxy` of the tag `xfinit-51be1d9`, and the Postgres image of the
 compose file. Schema 31 to 52, no `.env` change, new network `capture-net`. The page was away for 2 min 37 s, most of it the
 database dump. Traffic retention by task (AD) is off, and so is the sweep of upstream. The LLM settings were taken as found.
 
-The way back is `xfinit-8c238a9` for panel and runner, `xfinit-20bc2b7` for worker and egress proxy, the Postgres image from before
+The way back from `51be1d9` is `xfinit-8c238a9` for panel and runner, `xfinit-20bc2b7` for worker and egress proxy, the Postgres image from before
 **and the database dump made before the upgrade: the old image does not start on the upgraded database.** Stop the
 panel and the runner, remove the task containers and networks, give files with several hard links in `data/tasks` and
 `data/sessions` one file per name (8c238a9 has no patch AC), rename the upgraded database, create an EMPTY database, restore
@@ -77,7 +85,7 @@ start of the old image on the upgraded database ends with an error, but puts som
 made after the upgrade are gone then, their folders in `data/tasks` are not: move the sequences on to the values of the upgraded
 database, or new tasks get the same numbers and see those files.
 
-Previous deploy: `8c238a9` (patches A-AB) on 2026-12-29 17:56 (UTC+7), panel and runner. Worker and egress proxy stayed on `xfinit-20bc2b7`.
+Before that: `8c238a9` (patches A-AB) on 2026-12-29 17:56 (UTC+7), panel and runner. Worker and egress proxy stayed on `xfinit-20bc2b7`.
 
 Before that: `c2318b3` (patches A-Z) on 2026-12-27 22:19 (UTC+7), image
 `artex:xfinit-c2318b3`. Only the panel was recreated, about 7 seconds: Y and Z touch no runner, worker or
