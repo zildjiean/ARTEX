@@ -58,19 +58,25 @@ something else stops the panel at start. Ours have no numbered migration now; th
 when migration 25 was applied: that is upstream's `0025_company_scope_approved.sql`, the same file on both sides.
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `8c238a9` (patches A-AB) on 2026-12-29 17:56 (UTC+7), image
-`artex:xfinit-8c238a9` and the runner of the same tag. This is what a merge of upstream 86a0b018 replaces: the way back from it is `xfinit-8c238a9` for
-panel and runner **and the database dump made before the upgrade: the old image does not start on the upgraded database.** Stop the
-panel and the runner, rename the upgraded database or drop it, create an EMPTY database, restore the dump into it (never over the
-upgraded one, also not with `--clean`: that leaves a mix of both), then start the old images. A start of the old image on the
-upgraded database ends with an error, but puts some old constraints and indexes back first. Tasks made after the upgrade are gone then, their folders in `data/tasks` are not:
-move the sequences on to the values of the upgraded database, or new tasks get the same numbers and see those files.
-AC and AD are merged here but were not deployed. The owner changed the LLM settings on the same day (another default
-profile, no agent bound to a profile): take them as found at the time of the upgrade, do not put older ones back.
+Deployed on the deployment host: `51be1d9` (patches A-AH on upstream 86a0b018) on 2026-12-30 07:46 (UTC+7), images
+`artex`, `artex-runner`, `artex-worker` and `artex-egress-proxy` of the tag `xfinit-51be1d9`, and the Postgres image of the
+compose file. Schema 31 to 52, no `.env` change, new network `capture-net`. The page was away for 2 min 37 s, most of it the
+database dump. Traffic retention by task (AD) is off, and so is the sweep of upstream. The LLM settings were taken as found.
 
-Previous deploy: `c2318b3` (patches A-Z) on 2026-12-27 22:19 (UTC+7), image
+The way back is `xfinit-8c238a9` for panel and runner, `xfinit-20bc2b7` for worker and egress proxy, the Postgres image from before
+**and the database dump made before the upgrade: the old image does not start on the upgraded database.** Stop the
+panel and the runner, remove the task containers and networks, give files with several hard links in `data/tasks` and
+`data/sessions` one file per name (8c238a9 has no patch AC), rename the upgraded database, create an EMPTY database, restore
+the dump into it (never over the upgraded one, also not with `--clean`: that leaves a mix of both), then start the old images. A
+start of the old image on the upgraded database ends with an error, but puts some old constraints and indexes back first. Tasks
+made after the upgrade are gone then, their folders in `data/tasks` are not: move the sequences on to the values of the upgraded
+database, or new tasks get the same numbers and see those files.
+
+Previous deploy: `8c238a9` (patches A-AB) on 2026-12-29 17:56 (UTC+7), panel and runner. Worker and egress proxy stayed on `xfinit-20bc2b7`.
+
+Before that: `c2318b3` (patches A-Z) on 2026-12-27 22:19 (UTC+7), image
 `artex:xfinit-c2318b3`. Only the panel was recreated, about 7 seconds: Y and Z touch no runner, worker or
 proxy code, so these stay on `:xfinit-20bc2b7` and kept running. No migration, no `.env` change. Running
 intents were cut off in their model turn and went back to the queue by themselves after about 90 seconds.
