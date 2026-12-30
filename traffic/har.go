@@ -69,6 +69,7 @@ type HARLog struct {
 	Truncated       bool       `json:"_truncated,omitempty"`
 	TruncatedReason string     `json:"_truncatedReason,omitempty"`
 	TotalMatched    int        `json:"_totalMatched,omitempty"`
+	Damaged         []string   `json:"_damaged,omitempty"` // ids of exchanges left out because their stored content is damaged
 }
 
 type HARCreator struct {
@@ -191,7 +192,8 @@ type HARExportMeta struct {
 	TotalMatched    int
 	TotalBytes      int64 // total raw header + body bytes exported
 	Truncated       bool
-	TruncatedReason string // "" | "max_entries" | "max_bytes"
+	TruncatedReason string   // "" | "max_entries" | "max_bytes"
+	Damaged         []string // ids of exchanges left out because their stored content is damaged
 }
 
 // ImportHAR parses a HAR 1.2 JSON document and inserts valid entries into the
@@ -732,6 +734,9 @@ VALUES(?,?,?,?,?,?,?)`,
 			return false, fmt.Errorf("writing full-text index: %w", err)
 		}
 	}
+	if err := noteImport(tx, ex.host); err != nil {
+		return false, fmt.Errorf("recording the import: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("committing: %w", err)
 	}
@@ -743,10 +748,18 @@ VALUES(?,?,?,?,?,?,?)`,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
-func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportMeta, error) {
+func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (har HAR, meta HARExportMeta, err error) {
 	if t == nil {
 		return HAR{}, HARExportMeta{}, errors.New("traffic store is not available")
 	}
+	err = t.steady(func() error {
+		har, meta, err = t.exportHAR(f, opts)
+		return err
+	})
+	return har, meta, err
+}
+
+func (t *Traffic) exportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportMeta, error) {
 	if opts.MaxEntries <= 0 {
 		opts.MaxEntries = DefaultHARMaxExportEntries
 	}
@@ -818,6 +831,10 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	for _, r := range matched {
 		remaining := opts.MaxTotalBytes - meta.TotalBytes
 		reqHead, reqBytes, respHead, respBytes, tooLarge, err := t.loadFullExchangeWithin(r.id, r.legacyPath, remaining)
+		if damagedRow(err) {
+			meta.Damaged = append(meta.Damaged, r.id)
+			continue
+		}
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
@@ -913,6 +930,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Entries:         entries,
 			Truncated:       meta.Truncated,
 			TruncatedReason: meta.TruncatedReason,
+			Damaged:         meta.Damaged,
 		},
 	}
 	if meta.Truncated {
@@ -989,7 +1007,7 @@ func (t *Traffic) loadFullExchangeWithin(id, legacyPath string, maxBytes int64) 
 	var reqBlob, respBlob sql.NullString
 	var reqInlineLen, respInlineLen int64
 	err = tx.QueryRow(`SELECT req_head,COALESCE(LENGTH(req_body),0),req_blob,resp_head,COALESCE(LENGTH(resp_body),0),resp_blob
-FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
+FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &respHead, &respInlineLen, &respBlob)
 	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(legacyPath) != "" {
 		const legacyFrameAllowance = int64(8)
 		const singleLegacyFrame = int64(4)
@@ -1091,7 +1109,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 			return "", nil, "", nil, true, nil
 		}
 	} else if reqInlineLen > 0 {
-		if err = tx.QueryRow(`SELECT req_body FROM exchange_bodies WHERE id=?`, id).Scan(&reqBody); err != nil {
+		if err = tx.QueryRow(`SELECT req_body FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&reqBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}
@@ -1115,7 +1133,7 @@ FROM exchange_bodies WHERE id=?`, id).Scan(&reqHead, &reqInlineLen, &reqBlob, &r
 		if maxBytes >= 0 && respInlineLen > respBudget {
 			return "", nil, "", nil, true, nil
 		}
-		if err = tx.QueryRow(`SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&respBody); err != nil {
+		if err = tx.QueryRow(`SELECT resp_body FROM `+BodiesSQL+` WHERE id=?`, id).Scan(&respBody); err != nil {
 			return "", nil, "", nil, false, err
 		}
 	}

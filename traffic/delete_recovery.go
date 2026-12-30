@@ -22,7 +22,7 @@ func readDeleteJournal(stage *os.Root) (hostDeleteStageJournal, error) {
 	if !want.Mode().IsRegular() {
 		return journal, errors.New("expected a regular traffic staging journal")
 	}
-	f, err := stage.OpenFile(hostDeleteStageJournalName, os.O_RDONLY|noFollow, 0)
+	f, err := stage.OpenFile(hostDeleteStageJournalName, os.O_RDONLY|noFollow|noBlock, 0)
 	if err != nil {
 		return journal, err
 	}

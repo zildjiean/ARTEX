@@ -17,6 +17,15 @@ cd "$(dirname "$0")" || exit 1
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] executable $BIN not found" >&2; exit 1; }
 
+# A mode that does one thing and exits is not supervised: started again after an error, it
+# would fail again without end.
+for arg in "$@"; do
+	case "${arg#-}" in
+		-traffic-unpack*|traffic-unpack*|-rotate-secrets*|rotate-secrets*|-export-egress-guard-scope*|export-egress-guard-scope*|-vedas-catalog-root*|vedas-catalog-root*)
+			exec "$BIN" "$@" ;;
+	esac
+done
+
 MAX_DELAY=60
 
 child=0

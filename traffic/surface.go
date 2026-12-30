@@ -47,6 +47,7 @@ type SurfaceSummary struct {
 	Host                    string         `json:"host"`
 	Scanned                 int            `json:"scanned"`
 	ScanTruncated           bool           `json:"scan_truncated,omitempty"`
+	Damaged                 int            `json:"damaged,omitempty"` // left out because their stored content is damaged
 	RouteCount              int            `json:"route_count"`
 	QuarantinedRoutes       int            `json:"quarantined_routes,omitempty"`
 	QuarantinedRouteDetails []SurfaceRoute `json:"quarantined_route_details,omitempty"`
@@ -87,7 +88,7 @@ func (t *Traffic) surface(ctx context.Context, host string, limit int, taskIDs [
 	q := `SELECT e.id, COALESCE(e.task_id, ''), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE lower(e.host) = ?`
 	// Read at most surfaceMaxBodyParse+1 bytes in SQL so oversized inline bodies
 	// are not transferred across the driver and still trip the <= limit check.
@@ -116,7 +117,7 @@ WHERE lower(e.host) = ?`
 	}
 	byRoute := make(map[routeKey]*surfaceAcc)
 	deceptionRecords := make([]deceptionRecord, 0, 64)
-	scanned := 0
+	scanned, damaged := 0, 0
 	scanTruncated := false
 
 	for rows.Next() {
@@ -131,6 +132,10 @@ WHERE lower(e.host) = ?`
 		)
 		if err := rows.Scan(&id, &taskID, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
 			return SurfaceSummary{}, err
+		}
+		if isDamaged([]string{reqHead, respHead}, reqBody, respBody) {
+			damaged++
+			continue
 		}
 		scanned++
 		method = canonicalMethod(method)
@@ -263,6 +268,7 @@ WHERE lower(e.host) = ?`
 		Host:                    displayHost,
 		Scanned:                 scanned,
 		ScanTruncated:           scanTruncated,
+		Damaged:                 damaged,
 		RouteCount:              routeCount,
 		QuarantinedRoutes:       quarantinedRoutes,
 		QuarantinedRouteDetails: quarantinedDetails,

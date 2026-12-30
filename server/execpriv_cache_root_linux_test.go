@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func permissionFixture(t *testing.T) (*execRootFixture, string) {
@@ -21,6 +23,14 @@ func permissionFixture(t *testing.T) (*execRootFixture, string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(file, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The completion record holds the modification time of the run directory, and the
+	// kernel's clock for it moves only every few milliseconds. A test that adds an entry
+	// within the same tick would leave the time, and so the record, as it was. An old
+	// time makes every later change visible.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(f.work, old, old); err != nil {
 		t.Fatal(err)
 	}
 	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
@@ -522,4 +532,111 @@ func BenchmarkRunPermissionStartup(b *testing.B) {
 			}
 		}
 	})
+}
+
+// Between the open and the change of the group an agent can remove the second name of a
+// protected file, or put one in the place of a symlink. Neither may share that file.
+func TestPermissionMigrationEntryReplacedDuringWalkAsRoot(t *testing.T) {
+	f, shared := permissionFixture(t)
+	secret := filepath.Join(f.data, "secret")
+	if err := os.WriteFile(secret, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	untouched := func() {
+		t.Helper()
+		if fi, err := os.Stat(secret); err != nil || fi.Mode().Perm() != 0o600 || fi.Sys().(*syscall.Stat_t).Gid != 0 {
+			t.Fatalf("the protected file was changed: %v, %v", fi, err)
+		}
+	}
+	parent, err := os.Open(filepath.Dir(shared))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	dir, err := openedDirRoot(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	for _, name := range []string{"link", "link (deleted)"} {
+		link := filepath.Join(filepath.Dir(shared), name)
+		watch, err := wsWatchEntry(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(secret, link); err != nil {
+			t.Fatal(err)
+		}
+		opened, err := os.Open(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := shareOpenedExecEntry(opened, DefaultExecGID, watch); !errors.Is(err, errExecPermissionTreeChanged) {
+			t.Errorf("%s: %v", name, err)
+		}
+		opened.Close()
+		watch.close()
+		untouched()
+	}
+	link := filepath.Join(filepath.Dir(shared), "link")
+	if err := os.Link(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareSymlink(int(parent.Fd()), "link", DefaultExecGID); !errors.Is(err, syscall.ENOENT) {
+		t.Errorf("a file in the place of a symlink: %v", err)
+	}
+	untouched()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nowhere", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareSymlink(int(parent.Fd()), "link", DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Sys().(*syscall.Stat_t).Gid != DefaultExecGID {
+		t.Errorf("the symlink was not shared: %v, %v", fi, err)
+	}
+}
+
+// Without a free inotify instance the walk goes on: a file that cannot be watched keeps its
+// permissions until a later start, and directories need no instance at all.
+func TestPermissionMigrationWithoutInotifyAsRoot(t *testing.T) {
+	_, shared := permissionFixture(t)
+	base := filepath.Dir(shared)
+	deep := base
+	for range 5 {
+		deep = filepath.Join(deep, "a (deleted)")
+	}
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plain, named := filepath.Join(deep, "plain"), filepath.Join(base, "report (deleted)")
+	for _, p := range []string{plain, named} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := 0
+	inotifyInit = func(int) (int, error) { calls++; return -1, syscall.EMFILE }
+	t.Cleanup(func() { inotifyInit = unix.InotifyInit1 })
+	if err := shareWithExecGroup(base, DefaultExecGID); !errors.Is(err, errExecPermissionTreeChanged) {
+		t.Fatalf("the walk ended with %v, want a tree that is looked at again", err)
+	}
+	if calls != 1 {
+		t.Errorf("%d inotify instances asked for, want one for the one file", calls)
+	}
+	assertSharedPermissionFile(t, plain, DefaultExecGID)
+	if fi, err := os.Stat(named); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("a file that could not be watched was changed: %v, %v", fi, err)
+	}
+	inotifyInit = unix.InotifyInit1
+	if err := shareWithExecGroup(base, DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	assertSharedPermissionFile(t, named, DefaultExecGID)
 }

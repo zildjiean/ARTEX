@@ -523,6 +523,7 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 		respHead = fmt.Sprintf("HTTP %d\n%s", status, headerLines(rs.header))
 	}
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	reqB := t.spill(rq.body, rq.header.Get("Content-Type"))
@@ -608,6 +609,7 @@ func (t *Traffic) persistStream(st *streamState, rows []streamRow) {
 		return
 	}
 
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	// The exchange may have been removed by retention while the stream was
@@ -704,6 +706,7 @@ func (t *Traffic) finishStream(st *streamState) {
 	if st.id == "" {
 		return
 	}
+	t.aging.recording()
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	if _, err := t.db.Exec(`UPDATE exchanges SET req_len=?, resp_len=? WHERE id=?`, st.reqBytes, st.respBytes, st.id); err != nil {

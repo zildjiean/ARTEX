@@ -468,6 +468,7 @@ export interface ScopeRow {
   value?: string; // may be returned directly by the backend when kind=icp|keyword
   raw: string; // raw user input, for display and backfill
   reason?: string;
+  by_person?: boolean; // false: an agent or a sync entered it, or it is older than this record
 }
 
 // Company: the type=company asset node + logo + asset counts + asset scope rules.
@@ -1028,6 +1029,7 @@ export interface TrafficHARExportMeta {
   matched: number;
   truncated: boolean;
   truncatedReason?: string;
+  damaged: number; // left out because their stored content is damaged
 }
 
 export interface TrafficResp {
@@ -1039,6 +1041,141 @@ export interface TrafficResp {
   size?: number;
   exchanges?: TrafficExchange[];
   rewrite?: TrafficRewriteStats;
+  aging?: TrafficAgingNote | null;
+}
+
+// What a search in this list cannot find: compressed traffic is not in the full-text
+// index, deleted traffic is gone.
+export interface TrafficAgingNote {
+  unsearchable: number;
+  more: boolean; // there are more than `unsearchable`
+  deleted: number;
+  deleted_at: number; // Unix seconds
+}
+
+export interface TrafficAgingConfig {
+  enabled: boolean;
+  pack_days: number;
+  delete_days: number;
+  from: string; // HH:MM, server time
+  to: string;
+  version: number; // a save needs the present one
+  since?: number; // set by the server
+}
+
+// A host that a run found deletable; a later run deletes it.
+export interface TrafficAgingListed {
+  host: string;
+  requests: number;
+  listed_at: string;
+}
+
+// id is that of the finding for a retest.
+export interface TrafficAgingHolder {
+  kind: "task" | "chat" | "retest" | "trigger" | "rule";
+  id: number;
+}
+
+export interface TrafficAgingRow {
+  host: string;
+  tasks?: { id: number; name: string }[] | null; // the first few of task_count
+  task_count: number;
+  requests: number;
+  bound: number;
+  bytes_now: number;
+  bytes_after: number;
+  action: "keep" | "compress" | "delete";
+  reason:
+    | ""
+    | "no_task"
+    | "task_active"
+    | "not_due"
+    | "finding"
+    | "unplaced"
+    | "named"
+    | "unclear"
+    | "derived"
+    | "clock";
+  // Many hosts share a list, so a row has its number in finding_lists and holder_lists of the
+  // report, counted from 1. 0 = none.
+  finding_list: number;
+  holder_list: number; // unfinished or recent work that names the host
+  next: number; // Unix seconds, 0 = none
+  blocked: boolean; // only what holds back every deletion keeps it
+  listed: number; // when a run listed it for deletion, Unix seconds, 0 = not yet
+}
+
+export interface TrafficAgingForecast {
+  seconds: number;
+  measured: boolean; // false: guessed, no run on this server was long enough yet
+}
+
+export interface TrafficAgingProgress extends TrafficAgingForecast {
+  step: "" | "compress" | "index" | "drop" | "delete" | "shrink";
+  done: number; // requests; bytes for drop and shrink
+  total: number;
+}
+
+export interface TrafficAgingReport {
+  id: string;
+  at: number;
+  pack_days: number;
+  delete_days: number;
+  file: { bytes: number; free: number; full_text: number; disk_free: number; can_shrink: boolean };
+  file_after: number;
+  temp_bytes: number; // the disk needs this much for the new full-text index, beside reserve
+  reserve: number;
+  no_room: boolean;
+  work?: TrafficAgingForecast;
+  nights: number; // daily windows that the work fills
+  hosts: Partial<Record<TrafficAgingRow["action"], number>>;
+  requests: Partial<Record<TrafficAgingRow["action"], number>>;
+  unplaced?: number[] | null;
+  unscoped?: number[] | null; // unfinished tasks without a scope
+  unclear?: TrafficAgingHolder[] | null;
+  clock?: boolean; // the clocks contradict each other
+  jump?: { from: number; to: number } | null; // Unix seconds
+  // Due, and held only by unscoped, unclear and unplaced.
+  blocked_hosts: number;
+  blocked_requests: number;
+  rows?: TrafficAgingRow[] | null;
+  finding_lists?: number[][] | null;
+  holder_lists?: TrafficAgingHolder[][] | null;
+}
+
+export interface TrafficAgingRun {
+  started: number;
+  finished: number;
+  error: boolean;
+  complete: boolean;
+  stopped: string;
+  packed: number;
+  deleted: number;
+  listed: number; // hosts listed for deletion
+  file_before: number;
+  file_after: number;
+  progress?: TrafficAgingProgress; // where it ended
+  nights: number; // daily windows that the rest fills
+  index_needs?: number; // set when the disk was too small for a new full-text index
+  disk_free?: number;
+  reserve?: number;
+}
+
+export interface TrafficAging {
+  available: boolean;
+  config?: TrafficAgingConfig;
+  busy?: "" | "preview" | "run";
+  progress?: TrafficAgingProgress;
+  nights?: number; // daily windows that the rest of the run fills
+  preview_error?: string;
+  needs_dry_run?: boolean; // on, but nothing is deleted before a new dry run
+  server_time?: string;
+  zone?: string;
+  file_bytes?: number;
+  report?: TrafficAgingReport | null;
+  same_report?: boolean; // the page has it already, so it is left out
+  listed?: { hosts: number; requests: number; wait_hours: number };
+  last_run?: TrafficAgingRun | null;
 }
 
 // Full raw request/response of one exchange (lazy-loaded on row select).
@@ -1054,6 +1191,9 @@ export interface TrafficDetail {
   // stream_kind is "" for an ordinary exchange.
   stream_count?: number;
   stream_kind?: "websocket" | "sse" | "";
+  // Set on compressed traffic; searchable is false once its text left the full-text index.
+  packed?: boolean;
+  searchable?: boolean;
 }
 
 // One recorded WebSocket message or SSE event. ts is in Unix seconds; seq
