@@ -81,6 +81,8 @@ type Task struct {
 	// is separate from TargetGate: the gate stays on and block rules still
 	// refuse. false (default) = every request waits for an operator.
 	Turbo bool `json:"turbo"`
+	// UseBrowser lets the task drive the shared browser; off by default.
+	UseBrowser bool `json:"use_browser"`
 	// CoverageEnabled is the master switch of the "asset coverage" feature (default true). When false:
 	// do not compute/show test coverage, do not auto-accumulate task_scope (source=auto), do not open
 	// add_task_scope/list_untested_assets to the agent, and do not inject the coverage block into the
@@ -245,7 +247,9 @@ type TaskCreateOptions struct {
 	// TurboClientIP name who asked for it, for the task activity.
 	Turbo          bool
 	TurboChangedBy string
-	TurboClientIP  string
+	// UseBrowser lets the task drive the shared browser (default false).
+	UseBrowser    bool
+	TurboClientIP string
 	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
 	// (spawn_task) rather than an authenticated operator. The link is inserted
 	// approved_by_operator=false (coverage-only), except for a company whose
@@ -394,6 +398,13 @@ RETURNING id, status, paused, queue_mode, created_at`, opts.Name, opts.CategoryI
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
+	if opts.UseBrowser {
+		// Not part of the INSERT: tests create tasks on databases without the column.
+		if _, err := tx.Exec(`UPDATE tasks SET use_browser=true WHERE id=$1`, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	t.UseBrowser = opts.UseBrowser
 	if t.Turbo {
 		// A task created in Turbo mode records who asked for it, like a switch
 		// made later through the API.
@@ -652,12 +663,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(worker_memory_profile,'standard'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(worker_memory_profile,'standard'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, use_browser`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.WorkerMemoryProfile, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.WorkerMemoryProfile, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.UseBrowser); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -715,9 +726,11 @@ type TaskPatch struct {
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
 	// Turbo flips the per-task Turbo mode; nil = leave unchanged.
-	Turbo     *bool
-	ChangedBy string
-	ClientIP  string
+	Turbo *bool
+	// UseBrowser flips the option "Use browser"; nil = leave unchanged.
+	UseBrowser *bool
+	ChangedBy  string
+	ClientIP   string
 }
 
 // UpdateTaskDescription replaces a task's description. Files attached in the
@@ -842,9 +855,10 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
 	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
-	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END
+	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END,
+	use_browser = COALESCE($11::boolean, use_browser)
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo, patch.UseBrowser))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

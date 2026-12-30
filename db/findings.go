@@ -1206,6 +1206,11 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 				return err
 			}
 		}
+		if p.Name != nil || p.VulnClass != nil {
+			if err := pruneHiddenTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		if p.CVSSVector != nil {
 			if err := setFindingCVSSVectorTx(ctx, tx, id, nodeID, strings.TrimSpace(*p.CVSSVector)); err != nil {
 				return err

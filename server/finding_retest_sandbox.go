@@ -42,11 +42,9 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 		if err != nil {
 			return ctx, cleanup, fmt.Errorf("load retest egress scope: %w", err)
 		}
-		pg, dir := s.m.pg, s.m.dir
-		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
-		}
+		// As in a task: a block rule or a scope that changes while the retest runs counts.
+		live := taskSandboxRunInfo(s.m.pg, s.m.dir, srcTaskID)
+		info.RefreshScope, info.ResolveDeny = live.RefreshScope, live.ResolveDeny
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)

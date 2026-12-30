@@ -226,7 +226,7 @@ func TestStartContactsNothing(t *testing.T) {
 			}
 			model.mu.Lock()
 			defer model.mu.Unlock()
-			if !strings.Contains(model.read, "http://docs.example.org/") {
+			if !strings.Contains(model.read, strings.Fields(c.goal)[len(strings.Fields(c.goal))-1]) {
 				t.Errorf("the planner did not read the whole goal: %.600s", model.read)
 			}
 			if !strings.Contains(model.read, firstRequestRule) {

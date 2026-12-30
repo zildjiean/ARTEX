@@ -880,7 +880,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			}
 			s.launchTask(t, taskText(a.Description, a.Goal), plan, a.SeedFirstIntent, false, by)
 			if t.awaitsTarget() {
-				return actool.Text(fmt.Sprintf("task created: %s\nIt does not run yet. %s %s Tell the operator; you cannot choose the target.", t.ID, waitingReasons[plan.reason], waitingHint)), nil
+				return actool.Text(fmt.Sprintf("task created: %s\nIt does not run yet. %s %s Tell the operator; you cannot choose the target.", t.ID, plan.message(), waitingHint)), nil
 			}
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
@@ -992,6 +992,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"steps":            agent.FindingStepsSchema(" Add them when the finding has none; they replace the saved ones, omit to keep those."),
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1000,6 +1001,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				Steps           json.RawMessage `json:"steps"`
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
@@ -1045,6 +1047,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if n == 0 {
 				return notFound, nil
 			}
+			stepsNote := agent.SaveFindingSteps(ctx, s.m.pg, findingID, a.Steps, s.requestExists)
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
 			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
@@ -1059,6 +1062,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
+			}
+			if stepsNote != "" {
+				msg += "\nsteps: " + stepsNote
 			}
 			return actool.Text(msg), nil
 		})
@@ -1127,6 +1133,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
+	s.seedFindingStepsSchema()         // optional steps on report_finding and update_finding_report (fork, see finding_steps.go)
 	s.seedFactInputSchema()            // restore record_fact single/batch contracts
 	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)

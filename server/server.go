@@ -403,6 +403,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 				TaskProxy:           s.browserProxyForTask,
+				Unguarded:           s.browserUnguarded,
+				Task:                m.sharedBrowserTask,
+				CaptureTool:         s.captureTool,
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
@@ -1390,6 +1393,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.Authenticated, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.Authenticated, s.findingsExport)
 	s.registerFindingTraffic(mux)
+	s.registerFindingSteps(mux)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.Authenticated, s.getFinding)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.Authenticated, s.findingLineage)
 	s.handle(mux, "POST /api/exploration/findings/{id}/deepen", perm.Authenticated, s.deepenFinding)
@@ -2440,6 +2444,7 @@ type createTaskReq struct {
 	PlanQuietMode        *bool    `json:"plan_quiet_mode,omitempty"`       // planner quiet-mode switch (#86); omitted = default on (off in ctf mode); false = edge rounds always plan
 	TargetGate           *bool    `json:"target_gate,omitempty"`           // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	Turbo                *bool    `json:"turbo,omitempty"`                 // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
+	UseBrowser           bool     `json:"use_browser,omitempty"`           // the task may drive the shared browser (ARTEX_SHARED_BROWSER); omitted = off
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"`     // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`      // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
 	TaskMode             string   `json:"task_mode,omitempty"`             // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
@@ -2601,6 +2606,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo != nil && *req.Turbo,
+		UseBrowser:          req.UseBrowser,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
 	}
@@ -3172,7 +3178,7 @@ func (s *Server) seedTarget(t *Task, scheme, host string, port int, why string) 
 		log.Printf("[seed] task %s: the target is the LLM gateway; no root asset created", t.ID)
 		return false
 	}
-	u := targetURL(scheme, host, port)
+	u := rootTargetURL(scheme, host, port)
 	var rootID int64
 	if as := s.m.Assets(); as != nil {
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)

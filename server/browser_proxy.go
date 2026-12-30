@@ -62,8 +62,8 @@ func browserResolveAllowedTarget(ctx context.Context, host string, gateways brow
 // When ARTEX_SANDBOX=required and traffic capture is off, it still starts a
 // policy-only (non-recording) BrowserProxy enforcing browserTaskPinDial so
 // Chromium cannot bypass connect-time egress checks. Outside required sandbox
-// mode with capture off, it returns nil so the browser keeps its normal proxy
-// configuration.
+// mode with capture off (browserUnguarded), it returns nil so the private browser
+// keeps its normal proxy configuration; "Use browser" does not start then.
 func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, error) {
 	sandboxReq := agent.SandboxRequired()
 	if s == nil || s.m == nil {
@@ -79,13 +79,14 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 		}
 		return nil, nil
 	}
-	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
-	if !captureOn && !sandboxReq {
+	if s.browserUnguarded() {
 		return nil, nil
 	}
+	captureOn := s.m.traffic != nil && s.m.TrafficEnabled()
 	cfg := traffic.BrowserProxyConfig{
 		TaskID:             taskID,
 		Dial:               s.m.browserTaskPinDial(taskID),
+		Check:              s.m.browserTaskURLCheck(taskID),
 		NoiseFilterContext: s.m.browserTaskNoiseFilter(taskID),
 		// Direct Chromium rejects userinfo in --proxy-server; it authenticates
 		// by reaching this task-dedicated loopback listener on its bare URL.
@@ -106,6 +107,14 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 		return nil, err
 	}
 	return bp, nil
+}
+
+// browserUnguarded reports that nothing stands between a browser and the network:
+// traffic capture is off, so there is no recording proxy, and the sandbox is not
+// required, so there is no policy proxy. The hook still checks the URL an agent
+// opens, but not what the page then loads.
+func (s *Server) browserUnguarded() bool {
+	return !agent.SandboxRequired() && (s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled())
 }
 
 // browserPolicyUpstreamOpen returns a policy-only BrowserProxy upstream dialer
@@ -182,6 +191,31 @@ func (m *Manager) browserRetestDialContext(ctx context.Context, convID int64, ta
 	return srcTaskID, scope, nil
 }
 
+// browserTargetScope is the target gate a task's or a retest's browser is under, and
+// the task whose sandbox scope applies ("" when a retest has none).
+func (m *Manager) browserTargetScope(ctx context.Context, taskID string) (string, intercept.TargetScope, error) {
+	if convID, isRetest := parseRetestTaskID(taskID); isRetest {
+		return m.browserRetestDialContext(ctx, convID, taskID)
+	}
+	task, ok := m.Task(taskID)
+	if !ok || task == nil {
+		return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: task %s not found", taskID)
+	}
+	return taskID, task.targetScope(0), nil
+}
+
+// browserTaskURLCheck holds the URL rules against each request of a task's browser.
+// browserTaskPinDial decides per connection and never sees a path.
+func (m *Manager) browserTaskURLCheck(taskID string) traffic.RequestCheck {
+	return func(ctx context.Context, rawURL string) error {
+		_, scope, err := m.browserTargetScope(ctx, strings.TrimSpace(taskID))
+		if err != nil {
+			return err
+		}
+		return intercept.CheckURLRules(ctx, scope, "Browser", rawURL)
+	}
+}
+
 // browserTaskPinDial is the upstream policy decision for every target a
 // task's (or finding retest's) browser opens through the recording proxy. It
 // applies the task's sandbox egress policy when ARTEX_SANDBOX=required and the
@@ -212,22 +246,9 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if browserHardDeniedHostName(host) || gateways.matchesHost(host) {
 			return nil, fmt.Errorf("browser egress denied: %s is a local or platform host", host)
 		}
-		var (
-			scopeTaskID string
-			scope       intercept.TargetScope
-		)
-		if convID, isRetest := parseRetestTaskID(taskID); isRetest {
-			scopeTaskID, scope, err = m.browserRetestDialContext(ctx, convID, taskID)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			task, ok := m.Task(taskID)
-			if !ok || task == nil {
-				return nil, fmt.Errorf("browser egress denied: task %s not found", taskID)
-			}
-			scopeTaskID = taskID
-			scope = task.targetScope(0)
+		scopeTaskID, scope, err := m.browserTargetScope(ctx, taskID)
+		if err != nil {
+			return nil, err
 		}
 		var pinnedIPs []netip.Addr
 		if agent.SandboxRequired() {

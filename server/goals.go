@@ -8,7 +8,6 @@ import (
 	"log"
 	"maps"
 	"net"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,7 +38,7 @@ func (s *Server) launchTask(t *Task, seedText string, plan startPlan, seedFirstI
 		return
 	}
 	if t.awaitsTarget() {
-		s.awaitTarget(t, plan.reason)
+		s.awaitTarget(t, plan.message())
 		s.engine.decInflight(t.ID)
 		return
 	}
@@ -999,22 +998,43 @@ func (s *Server) otherProfileAdvice(rt *taskLLMRuntime) string {
 	return "choose another LLM profile for the task"
 }
 
-// blockedByRules reports whether a block rule, global or one of the task, covers a target.
-// Global rules that cannot be read count as a hit: no root is the safe answer.
-func (s *Server) blockedByRules(host, target string, block []db.AssetInterceptRule) bool {
+// blockHit is the block rule that covers a target.
+type blockHit struct {
+	Kind    string `json:"kind"` // "" = the global rules could not be read
+	Pattern string `json:"pattern"`
+	Global  bool   `json:"global"` // a rule of the installation, not of the task
+}
+
+func (h *blockHit) String() string {
+	switch {
+	case h.Kind == "":
+		return "the global block rules, which could not be read,"
+	case h.Global:
+		return "the global block rule " + h.Kind + " " + strconv.Quote(h.Pattern)
+	}
+	return "the block rule " + h.Kind + " " + strconv.Quote(h.Pattern) + " of the task"
+}
+
+// blockedByRules returns the block rule, global or one of the task, that covers a target,
+// or nil. Global rules that cannot be read count as a hit: no root is the safe answer.
+func (s *Server) blockedByRules(host, target string, block []db.AssetInterceptRule) *blockHit {
 	var global []db.AssetInterceptRule
 	if s.m != nil && s.m.pg != nil {
 		var err error
 		if global, err = s.m.pg.ListAssetInterceptRules(); err != nil {
-			return true
+			return &blockHit{Global: true}
 		}
 	}
 	domains, ips := []string{host}, []string(nil)
 	if net.ParseIP(host) != nil {
 		domains, ips = nil, domains
 	}
-	_, _, hit := db.MatchAssetInterceptRules(slices.Concat(global, block), domains, ips, urlSpellings(target))
-	return hit
+	for i, rules := range [][]db.AssetInterceptRule{global, block} {
+		if rule, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, urlSpellings(target)); hit {
+			return &blockHit{Kind: rule.Kind, Pattern: rule.Pattern, Global: i == 0}
+		}
+	}
+	return nil
 }
 
 // urlSpellings returns the ways to write the URL of a target that a rule can use: with and
@@ -1022,7 +1042,7 @@ func (s *Server) blockedByRules(host, target string, block []db.AssetInterceptRu
 func urlSpellings(target string) []string {
 	out := []string{target}
 	if scheme, host, port, ok := parseTarget(target); ok {
-		u := targetURL(scheme, host, port)
+		u := rootTargetURL(scheme, host, port)
 		out = append(out, u, u+"/")
 		if p := ":" + strconv.Itoa(port); !strings.HasSuffix(u, p) {
 			out = append(out, u+p, u+p+"/")

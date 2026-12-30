@@ -142,6 +142,9 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	if err := noteArchivedPicturesTx(tx, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -401,6 +404,18 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
+	if err := restoreFindingStepsTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore finding steps: %w", err)
+	}
+	if err := restoreFindingPicturesTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore finding pictures: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM xfinit_archived_pictures WHERE task_id=$1`, taskID); err != nil {
+		return nil, err
+	}
+	if err := restorePictureChecksTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore picture checks: %w", err)
+	}
 	if streamedLLMRecords != "" {
 		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
 		if err != nil {
@@ -450,7 +465,7 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
  llm_profile_id=archived.llm_profile_id,active_llm_profile_id=archived.active_llm_profile_id,
  llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
- worker_memory_profile=COALESCE(archived.worker_memory_profile,'standard'),
+ worker_memory_profile=COALESCE(archived.worker_memory_profile,'standard'),use_browser=COALESCE(archived.use_browser,false),
  coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
  deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
                   ELSE archived.deadline_at END,

@@ -11,6 +11,8 @@ func TestPlainFormsGiveTheTarget(t *testing.T) {
 		"Target: {S}\nOut of scope: {D}", "Out of scope: {D}\nTarget: {S}", "Targets:\n- {S}\n\nOut of scope:\n- {D}\n- mail.example.org",
 		"## Target\n{S}\n\n## Out of scope\n{D}", "# Shop\n\nYearly test.\n\n## Target\n- {S}\n\n## Out of scope\n- {D}\n\n## Report\nIn English.",
 		"เป้าหมาย: {S}\nห้ามทดสอบ: {D}, mail.example.org", "目标：{S}\n排除：{D}", "Target: {S}\n\nExclude {D}\n\nWrite the report in Thai.",
+		"Target: {S}\n{D} is out of scope", "{D} ห้ามแตะ\nTarget: {S}", "{D}, mail.example.org are out of scope\n\nTarget: {S}", "Targets:\n- {S}\n- {D} (out of scope)",
+		"Target: {S}\n\nOut of scope:\n- {D} - production\n- mail.example.org (ดูแลโดยทีมอื่น)\n- old shop: www.example.org\n\nRules:\n- No DoS",
 		"Target: {S}\nCallback: https://abc.oast.fun/x", // a callback host is nobody's target
 	} {
 		for _, text := range []string{fill(text), strings.ReplaceAll(fill(text), "\n", "\r\n"), strings.ReplaceAll(fill(text), "\n", "\r")} {
@@ -31,7 +33,7 @@ func TestUnknownWordsGiveNoTarget(t *testing.T) {
 		"Targets:\n- {D}\n  {W}\n- {S}", "Targets:\n- {D}\n{W}\n- {S}", "Targets:\n- {D}\n  - {W}\n- {S}", "Targets:\n- {D} {W}\n- {S}", "Targets:\n1. {D}\n   {W}\n2. {S}", "Targets:\n{W}\n- {D}\n\n- {S}",
 		"Target: {D}\n{W}\n\nTarget: {S}", "Target: {D}\n{W}\nTarget: {S}", "## Targets\n### {D}\n{W}\n### {S}", "## Target\n{D}\n{W}\n\n## Out of scope\n{S}",
 		"Target: {D}\n{W}\nOut of scope: {S}", "Target: {D} {W}\nOut of scope: {S}", "{W}:\nTarget: {D}\n\nOut of scope: {S}", "# {W}\n{D}\n\n# Target\n{S}\n\n# Out of scope\n{D}",
-		"Target: {D}\n\n{D} is {W}, test {S}", "Target: {D}\n\n{D} {W}\n{S}", "Target: {D}\nReference: {S}", "Target: {D}\n\nThe shop is at {S}", "| Target | {W} |\n| {D} | {W} |\n| {S} | yes |",
+		"Target: {D}\n\n{D} is {W}, test {S}", "Target: {D}\n\n{D} {W}\n{S}", "Target: {D}\nReference: {S}", "Target: {D}\n\nThe shop is at {S}", "Target: {D}\n\nOut of scope:\n- {S}\n- {D} ({W})", "Target: {D}\n\nOut of scope:\n- {S} (old)\nTest {S}, {D} {W}", "| Target | {W} |\n| {D} | {W} |\n| {S} | yes |",
 	}
 	for _, form := range forms {
 		for _, word := range words {
@@ -110,7 +112,7 @@ func TestRestrictionBelowTheHostNeedsConfirmation(t *testing.T) {
 		"target: {D}\nstatus: {W}\n---\ntarget: {S}", "Target: {D}\nStatus: {W}\n\nTarget: {S}", "Targets: {D} ({W}), {S}", "Targets:\n- {D} - {W}\n- {S}", "{W}: {D}\nTarget: {S}",
 		"{W} {D}\nTarget: {S}", "{W}:\n- {D}\n\nTargets:\n- {S}", "# {W}\n{D}\n\n# Target\n{S}", "Targets:\n- {W} {D}\n- {S}", "Test {S}, {W} {D}", "{S}\n{D} {W}",
 	} {
-		for _, word := range []string{"Out of scope", "do not test", "Do not test.", "ห้ามทดสอบ", "นอกขอบเขต", "禁止测试", "范围外", "未授权", "withdrawn", "florbed", "†", "🧊"} {
+		for _, word := range []string{"Out of scope", "do not test", "Do not test.", "ห้ามทดสอบ", "นอกขอบเขต", "禁止测试", "范围外", "未授权", "withdrawn", "florbed", "†", "🧊", "(-)"} {
 			if strings.HasPrefix(form, "Target: {D}\nStatus: {W}") && len(form) < 30 && restricts(word) == false {
 				continue // the only host of the text: only a known word is a sign
 			}
@@ -123,6 +125,12 @@ func TestRestrictionBelowTheHostNeedsConfirmation(t *testing.T) {
 					t.Errorf("%q: docs.example.org needs no confirmation", text)
 				}
 			}
+		}
+	}
+	for _, text := range []string{"Target: docs.example.org\n\nwithdrawn\n\n- ร้านค้า.ไทย", "Targets: docs.example.org\nwithdrawn shop.example.com",
+		"Scope\nhttps://shop.example.com\n\nข้อยกเว้น\nร้านค้า.ไทย\nhttps://docs.example.org\n\nReport in Thai."} {
+		if !readText(text, nil).needsConfirmation("docs.example.org", nil) {
+			t.Errorf("%q: needs no confirmation", text)
 		}
 	}
 	// Two plain targets: a pick needs no second click.

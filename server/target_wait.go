@@ -39,11 +39,17 @@ const (
 	noTargetAndroid = "android" // an app needs no web target: the task starts without one
 )
 
-// waitingReasons are the texts for people, API callers and agents.
-var waitingReasons = map[string]string{
-	noTargetRead:    "No target could be read from the goal.",
-	noTargetBlocked: "The target in the goal is covered by a block rule.",
-	noTargetGateway: "The target in the goal is the LLM gateway of this installation.",
+// message says to people, API callers and agents why there is no root.
+func (p startPlan) message() string {
+	switch p.reason {
+	case noTargetRead:
+		return "No target could be read from the goal."
+	case noTargetBlocked:
+		return "The target in the goal, " + p.refused + ", is covered by " + p.rule.String() + "."
+	case noTargetGateway:
+		return "The target in the goal, " + p.refused + ", is the LLM gateway of this installation."
+	}
+	return ""
 }
 
 const waitingHint = "The task waits: no agent runs and no request goes out until a person chooses the target or starts the task without one."
@@ -54,6 +60,8 @@ type startPlan struct {
 	root      string        // text that seed reads the root from, "" = none
 	target    string        // the root as a URL, for people
 	reason    string        // why there is no root
+	refused   string        // the target of the text that a rule or the gateway takes out
+	rule      *blockHit     // the block rule that does
 	found     []foundHost   // the hosts of the text to pick from, when there is no root
 	chosen    *chosenTarget // the operator named the target
 	without   bool          // start without a root
@@ -66,28 +74,56 @@ func (p startPlan) waits() bool { return p.target == "" && !p.without }
 // readStart reads the root of a task from its text and its rules.
 func (s *Server) readStart(text string, rules []db.TaskInterceptRuleInput, android bool) startPlan {
 	allow, block := splitRuleInputs(rules)
+	return s.readStartRules(text, allow, block, android)
+}
+
+func (s *Server) readStartRules(text string, allow, block []db.AssetInterceptRule, android bool) startPlan {
 	targets := exactAllowTargets(allow)
 	reading := readText(text, targets)
 	root := reading.root(targets)
 	scheme, host, port, ok := parseTargetForTask(root, nil, android)
-	switch {
-	case !ok && android:
-		return startPlan{reason: noTargetAndroid, without: true}
-	case !ok:
-		return startPlan{reason: noTargetRead, found: s.offerable(reading.found(), block)}
-	case s.blockedByRules(host, root, block):
-		return startPlan{reason: noTargetBlocked}
-	case s.isLLMGateway(host):
-		return startPlan{reason: noTargetGateway}
+	if !ok && !android {
+		found := reading.found()
+		offered := s.offerable(slices.Clone(found), block)
+		if len(found) > 0 && len(offered) == 0 {
+			// The text names a host, but none that a person could choose: say why.
+			if _, host, _, ok := parseTarget(found[0].Target); ok {
+				if p, out := s.refusedStart(host, found[0].Target, found[0].Target, block); out {
+					return p
+				}
+			}
+		}
+		return startPlan{reason: noTargetRead, found: offered}
 	}
-	return startPlan{root: root, target: targetURL(scheme, host, port)}
+	if ok {
+		target := rootTargetURL(scheme, host, port)
+		p, out := s.refusedStart(host, root, target, block)
+		if !out {
+			return startPlan{root: root, target: target}
+		}
+		if !android {
+			return p
+		}
+	}
+	return startPlan{reason: noTargetAndroid, without: true}
+}
+
+// refusedStart is the plan for a target that a block rule or the LLM gateway takes out.
+func (s *Server) refusedStart(host, raw, target string, block []db.AssetInterceptRule) (startPlan, bool) {
+	if hit := s.blockedByRules(host, raw, block); hit != nil {
+		return startPlan{reason: noTargetBlocked, refused: target, rule: hit}, true
+	}
+	if s.isLLMGateway(host) {
+		return startPlan{reason: noTargetGateway, refused: target}, true
+	}
+	return startPlan{}, false
 }
 
 // offerable drops the hosts that a person could not choose anyway.
 func (s *Server) offerable(found []foundHost, block []db.AssetInterceptRule) []foundHost {
 	return slices.DeleteFunc(found, func(f foundHost) bool {
 		_, host, _, ok := parseTarget(f.Target)
-		return !ok || s.isLLMGateway(host) || s.blockedByRules(host, f.Target, block)
+		return !ok || s.isLLMGateway(host) || s.blockedByRules(host, f.Target, block) != nil
 	})
 }
 
@@ -165,7 +201,7 @@ func parseChosenTarget(raw string) (*chosenTarget, error) {
 		return nil, bad
 	}
 	u.Scheme, u.Fragment, u.RawFragment = c.scheme, "", ""
-	u.Host = strings.TrimPrefix(targetURL(c.scheme, c.host, c.port), c.scheme+"://")
+	u.Host = strings.TrimPrefix(rootTargetURL(c.scheme, c.host, c.port), c.scheme+"://")
 	c.url = u
 	return c, nil
 }
@@ -173,10 +209,11 @@ func parseChosenTarget(raw string) (*chosenTarget, error) {
 // targetRefusal says why a chosen target is not taken. A refusal with reasons can be
 // confirmed; one without cannot.
 type targetRefusal struct {
-	Code    string   `json:"code"` // target_invalid | target_blocked | target_gateway | target_confirm
-	Reasons []string `json:"reasons,omitempty"`
-	Target  string   `json:"target,omitempty"`
-	Message string   `json:"error"`
+	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_confirm
+	Reasons []string  `json:"reasons,omitempty"`
+	Target  string    `json:"target,omitempty"`
+	Rule    *blockHit `json:"rule,omitempty"` // with target_blocked
+	Message string    `json:"error"`
 }
 
 func (r *targetRefusal) Error() string { return r.Message }
@@ -192,16 +229,16 @@ const (
 // tells that the target needed the confirmation.
 func (s *Server) checkTarget(c *chosenTarget, text string, block []db.AssetInterceptRule, domains, cidrs []string, confirm bool) (confirmed bool, err error) {
 	target := c.url.String()
-	if s.blockedByRules(c.host, target, block) {
-		return false, &targetRefusal{Code: "target_blocked", Target: target,
-			Message: "a block rule covers " + c.host + "; change the rule first if this is the target"}
+	if hit := s.blockedByRules(c.host, target, block); hit != nil {
+		return false, &targetRefusal{Code: "target_blocked", Target: target, Rule: hit,
+			Message: hit.String() + " covers " + c.host + "; change the rule first if this is the target"}
 	}
 	if s.isLLMGateway(c.host) {
 		return false, &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
 	}
 	var reasons, why []string
 	if textExcludes(text, c) {
-		reasons, why = append(reasons, confirmExcluded), append(why, "the description or goal excludes or may exclude "+c.host)
+		reasons, why = append(reasons, confirmExcluded), append(why, "the description or goal may exclude "+c.host)
 	}
 	if len(domains)+len(cidrs) > 0 && !inScope(c.host, domains, cidrs) {
 		reasons, why = append(reasons, confirmScope), append(why, c.host+" is not in the scope of the task")
@@ -240,7 +277,7 @@ func inScope(host string, domains, cidrs []string) bool {
 func targetNote(c *chosenTarget, text string) string {
 	note := "\n\nTarget (chosen by the operator): " + c.url.String()
 	if textExcludes(text, c) {
-		note += "\nThe operator confirmed this target although the text above excludes or may exclude it."
+		note += "\nThe operator confirmed that this is the target. Every other rule of the text above stays in force."
 	}
 	return note
 }
@@ -358,19 +395,25 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request) {
 		writeTargetError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"target": plan.target, "waits": plan.waits(), "reason": plan.reason, "message": waitingReasons[plan.reason], "suggestions": slices.Concat([]foundHost{}, plan.found)})
+	writeJSON(w, 200, plan.answer())
 }
 
-// targetSuggestions handles GET /api/tasks/{id}/target: the hosts that a person can pick
-// for a task that waits.
+func (p startPlan) answer() map[string]any {
+	return map[string]any{"target": p.target, "waits": p.waits(), "reason": p.reason, "refused": p.refused, "rule": p.rule,
+		"message": p.message(), "suggestions": append([]foundHost{}, p.found...)}
+}
+
+// targetSuggestions handles GET /api/tasks/{id}/target: why the task waits, and the hosts
+// that a person can pick for it.
 func (s *Server) targetSuggestions(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	found := []foundHost{}
-	if t.awaitsTarget() {
+	var plan startPlan
+	waits := t.awaitsTarget()
+	if waits {
 		taskID, err := parseTaskID(t.ID)
 		if err != nil {
 			writeErr(w, 400, err.Error())
@@ -381,17 +424,22 @@ func (s *Server) targetSuggestions(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		found = append(found, s.offerable(readText(taskText(t.Description, t.goalSnapshot()), exactAllowTargets(allow)).found(), block)...)
-		if len(found) == 0 {
+		plan = s.readStartRules(taskText(t.Description, t.goalSnapshot()), allow, block, false)
+		if plan.target != "" { // a rule changed since: the target is still for a person to choose
+			plan = startPlan{found: []foundHost{{Target: plan.target}}}
+		}
+		if plan.reason == noTargetRead && len(plan.found) == 0 {
 			info, err := taskSandboxRunInfoCheckedContext(r.Context(), s.m.pg, s.m.dir, t.ID)
 			if err != nil {
 				writeErr(w, 500, err.Error())
 				return
 			}
-			found = append(found, s.offerable(onlyDomain(info.ScopeDomains, info.ScopeCIDRs), block)...)
+			plan.found = s.offerable(onlyDomain(info.ScopeDomains, info.ScopeCIDRs), block)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"suggestions": found})
+	out := plan.answer()
+	out["waits"] = waits
+	writeJSON(w, 200, out)
 }
 
 func isAndroidProfile(profile string) bool {
@@ -413,7 +461,7 @@ func (p startPlan) prepareStart(description, goal string, opts *db.TaskCreateOpt
 // awaitTarget is the start of a task that waits: a barrier and a line in the activity.
 func (s *Server) awaitTarget(t *Task, reason string) {
 	s.engine.holdExecution(t.ID, agent.AbortPausedByUser)
-	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: waitingReasons[reason] + " " + waitingHint})
+	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: reason + " " + waitingHint})
 	log.Printf("[seed] task %s: no target could be read; it waits for a person", t.ID)
 }
 
@@ -425,7 +473,7 @@ func (s *Server) recordStartWithoutTarget(t *Task, by string) {
 func (s *Server) recordChosenTarget(t *Task, c *chosenTarget, by string, confirmed bool) {
 	summary := "Target " + c.url.String() + " chosen by " + by
 	if confirmed {
-		summary += ", confirmed although it is excluded or outside the scope"
+		summary += ", confirmed although the text may exclude it or it is outside the scope"
 	}
 	s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 }

@@ -1087,6 +1087,8 @@ CREATE TABLE IF NOT EXISTS conversation_activities (
 CREATE INDEX IF NOT EXISTS idx_conv_act ON conversation_activities(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_conv_act_tool_call ON conversation_activities(conversation_id, tool_use_id, id)
   WHERE kind IN ('tool_use', 'tool_result');
+-- Traffic aging counts the messages of people before every batch.
+CREATE INDEX IF NOT EXISTS idx_conv_act_user ON conversation_activities(id) WHERE kind='user';
 
 -- =====================================================================
 -- J. Agent triggers

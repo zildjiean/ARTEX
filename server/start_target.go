@@ -109,10 +109,10 @@ type hostReading struct {
 }
 
 func (h *hostReading) url() string {
-	return targetURL(h.target.scheme, strings.TrimPrefix(h.target.host, "*."), h.target.port)
+	return rootTargetURL(h.target.scheme, strings.TrimPrefix(h.target.host, "*."), h.target.port)
 }
 
-func targetURL(scheme, host string, port int) string {
+func rootTargetURL(scheme, host string, port int) string {
 	u := scheme + "://"
 	if strings.Contains(host, ":") {
 		u += "[" + host + "]"
@@ -183,7 +183,8 @@ func (r *textReading) coversPage(host string, page *url.URL) bool {
 	return page != nil && slices.ContainsFunc(r.pages[host], func(p *url.URL) bool { return coversPage(p, page) })
 }
 
-// excludes reports whether the text takes a host, or a page of it, out.
+// excludes reports whether the text most likely takes a host, or a page of it, out. It only
+// sorts the hosts that are offered.
 func (r *textReading) excludes(host string, page *url.URL) bool {
 	h := r.byName[host]
 	return h != nil && (h.excluded || !h.spoken) || r.excludesWider(host) || r.coversPage(host, page)
@@ -726,20 +727,30 @@ func sentences(line string) (out [][2]int) {
 
 // foundHost is a host of the text that a person can pick as the target.
 type foundHost struct {
-	Target   string `json:"target"`
-	Excluded bool   `json:"excluded,omitempty"` // the text excludes it; it needs a confirmation
+	Target     string `json:"target"`
+	Restricted bool   `json:"restricted,omitempty"` // the text may exclude it; it needs a confirmation
 }
 
 const maxFoundHosts = 6
 
-// found returns the hosts that a person can pick, those that the text excludes last.
+// found returns the hosts that a person can pick: those that need a confirmation behind
+// the others, and those that the text most likely excludes last.
 func (r *textReading) found() (out []foundHost) {
-	for _, excluded := range []bool{false, true} {
+	rank := func(h *hostReading) int {
+		switch {
+		case r.excludes(h.host, h.page):
+			return 2
+		case r.needsConfirmation(h.host, h.page):
+			return 1
+		}
+		return 0
+	}
+	for i := range 3 {
 		for _, h := range r.hosts {
-			if h.target == nil || h.target.incidental || reCallback.MatchString(h.host) || r.excludes(h.host, h.page) != excluded || len(out) == maxFoundHosts {
+			if h.target == nil || h.target.incidental || reCallback.MatchString(h.host) || rank(h) != i || len(out) == maxFoundHosts {
 				continue
 			}
-			out = append(out, foundHost{h.url(), excluded})
+			out = append(out, foundHost{h.url(), i > 0})
 		}
 	}
 	return out

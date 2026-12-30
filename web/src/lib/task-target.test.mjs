@@ -1,5 +1,5 @@
 import { ApiError, responseError } from "@/lib/api-fetch";
-import { refusalText, targetRefusal } from "@/lib/task-target";
+import { noTargetText, onlySuggestion, refusalText, targetRefusal } from "@/lib/task-target";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,13 +18,19 @@ test("a refused target keeps its code and reasons, so that it can be confirmed",
   assert.deepEqual(refusal.reasons, ["excluded", "out_of_scope"]);
   assert.equal(
     refusalText(refusal),
-    "The text of the task excludes https://docs.example.org. https://docs.example.org is not in the scope of the task.",
+    "The text of the task may exclude https://docs.example.org: a restriction or an unclear line stands near it. https://docs.example.org is not in the scope of the task.",
   );
 });
 
 test("a blocked target is no confirmation, and other errors are no refusal", async () => {
   const blocked = targetRefusal(await answer(409, { error: "x", code: "target_blocked", target: "a.example.com" }));
   assert.match(refusalText(blocked), /block rule covers a\.example\.com/);
+  const rule = { kind: "domain_suffix", pattern: "example.com", global: false };
+  const named = targetRefusal(await answer(409, { error: "x", code: "target_blocked", target: "a.example.com", rule }));
+  assert.match(
+    refusalText(named),
+    /a\.example\.com is blocked by the block rule domain_suffix example\.com of this task/,
+  );
   assert.equal(targetRefusal(await answer(409, { error: "the task does not wait for a target" })), null);
   assert.equal(targetRefusal(new ApiError("offline", 500)), null);
   assert.equal(targetRefusal(new Error("offline")), null);
@@ -33,4 +39,24 @@ test("a blocked target is no confirmation, and other errors are no refusal", asy
 test("an error response without JSON keeps the fallback and has no details", async () => {
   const error = await responseError(new Response("<html>", { status: 502 }), "fallback");
   assert.deepEqual([error.message, error.status, error.details], ["fallback", 502, {}]);
+});
+
+test("a waiting task says that its target is blocked, and by which rule", () => {
+  const rule = { kind: "exact_domain", pattern: "shop.example.com", global: true };
+  const refused = "https://shop.example.com";
+  assert.match(
+    noTargetText({ reason: "blocked", refused, rule }),
+    /^https:\/\/shop\.example\.com is blocked by the global block rule exact_domain shop\.example\.com\./,
+  );
+  assert.match(noTargetText({ reason: "blocked", refused, rule: { ...rule, kind: "" } }), /^A block rule covers https/);
+  assert.match(noTargetText({ reason: "llm_gateway", refused }), /^https:\/\/shop\.example\.com is the LLM gateway/);
+  assert.match(noTargetText({ reason: "no_target" }), /^No target could be read/);
+});
+
+test("only a single host without a restriction is filled in beforehand", () => {
+  const shop = { target: "https://shop.example.com" };
+  assert.equal(onlySuggestion([shop]), shop.target);
+  assert.equal(onlySuggestion([{ ...shop, restricted: true }]), "");
+  assert.equal(onlySuggestion([shop, { target: "https://b.example.com", restricted: true }]), "");
+  assert.equal(onlySuggestion([]), "");
 });

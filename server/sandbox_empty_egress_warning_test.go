@@ -39,8 +39,8 @@ func TestEmptyEgressScopeWarning(t *testing.T) {
 
 	warn := func(t *testing.T, taskID int64) string {
 		t.Helper()
-		info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(taskID, 10))
-		return emptyEgressScopeWarning(pg, taskID, info)
+		info, err := taskSandboxRunInfoChecked(pg, t.TempDir(), strconv.FormatInt(taskID, 10))
+		return emptyEgressScopeWarning(pg, taskID, info, err)
 	}
 
 	// Case 1, the trap: a chat-spawned task carries the company link stamped by
@@ -87,5 +87,16 @@ func TestEmptyEgressScopeWarning(t *testing.T) {
 	t.Cleanup(func() { _ = pg.DeleteTask(bare.ID) })
 	if w := warn(t, bare.ID); w != "" {
 		t.Fatalf("scopeless task must not warn, got %q", w)
+	}
+
+	// Case 4: a rule that cannot be enforced closes the scope. An approval would not help,
+	// so the text must not ask for one.
+	rule, err := pg.CreateAssetInterceptRule("fuzzy_domain", "*.test", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteAssetInterceptRule(rule.ID) })
+	if w := warn(t, okTask.ID); !strings.Contains(w, "could not be read") || strings.Contains(w, "operator approves") {
+		t.Fatalf("closed scope: %q", w)
 	}
 }

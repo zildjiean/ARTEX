@@ -19,7 +19,7 @@ import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
 import { createPolledGet } from "@/lib/polled-get";
 import { SSEStream } from "@/lib/sse";
-import type { TargetPreview, TargetSuggestion } from "@/lib/task-target";
+import type { TargetPreview } from "@/lib/task-target";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -57,11 +57,14 @@ import type {
   FindingAssetTree,
   FindingDeepenResponse,
   FindingGroupsPage,
+  FindingPicture,
   FindingQuery,
   FindingReportState,
   FindingRetest,
   FindingStats,
   FindingStatus,
+  FindingStepInput,
+  FindingSteps,
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
@@ -90,6 +93,10 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  PictureCheck,
+  PictureConflict,
+  PictureMaskedText,
+  PictureReview,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -412,6 +419,17 @@ type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed"
 
 export class UnconfirmedTaskCreationError extends Error {}
 
+export class PictureConflictError extends Error {
+  readonly current: PictureConflict;
+  constructor(current: PictureConflict) {
+    super("picture conflict");
+    this.current = current;
+  }
+}
+
+/** The texts that a person confirmed are not those of the finding any more, so nothing was saved. */
+export class PictureTextsError extends Error {}
+
 export const api = {
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
@@ -495,6 +513,7 @@ export const api = {
     target?: string; // chosen by the operator; goes before the text
     confirmTarget?: boolean;
     startWithoutTarget?: boolean; // omitted: a task without a readable target waits
+    useBrowser?: boolean; // omitted = off
   }) => {
     // A pre-profile panel would silently ignore an extra field on POST /tasks.
     const heavy = input.workerMemoryProfile === "heavy";
@@ -520,6 +539,7 @@ export const api = {
       target: input.target,
       confirm_target: input.confirmTarget,
       start_without_target: input.startWithoutTarget,
+      use_browser: input.useBrowser ? true : undefined, // dropped by JSON.stringify when off
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     });
     const profile = task?.worker_memory_profile;
@@ -559,9 +579,9 @@ export const api = {
         confirm_target: input.confirmTarget,
       }),
     }),
+  // Why a task waits for its target, and the hosts to pick from.
+  taskTargetState: (id: string, signal?: AbortSignal) => get<TargetPreview>(`/tasks/${id}/target`, signal),
   // Ends the wait of a task without a target and starts it.
-  taskTargetSuggestions: (id: string, signal?: AbortSignal) =>
-    get<{ suggestions?: TargetSuggestion[] }>(`/tasks/${id}/target`, signal).then((r) => arr(r.suggestions)),
   chooseTaskTarget: (id: string, choice: { target?: string; confirmTarget?: boolean; startWithoutTarget?: boolean }) =>
     post<Task & { start_error?: string }>(`/tasks/${id}/target`, {
       target: choice.target,
@@ -577,6 +597,7 @@ export const api = {
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   setTaskTurbo: (id: string, turbo: boolean) => patch<Task>(`/tasks/${id}`, { turbo }),
+  setTaskUseBrowser: (id: string, on: boolean) => patch<Task>(`/tasks/${id}`, { use_browser: on }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -1016,6 +1037,83 @@ export const api = {
     http<FindingTraffic>(
       `/exploration/findings/${id}/traffic/order${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
       { method: "PUT", body: JSON.stringify({ binding_ids, version }) },
+    ),
+  findingSteps: (id: string, contextTask?: string) =>
+    get<FindingSteps>(
+      `/exploration/findings/${id}/steps${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+    ),
+  saveFindingSteps: (id: string, version: number, steps: FindingStepInput[], contextTask?: string) =>
+    put<FindingSteps>(
+      `/exploration/findings/${id}/steps${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { version, steps },
+    ),
+  // The type comes from the caller, never from the file, as for workspaceImage.
+  findingPicture: async (
+    id: string,
+    pictureId: string,
+    type: FindingPicture["mime"],
+    contextTask?: string,
+    signal?: AbortSignal,
+    copy?: boolean,
+  ) => {
+    if (MOCK) throw new Error(t("The demo has no pictures."));
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}${copy ? "/copy" : ""}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { signal },
+    );
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    return new Blob([await r.arrayBuffer()], { type });
+  },
+  addFindingPicture: async (id: string, file: File, contextTask?: string) => {
+    if (MOCK) throw new Error(t("The demo has no pictures."));
+    const fd = new FormData();
+    fd.append("file", file);
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "POST", body: fd },
+    );
+    if (!r.ok) throw new Error(await errorMessage(r, t("Upload failed: {error}", { error: r.status })));
+    return r.json() as Promise<FindingSteps>;
+  },
+  pictureCheck: (id: string, pictureId: string, contextTask?: string) =>
+    get<PictureCheck>(
+      `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+    ),
+  /** The texts of the finding and the picture as a masked report has them with these boxes. Saves nothing. */
+  pictureTexts: async (
+    id: string,
+    pictureId: string,
+    body: Pick<PictureReview, "edits" | "url" | "title" | "role">,
+    contextTask?: string,
+  ) => {
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}/texts${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
+    );
+    if (!r.ok) throw new ApiError(await errorMessage(r, `HTTP ${r.status}`), r.status);
+    return r.json() as Promise<{ texts: PictureMaskedText[]; digest: string }>;
+  },
+  /** Throws PictureConflictError when someone else saved the picture first, PictureTextsError when a text changed. */
+  savePictureCheck: async (id: string, pictureId: string, review: PictureReview, contextTask?: string) => {
+    const r = await apiFetch(
+      `/exploration/findings/${id}/pictures/${pictureId}/check${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { method: "PUT", body: JSON.stringify(review), headers: { "Content-Type": "application/json" } },
+    );
+    if (r.status === 409) {
+      const body = (await r
+        .clone()
+        .json()
+        .catch(() => null)) as { current?: PictureConflict; code?: string } | null;
+      if (body?.current) throw new PictureConflictError(body.current);
+      if (body?.code === "texts_changed" || body?.code === "texts_not_confirmed")
+        throw new PictureTextsError(body.code);
+    }
+    if (!r.ok) throw new ApiError(await errorMessage(r, t("Save failed: {error}", { error: r.status })), r.status);
+    return r.json() as Promise<{ check: PictureCheck; steps: FindingSteps }>;
+  },
+  deleteFindingPicture: (id: string, pictureId: string, contextTask?: string) =>
+    del<FindingSteps>(
+      `/exploration/findings/${id}/pictures/${pictureId}${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
     ),
   findingTrafficDetail: (id: string, bindingId: string, contextTask?: string) =>
     get<FindingTrafficDetail>(

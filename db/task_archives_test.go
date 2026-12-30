@@ -164,12 +164,13 @@ func TestTaskArchiveLegacyWorkerMemoryProfile(t *testing.T) {
 		t.Fatalf("archived tasks: %v", err)
 	}
 	delete(rows[0], "worker_memory_profile")
+	delete(rows[0], "use_browser")
 	raw, err := json.Marshal(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Tables["tasks"] = raw
-	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='heavy' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='heavy',use_browser=true WHERE id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.QueueTaskArchiveRestore(id); err != nil {
@@ -182,8 +183,8 @@ func TestTaskArchiveLegacyWorkerMemoryProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, err := d.GetTask(task.ID)
-	if err != nil || live == nil || live.WorkerMemoryProfile != "standard" {
-		t.Fatalf("legacy archive should restore as standard: %+v, %v", live, err)
+	if err != nil || live == nil || live.WorkerMemoryProfile != "standard" || live.UseBrowser {
+		t.Fatalf("legacy archive should restore as standard, without the browser: %+v, %v", live, err)
 	}
 }
 
@@ -200,7 +201,7 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	branches := 2
-	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", WorkerMemoryProfile: "heavy", Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120, HypothesisBranches: &branches}})
+	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", WorkerMemoryProfile: "heavy", UseBrowser: true, Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120, HypothesisBranches: &branches}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +440,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	snapshot.DataCounts["task_dreamer_activity"] = 1
 	snapshot.Tables["task_dreamer_activity"] = activityRows
 	// Restore from the manifest even if the retained stub lost its profile.
-	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='standard' WHERE id=$1`, task.ID); err != nil {
+	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='standard',use_browser=false WHERE id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
@@ -461,7 +462,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil || live == nil {
 		t.Fatalf("restored task = %+v, %v", live, err)
 	}
-	if live.Name != "cold task" || !live.Paused || live.WorkerMemoryProfile != "heavy" {
+	if live.Name != "cold task" || !live.Paused || live.WorkerMemoryProfile != "heavy" || !live.UseBrowser {
 		t.Fatalf("restored task metadata mismatch: %+v", live)
 	}
 	var restored int

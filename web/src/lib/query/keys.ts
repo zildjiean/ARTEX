@@ -4,6 +4,7 @@ export const queryKeys = {
   agents: () => ["agents"] as const,
   settings: () => ["settings"] as const,
   noiseStatus: () => ["noiseStatus"] as const,
+  browserStatus: () => ["browserStatus"] as const,
   proxyPool: () => ["proxyPool"] as const,
   mcpServers: () => ["mcpServers"] as const,
   mcpTools: (id: number) => ["mcpTools", id] as const,
@@ -21,6 +22,7 @@ export const queryKeys = {
   findingStats: (company?: string) => ["findingStats", company] as const,
   findingTrafficDetail: (id: string, bindingId: string | null, contextTask?: string) =>
     ["findingTrafficDetail", id, bindingId, contextTask] as const,
+  findingSteps: (id: string, contextTask?: string) => ["findingSteps", id, contextTask] as const,
   findingTraffic: (id: string, contextTask?: string) => ["findingTraffic", id, contextTask] as const,
   getFindingAll: (id: string) => ["getFinding", id] as const,
   getFinding: (id: string, contextTaskId?: string) => ["getFinding", id, contextTaskId] as const,

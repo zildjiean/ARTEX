@@ -14,7 +14,8 @@ import (
 //     of a restriction for it.
 //  2. One line is a target label and one host, or one host is the only entry below a
 //     target label. Every other host of the text stands behind or below an exclusion
-//     label, in a line that holds nothing else, and no other text touches the target line.
+//     label, in a line that holds nothing else (an entry below such a label may have a
+//     note), or in front of one, and no other text touches the target line.
 //  3. The first line of the owner's long goals (reOwnGoal), word for word.
 //
 // The forms say what is known. Any other text, whatever its words mean, gives no target:
@@ -29,13 +30,16 @@ const (
 )
 
 var (
-	rePlainLabel   = regexp.MustCompile(lineStart + labelBefore + labelWords + `(?:` + labelRest + `)*$`)
-	reOutLabel     = regexp.MustCompile(lineStart + exclusionLabel + `[\s*_]*[:：]?[\s*_"'<(\[` + "`" + `]*$`)
-	reOutHeading   = regexp.MustCompile(lineStart + exclusionLabel + `[\s*_]*[:：][\s*_]*$|(?i)^\s*#+[\s*_]*` + exclusionLabel + `[\s*_]*$`)
+	rePlainLabel = regexp.MustCompile(lineStart + labelBefore + labelWords + `(?:` + labelRest + `)*$`)
+	reOutLabel   = regexp.MustCompile(lineStart + exclusionLabel + `[\s*_]*[:：]?[\s*_"'<(\[` + "`" + `]*$`)
+	reOutHeading = regexp.MustCompile(lineStart + exclusionLabel + `[\s*_]*[:：][\s*_]*$|(?i)^\s*#+[\s*_]*` + exclusionLabel + `[\s*_]*$`)
+	// reOutBehind is the same behind the hosts of a line: "docs.example.org is out of scope".
+	reOutBehind    = regexp.MustCompile(`(?i)^[\s*_|"'>)\],;:(–—-]*(?:(?:is|are|also|both|ถือว่า|ถือเป็น|อยู่|也)\s*)*` + exclusionLabel + `[\s*_|"'>)\].,;。，；]*$`)
 	rePlainEntry   = regexp.MustCompile(`^[\s\f>*_|"'•–<(\[` + "`" + `-]*(?:\d{1,3}[.)]\s+)?[\s*_"'<(\[` + "`" + `]*$`)
 	rePlainBetween = regexp.MustCompile(`(?i)^(?:[\s,;&|*_"'、，；` + "`" + `]|\band\b|และ|和)+$`)
 	// reTestLead matches what leads to a host that is to be tested: "Test ", "ช่วยทดสอบเว็บ ".
 	reTestLead   = regexp.MustCompile(`(?i)^[^\pL]*(?:(?:please|and|then|ช่วย|และ|请)\s*)*(?:` + testWords + `)(?:\s*(?:the\s+)?(?:site|website|web|host|server|app|เว็บไซต์|เว็บ|ระบบ|网站))?[\s:：*_]*$`)
+	reHeading    = regexp.MustCompile(`^\s*(?:#|\*\*|\[)|[:：][\s*_\])]*$`)
 	reListNumber = regexp.MustCompile(`^[\s*•–-]*\d{1,3}[.)]?\s*$`)
 	rePlainEnd   = regexp.MustCompile(`^[\s*_|"'>)\].,;。，；` + "`" + `]*$`)
 	// reUnread matches what looks like a host, but is not read as one: "ร้านค้า.ไทย", "localhost",
@@ -119,12 +123,13 @@ func labelledTarget(raw, words string, hosts []hostMention) string {
 	)
 	var (
 		name             string
-		list             = none // what the entries below belong to
-		open             bool   // an exclusion heading still waits for its entry
-		touching         bool   // the line above names the target
-		indent           int    // of the target line
-		entry            bool   // the target is an entry of a list
-		headed           bool   // the text above may be a heading of what follows
+		list             = none        // what the entries below belong to
+		open             bool          // an exclusion heading still waits for its entry
+		touching         bool          // the line above names the target
+		indent           int           // of the target line
+		entry            bool          // the target is an entry of a list
+		headed           bool          // the text above may be a heading of what follows
+		others           []hostMention // of the lines with notes
 		next, start, end int
 	)
 	for ; start < len(raw); start = end {
@@ -141,16 +146,19 @@ func labelledTarget(raw, words string, hosts []hostMention) string {
 			touching = touching && strings.TrimSpace(line) != ""
 			continue
 		}
+		behind := false           // an exclusion label stands behind the hosts
 		before, own := line, true // own: the line holds nothing but its hosts behind before
 		if len(in) > 0 {
 			before = line[:in[0].start-start]
 			if b := strings.TrimSuffix(before, "."); b == "" || strings.HasSuffix(b, " ") || strings.HasSuffix(b, ":") || strings.HasSuffix(b, "：") {
 				before = b // "Out of scope: .example.org"
 			}
+			last := in[len(in)-1]
+			behind = rePlainEntry.MatchString(before) && reOutBehind.MatchString(raw[min(last.end, end):end])
 			for i, m := range in {
 				if i+1 < len(in) {
 					own = own && rePlainBetween.MatchString(raw[min(m.end, in[i+1].start):in[i+1].start])
-				} else {
+				} else if !behind {
 					own = own && rePlainEnd.MatchString(raw[min(m.end, end):end])
 				}
 			}
@@ -161,6 +169,11 @@ func labelledTarget(raw, words string, hosts []hostMention) string {
 		aside := name != "" && (depth > indent || entry && bullet)
 		kind := none
 		switch {
+		case len(in) > 0 && list == out && !aside && !touching && (bullet || !strings.ContainsFunc(before, unicode.IsLetter)) &&
+			!rePlainLabel.MatchString(before) && !reOutLabel.MatchString(before) && !(own && rePlainEntry.MatchString(before)):
+			// "- docs.example.org (vendor)" below "Out of scope:"
+			others = append(others, in...)
+			kind = out
 		case !own:
 			return ""
 		case len(in) == 0 && reOutHeading.MatchString(line):
@@ -183,6 +196,11 @@ func labelledTarget(raw, words string, hosts []hostMention) string {
 			headed = strings.HasSuffix(text, ":") || strings.HasSuffix(text, "：") || strings.HasPrefix(strings.TrimSpace(line), "#")
 			list = none
 			continue
+		case behind:
+			if aside && depth > indent {
+				return ""
+			}
+			kind = out
 		case rePlainLabel.MatchString(before):
 			kind, list = target, none
 		case reOutLabel.MatchString(before):
@@ -206,11 +224,14 @@ func labelledTarget(raw, words string, hosts []hostMention) string {
 		}
 		headed = false
 	}
-	if open {
+	if open || slices.ContainsFunc(others, func(m hostMention) bool { return m.names[0] == name }) {
 		return ""
 	}
 	return name
 }
+
+// reBareNote is a note of signs only: "docs.example.org (-)".
+var reBareNote = regexp.MustCompile(`[(\[（【] *[^\s\pL\pN()\[\]（）【】]+ *[)\]）】]`)
 
 // unclearAround reports whether a text that is not understood stands between a host and the
 // next one, or leads to the host: "docs.example.org (florbed), shop.example.com", "florbed:
@@ -225,7 +246,8 @@ func unclearAround(raw, words string, mentions []hostMention, i int) bool {
 		end = max(mentions[i+1].start, m.end)
 	}
 	known := func(line string) bool {
-		return !strings.ContainsFunc(line, meansSomething) || rePlainLabel.MatchString(line) || rePlainBetween.MatchString(line) || reListNumber.MatchString(line)
+		return !reBareNote.MatchString(line) &&
+			(!strings.ContainsFunc(line, meansSomething) || rePlainLabel.MatchString(line) || rePlainBetween.MatchString(line) || reListNumber.MatchString(line))
 	}
 
 	own := max(from, strings.LastIndexByte(raw[:m.start], '\n')+1)
@@ -238,11 +260,30 @@ func unclearAround(raw, words string, mentions []hostMention, i int) bool {
 		return true
 	}
 
+	for top := own; top > 0 && own-top < 4000; { // an entry far below "[Systems out of scope]"
+		at := strings.LastIndexByte(words[:top-1], '\n') + 1
+		line := words[at : top-1]
+		entry := raw[at : top-1]
+		top = at
+		if !strings.Contains(line, hostMark) && reHeading.MatchString(line) && strings.ContainsFunc(line, unicode.IsLetter) &&
+			!reUnread.MatchString(entry) { // that is another entry of the list
+			if !known(line) && restricts(line) {
+				return true
+			}
+			break
+		}
+	}
+
 	behind := words[min(m.end, end):end]
 	if own := strings.LastIndexByte(behind, '\n') + 1; i+1 < len(mentions) && own > 0 {
-		behind = behind[:own] // what leads to the next host speaks of that one
+		lead := behind[own:]
+		behind = behind[:own]
+		// Behind an empty line it speaks of the next host, right below this one of either.
+		if !strings.Contains(behind, "\n\n") && !known(lead) && !reTestLead.MatchString(lead) && !reOutLabel.MatchString(lead) {
+			return true
+		}
 	}
-	if i+1 == len(mentions) {
+	if i+1 == len(mentions) && !reUnread.MatchString(raw) {
 		behind, _, _ = strings.Cut(behind, "\n\n") // the last host: only what touches it
 	}
 	apart := false // behind an empty line

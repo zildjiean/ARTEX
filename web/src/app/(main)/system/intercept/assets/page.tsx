@@ -133,7 +133,9 @@ export default function AssetInterceptPage() {
 
   function handleSave() {
     if (editing && !rulesFresh) return;
-    const err = frontValidate(form);
+    // Switching a rule off is always possible, also when its pattern is not valid.
+    const switchOff = editing && !form.enabled && form.kind === editing.kind && form.pattern === editing.pattern;
+    const err = switchOff ? null : frontValidate(form);
     if (err) {
       toast.error(err);
       return;

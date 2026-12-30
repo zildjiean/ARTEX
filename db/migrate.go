@@ -336,6 +336,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	if err != nil {
 		return err
 	}
+	if len(pending) > 0 {
+		dropReportViews(ctx, conn) // refreshReportViews brings them back
+	}
 	for _, m := range pending {
 		if err := applyMigration(ctx, conn, m); err != nil {
 			return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)

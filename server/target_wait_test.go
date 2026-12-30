@@ -155,7 +155,7 @@ func TestTaskWithoutTargetWaits(t *testing.T) {
 		t.Fatalf("the answer does not say that the task waits: %v", out)
 	}
 	p.silent(t, id, "the creation")
-	if log := p.activity(t, task); !strings.Contains(log, waitingReasons[noTargetRead]) {
+	if log := p.activity(t, task); !strings.Contains(log, startPlan{reason: noTargetRead}.message()) {
 		t.Fatalf("the activity does not say why it waits: %s", log)
 	}
 
@@ -251,6 +251,9 @@ func TestTargetPreviewIsTheStart(t *testing.T) {
 		{"marker", "[targetless] " + noTargetGoal, nil, "", noTargetRead, false},
 		{"without a target", noTargetGoal, map[string]any{"start_without_target": true}, "", noTargetRead, false},
 		{"android", noTargetGoal, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk"}, "", noTargetAndroid, false},
+		{"android, blocked", "Find vulnerabilities in http://shop.example.com/." + pad, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk", "intercept_rules": block}, "", noTargetAndroid, false},
+		{"android, gateway", "Find vulnerabilities in https://llm.example.com/." + pad, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk"}, "", noTargetAndroid, false},
+		{"blocked, not in a plain form", "ทดสอบ https://shop.example.com ห้ามลบข้อมูล" + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked, true},
 		{"typed", noTargetGoal, map[string]any{"target": "Shop.Example.com."}, "https://shop.example.com", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -287,8 +290,6 @@ func TestTargetPreviewIsTheStart(t *testing.T) {
 // A block rule is final. A host that the text excludes, or that is outside the scope,
 // needs a confirmation, and that is recorded.
 func TestChosenTargetIsChecked(t *testing.T) {
-	model := newStartModel(t, "")
-	p := newWaitPanel(t, t.TempDir(), 0, model)
 	excluding := "Find vulnerabilities in our web shop and report each with a proof. Never test docs.example.org, it is out of scope."
 	block := map[string]any{"enabled": true, "action": "block", "kind": "domain_suffix", "pattern": "example.net"}
 	allow := map[string]any{"enabled": true, "action": "allow", "kind": "domain_suffix", "pattern": "example.com"}
@@ -310,6 +311,7 @@ func TestChosenTargetIsChecked(t *testing.T) {
 		{"excluded", excluding, nil, "https://docs.example.org/", 409, "target_confirm", "[excluded]"},
 		{"outside the scope", noTargetGoal, []map[string]any{allow}, "shop.example.org", 409, "target_confirm", "[out_of_scope]"},
 		{"both", excluding, []map[string]any{allow}, "docs.example.org", 409, "target_confirm", "[excluded out_of_scope]"},
+		{"a rule about the data only", "ทดสอบ https://shop.example.com ห้ามลบข้อมูล", nil, "https://shop.example.com", 409, "target_confirm", "[excluded]"},
 		{"excluded on the line below", "Targets:\n- docs.example.org\n  Out of scope\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
 		{"an unknown word on the line below", "Targets:\n- docs.example.org\n  florbed\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
 		{"in an excluded range", "Test our servers. Out of scope: 192.0.2.1 to 192.0.2.9", nil, "192.0.2.5", 409, "target_confirm", "[excluded]"},
@@ -319,6 +321,10 @@ func TestChosenTargetIsChecked(t *testing.T) {
 		{"an address", noTargetGoal, nil, "2001:db8::1", 200, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, "")) // its own: a started task of another case makes requests
+			if c.goal != noTargetGoal && c.goal != excluding {
+				c.goal += "\n\nReport every finding with a proof that can be repeated by the developers of the shop."
+			}
 			fields := map[string]any{"goal": c.goal}
 			if c.rules != nil {
 				fields["intercept_rules"] = c.rules
@@ -355,16 +361,13 @@ func TestChosenTargetIsChecked(t *testing.T) {
 				}
 				return
 			}
-			if code != 200 || !strings.Contains(p.activity(t, task), "confirmed although it is excluded or outside the scope") {
+			if code != 200 || !strings.Contains(p.activity(t, task), "confirmed although the text may exclude it or it is outside the scope") {
 				t.Fatalf("confirmed: %d %v", code, got)
 			}
-			if strings.Contains(c.reasons, "excluded") != strings.Contains(task.goalSnapshot(), "The operator confirmed this target") {
+			if strings.Contains(c.reasons, "excluded") != strings.Contains(task.goalSnapshot(), "The operator confirmed that this is the target. Every other rule of the text above stays in force.") {
 				t.Fatalf("goal: %s", task.goalSnapshot())
 			}
-			// The cases after this one must find the LLM unasked.
-			_, _ = p.do(t, "POST", "/api/tasks/"+task.ID+"/control", `{"action":"pause"}`)
 		})
-		model.asked.Store(false)
 	}
 }
 
@@ -464,7 +467,7 @@ func TestSpawnedTaskWithoutTargetWaits(t *testing.T) {
 		return string(raw), last
 	}
 	answer, task := spawn("")
-	if !strings.Contains(answer, "does not run yet") || !strings.Contains(answer, waitingReasons[noTargetRead]) {
+	if !strings.Contains(answer, "does not run yet") || !strings.Contains(answer, startPlan{reason: noTargetRead}.message()) {
 		t.Fatalf("the answer does not say that the task waits: %s", answer)
 	}
 	p.silent(t, task.ID, "spawn_task")
@@ -517,7 +520,7 @@ func TestWaitOffersTheHostsOfTheText(t *testing.T) {
 	p := newWaitPanel(t, t.TempDir(), 0, model)
 	const goal = "Do not test docs.example.org, test shop.example.com instead. Report every finding with a proof that the developers can repeat. The wiki is wiki.example.net."
 	fields := map[string]any{"goal": goal, "intercept_rules": []map[string]any{{"enabled": true, "action": "block", "kind": "domain_suffix", "pattern": "example.net"}}}
-	want := `[{"target":"https://shop.example.com"},{"excluded":true,"target":"https://docs.example.org"}]`
+	want := `[{"restricted":true,"target":"https://shop.example.com"},{"restricted":true,"target":"https://docs.example.org"}]`
 	offered := func(out map[string]any) string { raw, _ := json.Marshal(out["suggestions"]); return string(raw) }
 
 	raw, _ := json.Marshal(fields)
@@ -534,11 +537,58 @@ func TestWaitOffersTheHostsOfTheText(t *testing.T) {
 	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"https://docs.example.org"}`); code != 409 || out["code"] != "target_confirm" {
 		t.Fatalf("the excluded host: %d %v", code, out)
 	}
-	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"https://shop.example.com"}`); code != 200 || out["awaiting_target"] == true {
+	// "Do not test" stands near this one as well: in doubt a person confirms.
+	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"https://shop.example.com"}`); code != 409 || out["code"] != "target_confirm" {
+		t.Fatalf("the host next to it: %d %v", code, out)
+	}
+	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"https://shop.example.com","confirm_target":true}`); code != 200 || out["awaiting_target"] == true {
 		t.Fatalf("the offered host: %d %v", code, out)
 	}
 	if code, out := p.do(t, "GET", "/api/tasks/"+task.ID+"/target", ""); code != 200 || offered(out) != "[]" {
 		t.Fatalf("suggestions behind the choice: %d %v", code, out)
+	}
+}
+
+// The preview, the activity, the API of the task and the refusal of a target name the rule
+// that covers it. A rule that goes away leaves the target to the person.
+func TestBlockedTargetNamesItsRule(t *testing.T) {
+	model := newStartModel(t, "")
+	p := newWaitPanel(t, t.TempDir(), 0, model)
+	const goal, why = "Find vulnerabilities in https://shop.example.com/. Report every finding with a proof that the developers can repeat.",
+		`The target in the goal, https://shop.example.com, is covered by the block rule domain_suffix "example.com" of the task.`
+	fields := map[string]any{"goal": goal, "intercept_rules": []map[string]any{{"enabled": true, "action": "block", "kind": "domain_suffix", "pattern": "example.com"}}}
+	check := func(what string, out map[string]any) {
+		t.Helper()
+		rule, _ := json.Marshal(out["rule"])
+		if out["waits"] != true || out["reason"] != noTargetBlocked || out["refused"] != "https://shop.example.com" || out["message"] != why ||
+			string(rule) != `{"global":false,"kind":"domain_suffix","pattern":"example.com"}` {
+			t.Fatalf("%s: %v", what, out)
+		}
+	}
+	raw, _ := json.Marshal(fields)
+	_, out := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
+	check("preview", out)
+	task, out := p.create(t, fields)
+	if got := fmt.Sprint(out["waiting_reason"]); out["awaiting_target"] != true || strings.Contains(got, "no target") {
+		t.Fatalf("created: %v", out)
+	}
+	if !strings.Contains(strings.ReplaceAll(p.activity(t, task), `\"`, `"`), why) {
+		t.Fatal("the activity does not name the rule")
+	}
+	_, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+	check("waiting task", out)
+	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"shop.example.com"}`); code != 409 || out["code"] != "target_blocked" ||
+		!strings.Contains(fmt.Sprint(out["error"]), `the block rule domain_suffix "example.com" of the task covers shop.example.com`) {
+		t.Fatalf("refusal: %d %v", code, out)
+	}
+	if _, err := p.m.pg.Exec("DELETE FROM task_intercept_rules WHERE task_id=$1", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", ""); out["waits"] != true || out["reason"] != "" || fmt.Sprint(out["suggestions"]) != "[map[target:https://shop.example.com]]" {
+		t.Fatalf("without the rule: %v", out)
+	}
+	if !task.awaitsTarget() {
+		t.Fatal("the task started by itself")
 	}
 }
 
@@ -564,16 +614,16 @@ func TestBlockRuleForms(t *testing.T) {
 	} {
 		block := []db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "block", Kind: c.kind, Pattern: c.pattern}}
 		for _, target := range []string{docsURL, docsURL + ":443", docsURL + "/"} {
-			if !s.blockedByRules("docs.example.org", target, block) {
+			if s.blockedByRules("docs.example.org", target, block) == nil {
 				t.Errorf("%s %s does not stop %s", c.kind, c.pattern, target)
 			}
 		}
-		if s.blockedByRules("shop.example.com", shopURL, block) {
+		if s.blockedByRules("shop.example.com", shopURL, block) != nil {
 			t.Errorf("%s %s stops the shop", c.kind, c.pattern)
 		}
 	}
 	for _, c := range []struct{ kind, pattern string }{{"exact_ip", "10.0.0.5"}, {"cidr", "10.0.0.0/24"}, {"exact_url", "http://10.0.0.5"}, {"exact_url", "http://10.0.0.5:80/"}} {
-		if !s.blockedByRules("10.0.0.5", "http://10.0.0.5:80", []db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "block", Kind: c.kind, Pattern: c.pattern}}) {
+		if s.blockedByRules("10.0.0.5", "http://10.0.0.5:80", []db.AssetInterceptRule{{ID: 1, Enabled: true, Action: "block", Kind: c.kind, Pattern: c.pattern}}) == nil {
 			t.Errorf("%s %s does not stop the address", c.kind, c.pattern)
 		}
 	}

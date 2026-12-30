@@ -70,6 +70,8 @@ export type CreateTaskForm = {
   confirmTarget: boolean;
   /** Start although no target could be read; otherwise such a task waits for one. */
   startWithoutTarget: boolean;
+  /** Use browser: agents of this task may drive the shared browser; off by default. */
+  useBrowser: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
@@ -144,6 +146,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   target: "",
   confirmTarget: false,
   startWithoutTarget: false,
+  useBrowser: false,
   credentials: [],
 };
 
@@ -162,11 +165,23 @@ function withForm(state: CreateTaskSheetState, patch: Partial<CreateTaskForm>): 
 // What a confirmed target was held against. A change of it asks again.
 const CONFIRMED_FIELDS = ["target", "description", "goal", "companyIDs", "interceptRules"] as const;
 
+// rewritesText reports a new description or goal. The list of uploaded files is no new
+// text, and neither is a change that comes with a target.
+function rewritesText(from: CreateTaskForm, to: CreateTaskForm, action: CreateTaskSheetAction): boolean {
+  if (action.type !== "templateApplied" && action.type !== "formFieldChanged") return false;
+  if (action.type === "formFieldChanged" && action.patch.target !== undefined) return false;
+  return from.description.trim() !== to.description.trim() || from.goal.trim() !== to.goal.trim();
+}
+
 export function createTaskSheetReducer(
   state: CreateTaskSheetState,
   action: CreateTaskSheetAction,
 ): CreateTaskSheetState {
   const next = reduceCreateTaskSheet(state, action);
+  if (rewritesText(state.form, next.form, action)) {
+    // The target was chosen for another text.
+    return withForm(next, { target: "", confirmTarget: false });
+  }
   if (next.form.confirmTarget && CONFIRMED_FIELDS.some((field) => next.form[field] !== state.form[field])) {
     return withForm(next, { confirmTarget: false });
   }

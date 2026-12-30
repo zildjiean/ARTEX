@@ -277,13 +277,31 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 
 	t.Run("entry the proxy cannot parse", func(t *testing.T) {
 		bad := newEgressGuardExportTask(t, pg, "egress-export-bad-"+sfx)
-		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','cidr','not-a-cidr','test')`, bad); err != nil {
-			t.Fatalf("insert rule: %v", err)
+		if _, err := pg.Exec(`INSERT INTO task_scope(task_id, kind, value, approved_by_operator) VALUES ($1,'cidr','not-a-cidr',true)`, bad); err != nil {
+			t.Fatalf("insert scope: %v", err)
 		}
 		got, err := ExportEgressGuardScope(pg, []int64{good, bad})
 		assertEmpty(t, got, err)
 		if err != nil && !strings.Contains(err.Error(), strconv.FormatInt(bad, 10)) {
 			t.Fatalf("error does not name the task: %v", err)
+		}
+	})
+
+	// An allow rule that cannot be read is left out and reported; the rest is exported.
+	t.Run("allow rule that cannot be read", func(t *testing.T) {
+		bad := newEgressGuardExportTask(t, pg, "egress-export-rule-"+sfx)
+		if _, err := pg.Assets().CreateTaskInterceptRule(bad, "allow", "cidr", "not-a-cidr", "test", true); err != nil {
+			t.Fatalf("insert rule: %v", err)
+		}
+		got, err := ExportEgressGuardScope(pg, []int64{good, bad})
+		if err != nil {
+			t.Fatalf("ExportEgressGuardScope: %v", err)
+		}
+		if len(got.Domains) != 1 || got.Domains[0] != okDom || len(got.CIDRs) != 0 {
+			t.Fatalf("export = %+v, want only %q", got, okDom)
+		}
+		if len(got.Skipped) != 1 || !strings.Contains(got.Skipped[0], "not-a-cidr") {
+			t.Fatalf("Skipped = %q, want the rule", got.Skipped)
 		}
 	})
 
@@ -305,7 +323,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 		if len(got.Domains) != 1 || got.Domains[0] != okDom {
 			t.Fatalf("Domains = %q, want only %q", got.Domains, okDom)
 		}
-		if len(got.Skipped) != 1 || !strings.Contains(got.Skipped[0], "not a hostname suffix") {
+		if len(got.Skipped) != 1 || !strings.Contains(got.Skipped[0], "cannot be read") {
 			t.Fatalf("Skipped = %q, want the rejected pattern", got.Skipped)
 		}
 		var buf bytes.Buffer

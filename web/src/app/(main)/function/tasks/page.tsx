@@ -48,6 +48,7 @@ import { toast } from "sonner";
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import { TaskBrowserField } from "@/components/task-browser";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
 import {
@@ -1372,7 +1373,7 @@ const TaskRow = React.memo(function TaskRow({
               href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
               className="mt-1 block max-w-48 whitespace-normal rounded-sm text-muted-foreground text-xs underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {t("No target could be read. Choose one to start the task.")}
+              {t("Choose the target to start the task.")}
             </Link>
           </>
         ) : (
@@ -1607,18 +1608,17 @@ function TaskPinAction({
   );
 }
 
-// The three-state icon is written as separate branches instead of a nested ternary: the repo's Biome baseline bans noNestedTernary.
-// WaitingTasksNote names the tasks that wait for a target on narrow screens, where the
-// status column is scrolled out of view.
+// WaitingTasksNote names the tasks that wait for a target above the table: up to 1440 pixels
+// the status column is out of view or below the column of the actions.
 function WaitingTasksNote({ tasks }: { tasks: Task[] }) {
   const waiting = tasks.filter((task) => task.awaiting_target);
   if (waiting.length === 0) return null;
   return (
-    <div className="mx-4 grid gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 text-xs lg:hidden dark:text-amber-200">
+    <div className="mx-4 grid gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 text-xs dark:text-amber-200">
       <div>
         <StatusBadge domain="task" value="awaiting_target" dot />
       </div>
-      <p>{t("No target could be read. Choose one to start the task.")}</p>
+      <p>{t("Choose the target to start the task.")}</p>
       <ul className="grid max-h-32 gap-1 overflow-y-auto">
         {waiting.map((task) => (
           <li key={task.id} className="min-w-0">
@@ -1635,6 +1635,7 @@ function WaitingTasksNote({ tasks }: { tasks: Task[] }) {
   );
 }
 
+// The three-state icon is written as separate branches instead of a nested ternary: the repo's Biome baseline bans noNestedTernary.
 function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
   if (pending) return <Loader2Icon className="animate-spin" />;
   if (action === "resume") return <PlayIcon />;
@@ -1654,17 +1655,26 @@ function TaskControlButton({
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task);
-  const shown = task.awaiting_target ? "resume" : action;
-  const label = shown === "resume" ? t("Resume task") : t("Pause task");
-  const blocked = task.awaiting_target
-    ? t("The task waits for a target; choose it on the task page")
-    : t("Cannot pause or resume in this state");
+  const label = action === "resume" || task.awaiting_target ? t("Resume task") : t("Pause task");
+  if (task.awaiting_target) {
+    // Not disabled, so that the keyboard reaches the reason.
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button size="icon" variant="ghost" aria-label={label} aria-disabled className="opacity-50">
+            {taskControlIcon(false, "resume")}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t("The task waits for a target; choose it on the task page")}</TooltipContent>
+      </Tooltip>
+    );
+  }
   return (
     <Button
       size="icon"
       variant="ghost"
       aria-label={label}
-      title={action ? label : blocked}
+      title={action ? label : t("Cannot pause or resume in this state")}
       disabled={disabled || !action || pending}
       onClick={async () => {
         if (!action) return;
@@ -1676,7 +1686,7 @@ function TaskControlButton({
         }
       }}
     >
-      {taskControlIcon(pending, shown)}
+      {taskControlIcon(pending, action)}
     </Button>
   );
 }
@@ -3633,6 +3643,7 @@ function CreateTaskSheet({
     target,
     confirmTarget,
     startWithoutTarget,
+    useBrowser,
     credentials,
   } = form;
   const { profiles, companies, workerMemoryProfiles } = state.options;
@@ -3756,6 +3767,7 @@ function CreateTaskSheet({
         workerMemoryProfile,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        useBrowser,
         turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: rules,
         target: target.trim(),
@@ -3919,6 +3931,7 @@ function CreateTaskSheet({
               />
               <TaskTargetField
                 {...targetPreview}
+                text={`${description.trim()}\n\n${goal.trim()}`}
                 choice={{ target, confirmTarget, startWithoutTarget }}
                 disabled={creating}
                 onChange={(patch) => dispatch({ type: "formFieldChanged", patch })}
@@ -4047,6 +4060,12 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
+
+            <TaskBrowserField
+              open={open}
+              checked={useBrowser}
+              onChange={(on) => dispatch({ type: "formFieldChanged", patch: { useBrowser: on } })}
+            />
 
             {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
             <Collapsible>

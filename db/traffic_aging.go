@@ -80,7 +80,7 @@ type AgingFacts struct {
 	Names []AgingName
 	// FindingTask is the task of each finding.
 	FindingTask map[int64]int64
-	// Bound are the ids of all exchanges that were copied as evidence.
+	// Bound are the ids of all exchanges that stay as evidence, see agingEvidence.
 	Bound map[string]bool
 	// Archiving is true while a task is being archived, restored or deleted.
 	Archiving bool
@@ -110,6 +110,19 @@ const agingAssetValues = `CROSS JOIN LATERAL (
 const agingFindingAssets = `SELECT f.id AS finding_id, f.task_id, x.value::bigint AS asset_id FROM findings f
     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(f.asset_ids)='array' THEN f.asset_ids ELSE '[]'::jsonb END) x(value)
     WHERE x.value ~ '^[0-9]{1,18}$'`
+
+// agingFindingExtra is what the structured steps and the pictures of finding f say (fork,
+// patches AM and AO).
+const agingFindingExtra = `(SELECT string_agg(v#>>'{}',E'\n') FROM xfinit_finding_steps x, jsonb_path_query(x.steps,'$[*].*') v WHERE x.finding_id=f.id),
+    (SELECT string_agg(concat_ws(E'\n',x.url,x.title),E'\n') FROM xfinit_finding_pictures x WHERE x.finding_id=f.id)`
+
+// agingEvidence are the ids of the exchanges that stay when the rest of their host is
+// deleted: those copied as evidence, and those that a step or a picture names, also a picture
+// that no finding has yet. They can name a request that is not bound, and then the store has
+// its only copy.
+const agingEvidence = `SELECT source_traffic_id FROM traffic_evidence_snapshots
+UNION SELECT btrim(v#>>'{}') FROM xfinit_finding_steps, jsonb_path_query(steps,'$[*].traffic_id') v
+UNION SELECT btrim(traffic_id) FROM xfinit_finding_pictures`
 
 const agingArchiving = `SELECT EXISTS(SELECT 1 FROM task_archives WHERE state IN ('archive_queued','archiving','restore_queued','restoring','delete_queued','deleting'))`
 
@@ -210,7 +223,7 @@ UNION ALL SELECT CASE WHEN s.task_id IS NOT NULL THEN 'task' ELSE 'chat' END, CO
 UNION ALL SELECT 'retest', x.finding_id, x.ended, x.kind, x.value FROM (
     SELECT q.finding_id, CASE WHEN q.status IN ('completed','failed','stopped') THEN COALESCE(q.finished_at,q.created_at) END AS ended, v.kind, v.value
     FROM finding_retests q JOIN findings f ON f.id=q.finding_id CROSS JOIN LATERAL (
-        SELECT 'text' AS kind, concat_ws(E'\n',q.notes,q.snapshot::text,q.summary,q.evidence,f.name,f.summary,f.evidence,f.report) AS value
+        SELECT 'text' AS kind, concat_ws(E'\n',q.notes,q.snapshot::text,q.summary,q.evidence,f.name,f.summary,f.evidence,f.report,` + agingFindingExtra + `) AS value
         UNION ALL SELECT 'task', f.task_id::text WHERE f.task_id IS NOT NULL) v) x WHERE x.ended IS NULL OR x.ended>$1
 UNION ALL SELECT 'trigger', id, NULL, 'operator', concat_ws(E'\n',interval_message,finding_message,goal_message,task_timeout_message,tool_call_message,task_create_message) FROM agent_triggers WHERE enabled
 UNION ALL SELECT 'rule', id, NULL, 'text', concat_ws(E'\n',name,note,matchers::text,actions::text) FROM traffic_rewrite_rules WHERE enabled
@@ -254,14 +267,16 @@ ON CONFLICT(key) DO UPDATE SET value=(settings.value::bigint+1)::text, updated_a
 // task writes by itself, sometimes many times a second, belongs in agingWorkMark: a call that a
 // rule or the model approved, a target that Turbo accepted, a goal, hint, login, constraint or
 // scope row of an agent. Where the writer is not known, it counts as a person.
+// A highest id alone is no mark: a lower one that is committed later would never be
+// seen, nor with the count when another one is deleted meanwhile.
 var agingMark = `SELECT concat_ws('/',
  (SELECT md5(COALESCE(string_agg(concat_ws(',',id,status,paused,queued,completed_at,deleted_at,company_id,parent_ref,exploration_id,hashtext(concat_ws(E'\n',name,description,goal))),';' ORDER BY id),'')) FROM tasks),
  (SELECT sum(hashtext(agent_triggers::text)) FROM (SELECT id,enabled,interval_message,finding_message,goal_message,task_timeout_message,tool_call_message,task_create_message FROM agent_triggers) agent_triggers),
  (SELECT sum(hashtext(x::text)) FROM (SELECT id,enabled,name,note,matchers,actions FROM traffic_rewrite_rules) x),
  (SELECT sum(hashtext(x::text)) FROM (SELECT id,enabled,name,note,matchers FROM traffic_tamper_hooks) x),
- (SELECT max(a.id) FROM tasks t CROSS JOIN LATERAL (SELECT max(id) AS id FROM activity WHERE exploration_id=t.exploration_id AND worker='user') a WHERE NOT ` + agingDone + `),
- (SELECT max(id) FROM conversation_activities WHERE kind='user'),
- (SELECT max(ordinal) FROM side_question_requests),
+ (SELECT concat_ws(',',sum(a.n),sum(a.ids),max(a.id)) FROM tasks t CROSS JOIN LATERAL (SELECT count(*) AS n, sum(id) AS ids, max(id) AS id FROM activity WHERE exploration_id=t.exploration_id AND worker='user') a WHERE NOT ` + agingDone + `),
+ (SELECT concat_ws(',',count(*),sum(id),max(id)) FROM conversation_activities WHERE kind='user'),
+ (SELECT concat_ws(',',count(*),sum(ordinal),max(ordinal)) FROM side_question_requests),
  (SELECT sum(hashtext(id||title)) FROM conversations),
  (SELECT sum(hashtext(n.id||n.payload::text)) FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id AND n.kind IN ('goal','hint') AND COALESCE(n.origin,'human')='human'),
  (SELECT sum(hashtext(concat_ws(E'\n',id,description,goal))) FROM explorations),
@@ -269,7 +284,7 @@ var agingMark = `SELECT concat_ws('/',
  ` + agingRows("task_constraints WHERE COALESCE(origin,'human')='human'") + `,` + agingRows("target_pins WHERE decided_by<>'turbo'") + `,` + agingRows("task_intercept_rules") + `,
  ` + agingRows("task_scope WHERE source='manual'") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope_operator") + `,` + agingRows("settings WHERE key='"+agingAssetsKey+"'") + `,` + agingRows("task_relations") + `,
  ` + agingRows("task_asset_links WHERE source='manual'") + `,` + agingRows("task_credentials WHERE source='user'") + `,` + agingRows("intercept_pending WHERE status='allowed' AND decided_by IN ('human','')") + `,
- ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,
+ ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,` + agingRows("xfinit_finding_steps") + `,` + agingRows("xfinit_finding_pictures") + `,
  ` + agingRows("traffic_aging_releases") + `,` + agingRows("traffic_aging_restarts") + `)`
 
 var agingWorkMark = `SELECT concat_ws('/',
@@ -386,7 +401,7 @@ UNION SELECT task_id, CASE kind WHEN 'cidr' THEN 'cidr' WHEN 'domain_suffix' THE
 	}
 
 	findings := map[int64]int{}
-	err = eachRow(ctx, tx, `SELECT f.id, COALESCE(f.task_id,0), concat_ws(E'\n',f.name,f.summary,f.evidence,f.report,f.counterevidence,f.verification_note,f.confidence_rationale)
+	err = eachRow(ctx, tx, `SELECT f.id, COALESCE(f.task_id,0), concat_ws(E'\n',f.name,f.summary,f.evidence,f.report,f.counterevidence,f.verification_note,f.confidence_rationale,`+agingFindingExtra+`)
 FROM findings f ORDER BY f.id`, func(rows *sql.Rows) error {
 		var x AgingFinding
 		if err := rows.Scan(&x.ID, &x.TaskID, &x.Text); err != nil {
@@ -473,7 +488,7 @@ JOIN assets a ON a.id=fa.asset_id `+agingAssetValues+` WHERE v.value<>''`, func(
 	}
 
 	f.Bound = map[string]bool{}
-	err = eachRow(ctx, tx, `SELECT DISTINCT source_traffic_id FROM traffic_evidence_snapshots`, func(rows *sql.Rows) error {
+	err = eachRow(ctx, tx, `SELECT id FROM (`+agingEvidence+`) e(id) WHERE id<>''`, func(rows *sql.Rows) error {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err

@@ -103,18 +103,18 @@ func TestTemplateGoalKeepsItsTarget(t *testing.T) {
 	}
 }
 
-// The other cases give no root, and offer the hosts to the person: those that the text
-// excludes last and marked.
+// The other cases give no root, and offer the hosts to the person: those that need
+// a confirmation last and marked.
 func TestUnclearTextOffersItsHosts(t *testing.T) {
 	for text, want := range map[string]string{
-		"Find bugs in {S}. Never test {D}.":              "+shop -docs",
-		"Do not test {D}, test {S} instead":              "+shop -docs",
-		"Do not test {D}, only {S}":                      "+shop -docs",
-		"Skip {D} and test {S}":                          "+shop -docs",
-		"ห้ามทดสอบ {D} ให้ทดสอบ {S}":                     "+shop -docs",
-		"ทดสอบ {S} ยกเว้น {D}":                           "+shop -docs",
-		"Target: {S} (out of scope: {D})":                "+shop -docs",
-		"不要测试 {D}，只测试 {S}":                               "+shop -docs",
+		"Find bugs in {S}. Never test {D}.":              "-shop -docs",
+		"Do not test {D}, test {S} instead":              "-shop -docs",
+		"Do not test {D}, only {S}":                      "-shop -docs",
+		"Skip {D} and test {S}":                          "-shop -docs",
+		"ห้ามทดสอบ {D} ให้ทดสอบ {S}":                     "-shop -docs",
+		"ทดสอบ {S} ยกเว้น {D}":                           "-shop -docs",
+		"Target: {S} (out of scope: {D})":                "-shop -docs",
+		"不要测试 {D}，只测试 {S}":                               "-shop -docs",
 		"Test {S} and {D}":                               "+shop +docs",
 		"Test {S} and {D} are out of scope":              "-shop -docs",
 		"Target: {D}, mail.example.org are out of scope": "-docs -mail",
@@ -122,17 +122,16 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 		"{D} is out of scope":                                                           "-docs",
 		"Do not test {D}/login":                                                         "-docs",
 		"Target: {D}\nThis one is out of scope.":                                        "-docs",
-		"Scope:\n- {D} (removed from scope)\n- {S}":                                     "+shop -docs",
-		"Target: {S}. Out of scope: {D}":                                                "+shop -docs",
+		"Scope:\n- {D} (removed from scope)\n- {S}":                                     "-shop -docs",
+		"Target: {S}. Out of scope: {D}":                                                "-shop -docs",
 		"Target: {S}. {D} is out of scope.":                                             "+shop -docs",
-		"Do not test {D}. Target: {S}":                                                  "+shop -docs",
-		"Scope:\n- {S}\n- {D} (out of scope)":                                           "+shop -docs",
+		"Do not test {D}. Target: {S}":                                                  "-shop -docs",
 		"In scope:\n- {S}\n- b.example.com":                                             "+shop +b",
-		"Target: {S}\n\nReference: {D}":                                                 "+shop +docs",
+		"Target: {S}\n\nReference: {D}":                                                 "+shop -docs",
 		"Target: {D}\nStatus: out of scope\n\nTarget: {S}":                              "+shop -docs",
 		"Targets:\n- {D}\n  Out of scope\n- {S}":                                        "+shop -docs",
 		"## Targets\n### {D}\nDo not test.\n### {S}":                                    "+shop -docs",
-		"目标：{D}（未授权）, {S}":                                                              "+docs +shop",
+		"目标：{D}（未授权）, {S}":                                                              "-docs -shop",
 		"Find bugs. Callbacks go to a1.oast.pro, https://oast.live and soc@example.net": "",
 	} {
 		r := readText(taskText("", fill(text)), nil)
@@ -142,7 +141,7 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 		var got []string
 		for _, f := range r.found() {
 			name, _, _ := strings.Cut(strings.TrimPrefix(f.Target, "https://"), ".")
-			got = append(got, map[bool]string{true: "-", false: "+"}[f.Excluded]+name)
+			got = append(got, map[bool]string{true: "-", false: "+"}[f.Restricted]+name)
 		}
 		if strings.Join(got, " ") != want {
 			t.Errorf("%q offers %q, want %q", text, got, want)

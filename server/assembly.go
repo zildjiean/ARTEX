@@ -136,19 +136,19 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
-				if browser != nil && isSharedBrowserMCP(m) {
+				if browser != nil && isSharedBrowserMCP(m) && browser.taskWants(browserRunInfo.TaskID) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue
 					}
 					var revoke func()
-					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+					dial, shared, revoke = browser.taskMCP(ctx, m, browserRunInfo, browserHolder)
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
 					if dial == nil {
-						// Explicit headed configuration or required-sandbox shared-browser
-						// preparation failed; do not fall back to the stock headless browser MCP.
+						// Headed or sandboxed and no shared browser, or nothing to guard it
+						// (taskMCP): no stock headless browser MCP instead.
 						continue
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
@@ -219,15 +219,23 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					ts = filterSharedBrowserTools(ts)
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				if shared && browser.cfg.CaptureTool != nil {
+					ts = append(ts, browser.cfg.CaptureTool(browserRunInfo, browserHolder, browserLabel))
+				}
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
 					tool := t
-					if shared {
+					if shared && t.Name() == captureEvidenceTool {
+						desc = t.Description() // a tool of the server, with its own gate
+					} else if shared {
 						desc += sharedBrowserToolNote
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
+						if browser.cfg.CaptureTool != nil && strings.HasSuffix(t.Name(), "browser_navigate") {
+							desc += captureEvidenceNote
+						}
+						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel, task: browserRunInfo.TaskID}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
 					allNames = append(allNames, t.Name())

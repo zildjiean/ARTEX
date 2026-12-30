@@ -25,6 +25,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/traffic"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // The shared browser.
@@ -91,6 +92,14 @@ type sharedBrowserConfig struct {
 	// TaskProxy creates a loopback browser proxy dedicated to one task. Nil
 	// keeps the previous static-proxy behavior (tests/operator-only setups).
 	TaskProxy func(taskID string) (*traffic.BrowserProxy, error)
+	// Unguarded reports that a task's browser would run without its block rules and
+	// its gate (browserUnguarded). Nil: never (tests).
+	Unguarded func() bool
+	// Task tells whether a task may use the browser (sharedbrowser_tasks.go).
+	// Nil allows every run (tests).
+	Task func(taskID int64) (sharedBrowserTask, bool)
+	// CaptureTool gives a run capture_evidence along with the browser tools.
+	CaptureTool func(ri agent.RunInfo, holder, label string) actool.CoreTool
 }
 
 // sbPage is one open tab as the server tracks it.
@@ -138,6 +147,13 @@ type SharedBrowserStatus struct {
 	Captcha      *sbCaptcha `json:"captcha,omitempty"`
 	Width        int        `json:"width"`
 	Height       int        `json:"height"`
+	// Task has the browser; WaitingTasks asked for it meanwhile, longest first.
+	Task         *SharedBrowserTaskRef  `json:"task,omitempty"`
+	WaitingTasks []SharedBrowserTaskRef `json:"waiting_tasks"`
+	// MCPReady: the browser MCP server exists and is enabled. Only in GET status.
+	MCPReady bool `json:"mcp_ready"`
+	// Unguarded: no task gets a browser (sharedBrowserUnguarded).
+	Unguarded bool `json:"unguarded,omitempty"`
 }
 
 // sharedBrowser owns the Chromium process, the DevTools connection, the
@@ -176,6 +192,8 @@ type sharedBrowser struct {
 	operator      bool
 	operatorSince time.Time
 	lease         sbLease
+	turn          sbTurn               // the task the browser was given to last
+	waits         map[int64]time.Time  // tasks that wait for it, since when
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
 }
@@ -345,6 +363,9 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--disable-component-update",
 		"--disable-sync",
 		"--disable-default-apps",
+		// Playwright's own launches pass these too. Without them Chromium asks for
+		// https first and shows a warning instead of a target that only has http.
+		"--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -440,6 +461,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 		if b.cfg.TaskProxy == nil {
 			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task proxy factory")
 		}
+	}
+	if taskID != "" && b.unguarded() {
+		return errors.New(sharedBrowserUnguarded)
 	}
 	if taskID == "" || b.cfg.TaskProxy == nil {
 		return b.Ensure(ctx, scope, proxy, caCertPath, holder)
@@ -1025,8 +1049,8 @@ func (b *sharedBrowser) refreshScreencast() {
 	})
 }
 
-// Status is the snapshot the live view renders.
-func (b *sharedBrowser) Status() SharedBrowserStatus {
+// snapshot is the state of the browser itself; Status adds the tasks.
+func (b *sharedBrowser) snapshot() SharedBrowserStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()

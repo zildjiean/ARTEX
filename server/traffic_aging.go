@@ -55,8 +55,15 @@ const (
 	// ARTEX was off for long. Nothing tells the two apart, so a person has to look.
 	agingClockGap  = 24 * time.Hour
 	agingClockNote = 10 * time.Minute // how often the time is written down
-	// agingPatience: after a longer wait for the lock of the evidence everything is read again.
+	// agingPatience: after a longer wait for the lock of the evidence everything is read again,
+	// and so it is when the whole check of a batch took longer, as with a slow database.
 	agingPatience = 2 * time.Second
+	// agingFreshCheck is how long a checked batch may wait for the lock of the recorder. After
+	// a longer wait it gives the lock back, and everything is checked again: PostgreSQL is
+	// never asked with that lock held, or a slow answer would stop the recorder too.
+	agingFreshCheck = 100 * time.Millisecond
+	// agingMaxWaits is how often in a row one batch may wait too long for a lock.
+	agingMaxWaits = 10
 	// agingMaxPlans is how many plans of one run may be made because something changed.
 	agingMaxPlans = 100
 )
@@ -67,6 +74,7 @@ const (
 	agingStopWindow  = "window"
 	agingStopArchive = "archive"
 	agingStopChanges = "changes" // the plan was out of date again and again
+	agingStopBusy    = "busy"    // the locks were taken again and again
 )
 
 type agingConfig struct {
@@ -287,7 +295,11 @@ type trafficAging struct {
 	phaseHook func(string)
 	// batchHook is called before each batch. For tests.
 	batchHook func()
-	grace     time.Duration
+	// stepHook is called when a plan is made ("planned"), before what it was made of is
+	// compared for a deletion ("checking"), and when that holds and nothing is deleted yet
+	// ("checked"). For tests.
+	stepHook func(string)
+	grace    time.Duration
 	// reuse is how long a plan counts while running work writes, as a multiple of the time
 	// it took. With 1 a run beside a busy task spends about half of its time on plans,
 	// however long one takes, instead of making one for every batch.
@@ -564,6 +576,12 @@ func agingHeldByTask(ctx context.Context, pg *db.DB, tr *traffic.Traffic, task i
 	return out, nil
 }
 
+func (a *trafficAging) step(s string) {
+	if a.stepHook != nil {
+		a.stepHook(s)
+	}
+}
+
 // run does one run and records it. manual runs ignore the daily window.
 func (a *trafficAging) run(ctx context.Context, manual bool) {
 	if !a.begin("run") {
@@ -622,6 +640,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 		plan = next
 		a.plans++
 		goodFor = time.Now().Add(time.Duration(a.reuse) * time.Since(start))
+		a.step("planned")
 		return nil
 	}
 	if err := refresh(); err != nil {
@@ -678,7 +697,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 		planErr = err
 		return err == nil && why == "" && plan.allows(t)
 	}
-	remove := func(t traffic.AgingTarget, _ []string, do func(keep map[string]bool) error) error {
+	remove := func(t traffic.AgingTarget, _ []string, do func(map[string]bool, func() (bool, error)) error) error {
 		if a.batchHook != nil {
 			a.batchHook()
 		}
@@ -688,12 +707,14 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				return err
 			}
 		}
-		for range 5 {
+		for tries, waits := 0, 0; tries < 5; {
+			began := time.Now()
 			if checked = (time.Time{}); stop() != "" {
 				return nil
 			}
 			stale, held, late := false, false, false
 			remake := refresh
+			a.step("checking")
 			// Read before the lock, which running tasks need too, and it reads large tables.
 			work, err := a.pg.TrafficAgingMark(ctx, nil, true)
 			if err != nil {
@@ -719,17 +740,28 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				if held = !stale && !plan.allows(t); stale || held {
 					return nil
 				}
-				newest, imported, err := tr.NewestOfHost(ctx, t.Host)
-				if err != nil || newest > t.UpTo || imported != plan.Hosts[t.Host].Imported {
-					return err // new traffic: the days start again
-				}
-				return do(plan.Bound)
+				asked := time.Now()
+				a.step("checked")
+				return do(plan.Bound, func() (bool, error) {
+					// The recorder no longer writes, but it may have kept the lock for long.
+					newest, imported, err := tr.NewestOfHost(ctx, t.Host)
+					if err != nil || newest > t.UpTo || imported != plan.Hosts[t.Host].Imported {
+						return false, err // new traffic: the days start again
+					}
+					late = time.Since(asked) > agingFreshCheck || time.Since(began) > a.patience
+					return !late, nil
+				})
 			})
 			if err == nil && held {
 				return a.pg.UnlistTrafficAging(ctx, t.Host) // it waits anew
 			}
 			if err == nil && late {
-				fresh = false // much may have happened during the wait
+				// Much may have happened during the wait, and what running tasks wrote counts too.
+				fresh, goodFor = false, time.Time{}
+				if waits++; waits == agingMaxWaits {
+					why = agingStopBusy
+					return nil
+				}
 				continue
 			}
 			if err != nil || !stale {
@@ -739,6 +771,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 				return err
 			}
 			fresh = true
+			tries++
 		}
 		// Something changes all the time. The hosts stay listed and wait for the next run.
 		why = agingStopChanges

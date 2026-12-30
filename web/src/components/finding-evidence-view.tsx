@@ -104,7 +104,7 @@ function FormattedEvidence({ evidence }: { evidence: ParsedEvidence }) {
   );
 }
 
-export function FindingEvidenceView({ finding }: { finding: Finding }) {
+export function FindingEvidenceView({ finding, action }: { finding: Finding; action?: React.ReactNode }) {
   const [raw, setRaw] = React.useState(false);
   const evidence = React.useMemo(() => parseFindingEvidence(finding.evidence), [finding.evidence]);
   return (
@@ -118,24 +118,27 @@ export function FindingEvidenceView({ finding }: { finding: Finding }) {
             </Badge>
           )}
         </div>
-        {evidence && (
-          <div className="flex items-center gap-1">
-            <Button type="button" size="sm" variant="outline" onClick={() => setRaw(!raw)}>
-              {raw ? <BookOpenIcon /> : <CodeIcon />}
-              {raw ? t("Formatted") : t("Raw")}
-            </Button>
-            <CopyButton
-              text={finding.evidence}
-              variant="ghost"
-              label={
-                <>
-                  {t("Copy")}
-                  <span className="sr-only"> {t("Evidence")}</span>
-                </>
-              }
-            />
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-1">
+          {action}
+          {evidence && (
+            <>
+              <Button type="button" size="sm" variant="outline" onClick={() => setRaw(!raw)}>
+                {raw ? <BookOpenIcon /> : <CodeIcon />}
+                {raw ? t("Formatted") : t("Raw")}
+              </Button>
+              <CopyButton
+                text={finding.evidence}
+                variant="ghost"
+                label={
+                  <>
+                    {t("Copy")}
+                    <span className="sr-only"> {t("Evidence")}</span>
+                  </>
+                }
+              />
+            </>
+          )}
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {evidence ? (

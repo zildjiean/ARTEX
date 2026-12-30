@@ -9,6 +9,7 @@ test("defaults to goal mode with web_api profile, coverage enabled, and turbo of
   assert.equal(initialCreateTaskSheetState.form.coverageProfile, "web_api");
   assert.equal(initialCreateTaskSheetState.form.coverageEnabled, true);
   assert.equal(initialCreateTaskSheetState.form.turbo, false);
+  assert.equal(initialCreateTaskSheetState.form.useBrowser, false);
 });
 
 test("switching to coverage mode forces coverageEnabled on; disabling coverage resets mode to goal", () => {
@@ -230,4 +231,27 @@ test("taskCreated clears the choice of the target", () => {
   ]);
   const { form } = reduce([{ type: "taskCreated", submitted: draft.form }], draft);
   assert.deepEqual([form.target, form.confirmTarget, form.startWithoutTarget], ["", false, false]);
+});
+
+test("a target that was chosen for one text does not stay for another", () => {
+  const chosen = reduce([
+    { type: "formFieldChanged", patch: { goal: "Test a.example.com or b.example.com." } },
+    { type: "formFieldChanged", patch: { target: "https://a.example.com" } },
+  ]);
+  const template = {
+    description: "",
+    goal: "Target: https://new.example.org",
+    categoryID: undefined,
+    interceptRules: [],
+  };
+  for (const [action, target] of [
+    [{ type: "formFieldChanged", patch: { goal: "Target: https://new.example.org" } }, ""],
+    [{ type: "formFieldChanged", patch: { description: "Only b.example.com." } }, ""],
+    [{ type: "templateApplied", template }, ""],
+    [{ type: "formFieldChanged", patch: { goal: "Test a.example.com or b.example.com.\n" } }, "https://a.example.com"],
+    [{ type: "formFieldChanged", patch: { name: "Shop" } }, "https://a.example.com"],
+    [{ type: "filesUploaded", manifestLines: ["- /a (1 B)"] }, "https://a.example.com"],
+  ]) {
+    assert.equal(reduce([action], chosen).form.target, target, JSON.stringify(action));
+  }
 });

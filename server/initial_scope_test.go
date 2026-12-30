@@ -314,7 +314,7 @@ func TestBlockedHostIsNoRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return g.s.blockedByRules(host, "https://"+host, block)
+		return g.s.blockedByRules(host, "https://"+host, block) != nil
 	}
 	if root == "" || blocked(host) {
 		t.Fatalf("root %q is blocked without a rule", root)

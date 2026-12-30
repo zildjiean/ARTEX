@@ -13,38 +13,45 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import {
   noTargetText,
+  onlySuggestion,
   refusalText,
   type TargetPreview,
   type TargetRefusal,
   type TargetSuggestion,
   targetRefusal,
 } from "@/lib/task-target";
+import { cn } from "@/lib/utils";
 
 const PREVIEW_DELAY_MS = 400;
 
 export type TargetPreviewInput = Parameters<typeof api.previewTaskTarget>[0];
 
-type PreviewState = { key: string; preview: TargetPreview | null; refusal: TargetRefusal | null };
+// typed: the answer is about a target in the field, not about the text.
+type PreviewState = { key: string; typed: boolean; preview: TargetPreview | null; refusal: TargetRefusal | null };
+
+const NO_PREVIEW: PreviewState = { key: "", typed: false, preview: null, refusal: null };
 
 // useTargetPreview asks the server what a task with this text and these rules would start
 // with. pending: the answer for the current input is not here yet. A failed request leaves
 // both answers empty; creating the task applies the same rules.
 export function useTargetPreview(input: TargetPreviewInput | null) {
   const key = input ? JSON.stringify(input) : "";
-  const [state, setState] = React.useState<PreviewState>({ key: "", preview: null, refusal: null });
+  const [state, setState] = React.useState<PreviewState>(NO_PREVIEW);
   React.useEffect(() => {
     if (!key) {
-      setState({ key: "", preview: null, refusal: null });
+      setState(NO_PREVIEW);
       return;
     }
     const ctl = new AbortController();
+    const asked = JSON.parse(key) as TargetPreviewInput;
+    const typed = Boolean(asked.target);
     const timer = setTimeout(() => {
-      api.previewTaskTarget(JSON.parse(key) as TargetPreviewInput, ctl.signal).then(
+      api.previewTaskTarget(asked, ctl.signal).then(
         (preview) => {
-          if (!ctl.signal.aborted) setState({ key, preview, refusal: null });
+          if (!ctl.signal.aborted) setState({ key, typed, preview, refusal: null });
         },
         (error) => {
-          if (!ctl.signal.aborted) setState({ key, preview: null, refusal: targetRefusal(error) });
+          if (!ctl.signal.aborted) setState({ key, typed, preview: null, refusal: targetRefusal(error) });
         },
       );
     }, PREVIEW_DELAY_MS);
@@ -53,8 +60,11 @@ export function useTargetPreview(input: TargetPreviewInput | null) {
       clearTimeout(timer);
     };
   }, [key]);
-  return { preview: state.preview, refusal: state.refusal, pending: key !== state.key };
+  return { preview: state.preview, refusal: state.refusal, typed: state.typed, pending: key !== state.key };
 }
+
+// REFUSAL_TEXT keeps the contrast of 4.5:1 on the amber boxes; text-destructive does not.
+export const REFUSAL_TEXT = "text-red-800 dark:text-red-300";
 
 // TargetSuggestions offers the hosts that the text names. A click only fills the field.
 export function TargetSuggestions({
@@ -76,7 +86,7 @@ export function TargetSuggestions({
         {suggestions.length === 1 ? t("Is this the target?") : t("Is one of these the target?")}
       </p>
       <ul aria-labelledby={id} className="flex flex-wrap gap-1.5">
-        {suggestions.map(({ target, excluded }) => (
+        {suggestions.map(({ target, restricted }) => (
           <li key={target} className="min-w-0 max-w-full">
             <Button
               type="button"
@@ -88,7 +98,9 @@ export function TargetSuggestions({
               onClick={() => onPick(target)}
             >
               <code className="break-all font-mono text-xs">{target}</code>
-              {excluded && <span className="text-destructive text-xs">{t("excluded in the text")}</span>}
+              {restricted && (
+                <span className={cn("text-xs", REFUSAL_TEXT)}>{t("restriction near it in the text")}</span>
+              )}
             </Button>
           </li>
         ))}
@@ -105,6 +117,8 @@ export function TaskTargetField({
   preview,
   refusal,
   pending,
+  typed,
+  text,
   choice,
   disabled,
   onChange,
@@ -112,6 +126,9 @@ export function TaskTargetField({
   preview: TargetPreview | null;
   refusal: TargetRefusal | null;
   pending: boolean;
+  typed: boolean;
+  /** The text of the task: the field is filled beforehand once per text. */
+  text: string;
   choice: TaskTargetChoice;
   disabled: boolean;
   onChange: (patch: Partial<TaskTargetChoice>) => void;
@@ -120,12 +137,22 @@ export function TaskTargetField({
   const { target, confirmTarget, startWithoutTarget } = choice;
   // The answer to a typed target has no suggestions; those of the text stay on screen.
   const [suggestions, setSuggestions] = React.useState<TargetSuggestion[]>([]);
+  const [filled, setFilled] = React.useState<{ text: string; target: string } | null>(null);
+  const ofText = preview !== null && !typed && !pending;
   React.useEffect(() => {
-    if (preview && target === "") setSuggestions(preview.suggestions ?? []);
-  }, [preview, target]);
-  // The field stays while it has text, also when the text of the task names a target by then.
+    if (!ofText || target !== "") return;
+    if (preview.suggestions) setSuggestions(preview.suggestions);
+    const only = preview.waits ? onlySuggestion(preview.suggestions ?? []) : "";
+    if (only === "" || startWithoutTarget || filled?.text === text) return;
+    setFilled({ text, target: only });
+    onChange({ target: only });
+  }, [ofText, preview, target, text, startWithoutTarget, filled, onChange]);
+  const prefilled = target !== "" && filled?.text === text && filled.target === target;
+  // The field stays while it has text, and until the answer about the text is here.
   const android = preview?.reason === "android" && target === "";
-  const choosing = !android && (target !== "" || refusal !== null || (preview !== null && preview.target === ""));
+  const choosing =
+    !android && (target !== "" || refusal !== null || (preview !== null && (typed || preview.target === "")));
+  const read = target === "" && typed ? null : preview;
   const confirming = refusal?.code === "target_confirm" || (confirmTarget && target !== "");
 
   if (!choosing) {
@@ -156,17 +183,20 @@ export function TaskTargetField({
       <div className="flex items-start gap-2 text-amber-900 text-sm dark:text-amber-200" role="status">
         {pending ? <Spinner className="mt-0.5 shrink-0" /> : <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />}
         <span className="min-w-0 break-words">
-          {preview?.target ? (
+          {read?.target ? (
             <>
               <span className="font-medium">{t("Target")}</span>{" "}
-              <code className="break-all font-mono text-xs">{preview.target}</code>
+              <code className="break-all font-mono text-xs">{read.target}</code>
             </>
           ) : (
-            <span className="font-medium">
-              {preview ? noTargetText(preview.reason) : t("The target below cannot be used yet.")}
+            <span className="font-medium">{read ? noTargetText(read) : t("The target below cannot be used yet.")}</span>
+          )}
+          {prefilled && (
+            <span className="block text-xs">
+              {t("The only suggestion, filled in for you. Check it: creating the task confirms it.")}
             </span>
           )}
-          {preview && !preview.target && !startWithoutTarget && (
+          {read && !read.target && !startWithoutTarget && (
             <span className="block text-xs">
               {t("Without a choice here the task is created but waits: no agent runs and no request goes out.")}
             </span>
@@ -194,7 +224,7 @@ export function TaskTargetField({
           aria-describedby={refusal ? `${id}-refusal` : undefined}
           onChange={(e) => onChange({ target: e.target.value })}
         />
-        <p id={`${id}-refusal`} role="alert" className="break-words text-destructive text-xs empty:hidden">
+        <p id={`${id}-refusal`} role="alert" className={cn("break-words text-xs empty:hidden", REFUSAL_TEXT)}>
           {refusal && refusalText(refusal)}
         </p>
       </div>

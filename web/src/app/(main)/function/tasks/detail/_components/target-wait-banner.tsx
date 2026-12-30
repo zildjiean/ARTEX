@@ -9,9 +9,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { refusalText, type TargetRefusal, type TargetSuggestion, targetRefusal } from "@/lib/task-target";
+import {
+  noTargetText,
+  onlySuggestion,
+  refusalText,
+  type TargetPreview,
+  type TargetRefusal,
+  targetRefusal,
+} from "@/lib/task-target";
+import { cn } from "@/lib/utils";
 
-import { TargetSuggestions } from "../../_components/task-target-field";
+import { REFUSAL_TEXT, TargetSuggestions } from "../../_components/task-target-field";
 
 // TargetWaitBanner ends the wait of a task without a target: a person names the target, or
 // starts the task without one. A host that the text excludes or that is outside the scope
@@ -21,15 +29,21 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
   const [target, setTarget] = React.useState("");
   const [refusal, setRefusal] = React.useState<TargetRefusal | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [suggestions, setSuggestions] = React.useState<TargetSuggestion[]>([]);
+  const [state, setState] = React.useState<TargetPreview | null>(null);
+  const input = React.useRef<HTMLInputElement>(null);
+  const suggestions = state?.suggestions ?? [];
+  const only = onlySuggestion(suggestions);
   React.useEffect(() => {
     const ctl = new AbortController();
-    api.taskTargetSuggestions(taskId, ctl.signal).then(
+    api.taskTargetState(taskId, ctl.signal).then(
       (found) => {
-        if (!ctl.signal.aborted) setSuggestions(found);
+        if (ctl.signal.aborted) return;
+        setState(found);
+        // Filled beforehand, so that one click confirms it. It never starts by itself.
+        setTarget((typed) => typed || onlySuggestion(found.suggestions ?? []));
       },
       () => {
-        // the field works without them
+        // the field works without it
       },
     );
     return () => ctl.abort();
@@ -49,6 +63,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
     } catch (error) {
       const refused = targetRefusal(error);
       setRefusal(refused);
+      if (refused) input.current?.focus(); // the button was disabled and lost the focus
       if (!refused) toast.error(t("Operation failed: {error}", { error: (error as Error).message }));
     } finally {
       setBusy(false);
@@ -67,10 +82,12 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
             {t("This task waits for a target")}
           </h2>
           <p className="text-xs">
-            {t(
-              "No target could be read, so no agent runs and no request goes out. Choose the target, or start the task without one.",
-            )}
+            {state?.reason && `${noTargetText(state)} `}
+            {t("No agent runs and no request goes out until you choose the target or start the task without one.")}
           </p>
+          {only !== "" && target === only && (
+            <p className="text-xs">{t("The only suggestion is filled in for you. Check it, then start.")}</p>
+          )}
         </div>
       </div>
       <TargetSuggestions
@@ -90,6 +107,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
         }}
       >
         <Input
+          ref={input}
           className="h-8 min-w-0 basis-full bg-background text-foreground sm:max-w-sm sm:flex-1 sm:basis-auto"
           aria-label={t("Target")}
           placeholder="https://shop.example.com"
@@ -97,7 +115,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           autoComplete="off"
           spellCheck={false}
           value={target}
-          disabled={busy}
+          readOnly={busy}
           aria-invalid={refusal !== null}
           aria-describedby={refusal ? `${id}-refusal` : undefined}
           onChange={(e) => {
@@ -118,7 +136,7 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           {t("Start without a target")}
         </Button>
       </form>
-      <div role="alert" className="flex flex-wrap items-center gap-2 text-destructive text-xs empty:hidden">
+      <div role="alert" className={cn("flex flex-wrap items-center gap-2 text-xs empty:hidden", REFUSAL_TEXT)}>
         {refusal && (
           <span id={`${id}-refusal`} className="min-w-0 break-words">
             {refusalText(refusal)}
@@ -127,7 +145,8 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
         {refusal?.code === "target_confirm" && (
           <Button
             size="sm"
-            variant="destructive"
+            variant="outline"
+            className="text-foreground"
             disabled={busy}
             onClick={() => void start({ target: target.trim(), confirmTarget: true })}
           >
