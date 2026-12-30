@@ -3261,7 +3261,7 @@
   "The target in the text is the LLM gateway of this installation.": "Target dalam teks adalah gateway LLM instalasi ini.",
   "The target is read from the text and rules of the task, and shown here before the start.": "Target dibaca dari teks dan aturan tugas, lalu ditampilkan di sini sebelum tugas dimulai.",
   "The task waits for a target; choose it on the task page": "Tugas menunggu target; pilih di halaman tugas",
-  "The text of the task excludes {target}.": "Teks tugas mengecualikan {target}.",
+  "The text of the task excludes {target} or may exclude it.": "Teks tugas mengecualikan {target} atau mungkin mengecualikannya.",
   "This task waits for a target": "Tugas ini menunggu target",
   "A block rule covers {target}. Change the rule first if this is the target.": "Aturan blokir mencakup {target}. Ubah aturannya dahulu jika ini targetnya.",
   "Waiting for a target": "Menunggu target",

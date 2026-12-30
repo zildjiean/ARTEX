@@ -79,6 +79,8 @@ type hostMention struct {
 	candidateEnd int
 }
 
+const subdomains = `sub-?\s?domains?|ซับ\s?โดเมน|โดเมนย่อย|子域名?|子網域`
+
 var (
 	reIPv6Token = regexp.MustCompile(`[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*`)
 	// reIPv6End matches the bracket, port and slash behind an address.
@@ -86,9 +88,14 @@ var (
 	reNameToken = regexp.MustCompile(`[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*`)
 	rePort      = regexp.MustCompile(`^:\d{1,5}\b`)
 	reNetBits   = regexp.MustCompile(`^/\d{1,3}\b`)
-	// reRangeEnd matches the rest of an IPv4 range: "-10.0.0.20", "-20".
-	reRangeEnd = regexp.MustCompile(`^(?:\s*[-–]\s*((?:\d{1,3}\.){3}\d{1,3})|-(\d{1,3}))\b`)
-	rePath     = regexp.MustCompile(`^/[^\s,;'"]*`)
+	// reRangeEnd matches the rest of an IPv4 range: "-10.0.0.20", " to 10.0.0.20", "-20".
+	reRangeEnd = regexp.MustCompile(`(?i)^(?:\s*(?:[-–—~～]|\.{2,3}|…|to|through|thru|until|ถึง|至|到)\s*((?:\d{1,3}\.){3}\d{1,3})|\s*[-–—]\s*(\d{1,3}))\b`)
+	// reSuffixBefore and reSuffixBehind match what makes a name stand for all below it:
+	// "*.example.org", ".example.org", "all subdomains of example.org", "example.org and all
+	// its subdomains".
+	reSuffixBefore = regexp.MustCompile(`(?i)(?:(?:^|[^\pL\pM\pN_-])\.|\*\.|(?:` + subdomains + `)\s*(?:of|under|below|in|ของ|ภายใต้|ใน)?\s*(?:the\s+)?(?:domain\s+)?)$`)
+	reSuffixBehind = regexp.MustCompile(`(?i)^[^\n` + hostMark + `]{0,40}(?:` + subdomains + `)`)
+	rePath         = regexp.MustCompile(`^/[^\s,;'"]*`)
 	// reOtherAddresses matches words that spare the addresses the text names itself: "the
 	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
 	reOtherAddresses = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
@@ -247,6 +254,11 @@ func hasAccent(label string) bool {
 
 func namesFile(host string) bool {
 	return looksLikeFileName(host) || pageSuffixes[host[strings.LastIndexByte(host, '.')+1:]]
+}
+
+// namesSuffix reports a mention that stands for all names below it.
+func (m *hostMention) namesSuffix(raw string) bool {
+	return m.wildcard || reSuffixBefore.MatchString(raw[max(0, m.start-60):m.start]) || reSuffixBehind.MatchString(firstBytes(raw[m.end:]))
 }
 
 // extendNetwork takes the rest of a network or a range into the mention of its

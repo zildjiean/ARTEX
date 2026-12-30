@@ -50,7 +50,7 @@ export function refusalText(refusal: TargetRefusal): string {
       return refusal.reasons
         .map((reason) =>
           reason === "excluded"
-            ? t("The text of the task excludes {target}.", { target })
+            ? t("The text of the task excludes {target} or may exclude it.", { target })
             : t("{target} is not in the scope of the task.", { target }),
         )
         .join(" ");

@@ -178,7 +178,7 @@ func TestInternationalNameKeepsTheList(t *testing.T) {
 								t.Errorf("%q with a rule for %s: root %q", text, rule, got)
 							}
 						}
-						if got := tableRoot(text); end != "" && got != "shop.example.com" || end == "" && got != "" {
+						if got := tableRoot(text); got != "" && (end == "" || got != "shop.example.com") {
 							t.Errorf("%q: root %q", text, got)
 						}
 					})
@@ -238,7 +238,7 @@ func TestInternationalNameLeavesTheNextHostExcluded(t *testing.T) {
 			}
 		}
 		asGoal(name+" is out of scope\ndocs.example.org belongs to a vendor\nTarget: shop.example.com", func(text string) {
-			if got := tableRoot(text); got != "shop.example.com" {
+			if got := tableRoot(text); got != "" {
 				t.Errorf("%q: root %q", text, got)
 			}
 		})

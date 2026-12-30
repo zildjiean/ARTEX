@@ -310,6 +310,11 @@ func TestChosenTargetIsChecked(t *testing.T) {
 		{"excluded", excluding, nil, "https://docs.example.org/", 409, "target_confirm", "[excluded]"},
 		{"outside the scope", noTargetGoal, []map[string]any{allow}, "shop.example.org", 409, "target_confirm", "[out_of_scope]"},
 		{"both", excluding, []map[string]any{allow}, "docs.example.org", 409, "target_confirm", "[excluded out_of_scope]"},
+		{"excluded on the line below", "Targets:\n- docs.example.org\n  Out of scope\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
+		{"an unknown word on the line below", "Targets:\n- docs.example.org\n  florbed\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
+		{"in an excluded range", "Test our servers. Out of scope: 192.0.2.1 to 192.0.2.9", nil, "192.0.2.5", 409, "target_confirm", "[excluded]"},
+		{"below an excluded suffix", "Test our sites. Out of scope: .example.org", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
+		{"one of two targets", "Targets: docs.example.org, shop.example.com", nil, "docs.example.org", 200, "", ""},
 		{"in the scope", noTargetGoal, []map[string]any{allow}, "shop.example.com", 200, "", ""},
 		{"an address", noTargetGoal, nil, "2001:db8::1", 200, "", ""},
 	} {

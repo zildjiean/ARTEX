@@ -3261,7 +3261,7 @@
   "The target in the text is the LLM gateway of this installation.": "文本中的目标是此安装的 LLM 网关。",
   "The target is read from the text and rules of the task, and shown here before the start.": "目标从任务文本和规则中读取，并在启动前显示在此处。",
   "The task waits for a target; choose it on the task page": "任务正在等待目标；请在任务页面选择",
-  "The text of the task excludes {target}.": "任务文本排除了 {target}。",
+  "The text of the task excludes {target} or may exclude it.": "任务文本排除了或可能排除了 {target}。",
   "This task waits for a target": "此任务正在等待目标",
   "A block rule covers {target}. Change the rule first if this is the target.": "拦截规则涵盖了 {target}。如果这就是目标，请先修改规则。",
   "Waiting for a target": "等待目标",

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,12 +56,11 @@ func TestClearTargetIsTheRoot(t *testing.T) {
 		"**Target:** {S}", "- Target: {S}", "## Target\n{S}", "[Targets]\n- {S}", "**เป้าหมาย / Scope**\n- {S}", "| เป้าหมาย | {S} |", "Target (production): {S}", "Target: [{S}]({S})",
 		"เป้าหมาย: ร้านค้า ({S})", "เป้าหมาย: ร้านค้า\nURL: {S}",
 		"เป้าหมาย: {S}\nยกเว้น: {D}", "ยกเว้น: {D}\nเป้าหมาย: {S}", "Target: {S}\nExcept: {D}", "Target: {S}\nOut of scope:\n- {D}\n- mail.example.org", "Out of scope:\n- {D}\n\nTarget: {S}",
-		"目标：{S}\n排除：{D}", "Target: {S}. Out of scope: {D}", "Target: {S}. {D} is out of scope.", "Do not test {D}. Target: {S}",
-		"Scope:\n- {S}\n- {D} (out of scope)", "In scope:\n- {S}\n- b.example.com\n\nOut of scope:\n- {D}",
+		"目标：{S}\n排除：{D}", "Target: {S}\nDo not test {D}", "## Target\n- {S}\n## Out of scope\n- {D}", "Target: {S}\nNo DoS\nOut of scope: {D}", "Yearly test of the shop.\n\nTarget: {S}\n\nReport in English.\n\nExclude: {D}",
 		"Target: {S}, not /admin", "Target: {S} (except /pay and /cart)", "เป้าหมาย: {S} ยกเว้น /admin", "Target: {S}\nDo not test {S}/admin",
 		"Target: {S} (other assets found during the recon are out of scope, do not test them)", "Target: {S}. Do not test other hosts.", "目标：{S}（其他资产不在范围内，禁止测试）",
 		"Target: {S}, no denial of service", "Target: {S}. Do not delete data.", "Target: {S}\nDo not leave the scope", "เป้าหมาย: {S}\nห้ามทดสอบนอกขอบเขต",
-		"Target: {S}\nห้ามทำ DoS\nห้ามทดสอบตอนกลางคืน\nReference: {D}", "Contact soc@example.org. Test {S}",
+		"Contact soc@example.org. Test {S}",
 	} {
 		asGoal(fill(text), func(text string) {
 			if got := rootOf(text); got != shopURL+":443" {
@@ -68,10 +68,7 @@ func TestClearTargetIsTheRoot(t *testing.T) {
 			}
 		})
 	}
-	// With several labelled targets the first one that nothing speaks against.
 	for text, want := range map[string]string{
-		"เป้าหมาย: https://a.example.com และ https://b.example.com":         "https://a.example.com:443",
-		"Target: {D} is not in scope any more\n\nTarget: {S}":               shopURL + ":443",
 		"Target: http://192.0.2.10:8080/app":                                "http://192.0.2.10:8080",
 		"เป้าหมาย: <https://www.shop.example.com:8443/a?b=1> และ subdomain": "https://www.shop.example.com:8443",
 	} {
@@ -96,8 +93,6 @@ func TestTemplateGoalKeepsItsTarget(t *testing.T) {
 		for _, head := range []string{
 			"เป้าหมาย: {A} และทุก subdomain ของ shop.example.com (asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
 			"เป้าหมาย: {A} และทุก subdomain ของ <shop.example.com> (เฉพาะ host ที่ระบุใน Target และ subdomain; asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
-			"Target: {A} and all subdomains of shop.example.com (other assets found during recon go to the ledger as out of scope, do not test).",
-			"目标：{A} 以及 shop.example.com 的所有子域名（其他资产记录为范围外，禁止测试）。",
 		} {
 			for _, description := range []string{"", "Example shop, yearly test", "ทดสอบเจาะระบบเว็บไซต์ร้านค้า"} {
 				if got := rootOf(taskText(description, strings.ReplaceAll(head, "{A}", addr)+rest)); got != want {
@@ -124,10 +119,20 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 		"Test {S} and {D} are out of scope":              "-shop -docs",
 		"Target: {D}, mail.example.org are out of scope": "-docs -mail",
 		"เป้าหมาย: {D} งดทดสอบ\nเป้าหมาย: {S}\n{S} หยุดก่อน": "-docs -shop",
-		"{D} is out of scope":                       "-docs",
-		"Do not test {D}/login":                     "-docs",
-		"Target: {D}\nThis one is out of scope.":    "-docs",
-		"Scope:\n- {D} (removed from scope)\n- {S}": "+shop -docs",
+		"{D} is out of scope":                                                           "-docs",
+		"Do not test {D}/login":                                                         "-docs",
+		"Target: {D}\nThis one is out of scope.":                                        "-docs",
+		"Scope:\n- {D} (removed from scope)\n- {S}":                                     "+shop -docs",
+		"Target: {S}. Out of scope: {D}":                                                "+shop -docs",
+		"Target: {S}. {D} is out of scope.":                                             "+shop -docs",
+		"Do not test {D}. Target: {S}":                                                  "+shop -docs",
+		"Scope:\n- {S}\n- {D} (out of scope)":                                           "+shop -docs",
+		"In scope:\n- {S}\n- b.example.com":                                             "+shop +b",
+		"Target: {S}\n\nReference: {D}":                                                 "+shop +docs",
+		"Target: {D}\nStatus: out of scope\n\nTarget: {S}":                              "+shop -docs",
+		"Targets:\n- {D}\n  Out of scope\n- {S}":                                        "+shop -docs",
+		"## Targets\n### {D}\nDo not test.\n### {S}":                                    "+shop -docs",
+		"目标：{D}（未授权）, {S}":                                                              "+docs +shop",
 		"Find bugs. Callbacks go to a1.oast.pro, https://oast.live and soc@example.net": "",
 	} {
 		r := readText(taskText("", fill(text)), nil)
@@ -145,18 +150,24 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 	}
 }
 
-// A labelled target keeps its root, whatever rules and excluded hosts follow.
+// A target keeps its root when rules that restrict no host follow, and when a list of
+// excluded hosts stands on its own.
 func TestLabelledTargetKeepsItsRoot(t *testing.T) {
 	heads := []string{"เป้าหมาย: {S}", "เป้าหมาย {S}", "เป้าหมายคือ {S}", "เป้าหมายการทดสอบ: {S}", "ขอบเขต: {S}", "Target: {S}", "Target URL: {S}", "**Target:** {S}", "- Target: {S}", "The target is {S}",
 		"Scope: {S}", "In scope:\n- {S}", "Targets:\n1. {S}", "## Target\n{S}", "Web test\nเป้าหมาย: {S}", "เป้าหมาย:\n{S}", "Target: [{S}]({S})", "Target: `{S}`",
 		"เป้าหมาย: ระบบจองคิว {S}", "เป้าหมาย: ร้านค้า ({S})", "เป้าหมาย: ร้านค้า\nURL: {S}", "[เป้าหมาย] {S}", "ทดสอบเจาะระบบ เป้าหมาย: {S}", "| เป้าหมาย | {S} |", "Target (production): {S}", "Target application: the shop at {S}"}
 	rules := []string{"ห้ามทำ DoS", "ห้าม brute force รหัสผ่าน", "ห้ามลบหรือแก้ไขข้อมูล", "ห้ามทำให้ระบบล่ม", "ห้ามทดสอบตอนกลางคืน", "ห้ามทดสอบระบบอื่นที่ไม่เกี่ยวข้อง", "ไม่ทำลายข้อมูล",
 		"Do not run DoS", "Never delete production data", "No social engineering", "Avoid crashing the server", "Do not test at night", "No testing between 9 and 17", "Do not leave the scope",
-		"DoS is out of scope", "Do not use the docs at {D}"}
-	joins := []string{"\n{1}", "\n\nข้อห้าม:\n- {1}\n- {2}", "\nRules:\n1. {1}\n2. {2}\n", "\n{1}\nห้ามทดสอบ:\n- {D}", "\n{1}\n\nOut of scope:\n{D}\nhttps://b.example.net", "\n{1}\nหลีกเลี่ยง {D}"}
+		"DoS is out of scope"}
+	joins := []string{"\n{1}", "\n\nข้อห้าม:\n- {1}\n- {2}", "\nRules:\n1. {1}\n2. {2}\n"}
+	lists := []string{"\n\n{1}\n\nห้ามทดสอบ:\n- {D}", "\n\n{1}\n\nOut of scope:\n{D}\nhttps://b.example.net", "\nยกเว้น: {D}\n\n{1}"}
+	described := regexp.MustCompile(`ร้านค้า|ระบบ|application|\]\(`) // more than a label and a host
 	for _, head := range heads {
 		for i, rule := range rules {
-			for _, join := range joins {
+			for _, join := range append(joins, lists...) {
+				if strings.Contains(join, "{D}") && described.MatchString(head) {
+					continue
+				}
 				if text := fill(fill(head+join, "{1}", rule, "{2}", rules[(i+1)%len(rules)])); rootOf(text) != shopURL+":443" {
 					t.Errorf("%q: root %q", text, rootOf(text))
 				}
@@ -201,8 +212,8 @@ func TestAllowRuleAndText(t *testing.T) {
 		{"Test our shop", []string{shopURL}, shopURL + ":443"}, // the text names no host
 		{"Test {S}", []string{shopURL}, shopURL + ":443"},
 		{"Test shop.example.com", []string{"https://www.shop.example.com"}, "https://www.shop.example.com:443"},
-		{"Target: {S}\nTarget: {D}", []string{docsURL}, docsURL + ":443"},
-		{"เป้าหมาย: {S} และ {D}", []string{docsURL}, docsURL + ":443"},
+		{"Target: {S}\nTarget: {D}", []string{docsURL}, ""},
+		{"เป้าหมาย: {S} และ {D}", []string{docsURL}, ""},
 		{"Target: {S}\nDo not test {D}", []string{docsURL, shopURL}, shopURL + ":443"},
 		// contradictions
 		{"Target: {S}\nDo not test {D}", []string{docsURL}, ""},

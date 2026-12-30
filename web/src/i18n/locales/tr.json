@@ -3261,7 +3261,7 @@
   "The target in the text is the LLM gateway of this installation.": "Metindeki hedef bu kurulumun LLM ağ geçididir.",
   "The target is read from the text and rules of the task, and shown here before the start.": "Hedef, görevin metninden ve kurallarından okunur ve başlamadan önce burada gösterilir.",
   "The task waits for a target; choose it on the task page": "Görev bir hedef bekliyor; görev sayfasında seçin",
-  "The text of the task excludes {target}.": "Görevin metni {target} hedefini hariç tutuyor.",
+  "The text of the task excludes {target} or may exclude it.": "Görevin metni {target} hedefini hariç tutuyor veya tutuyor olabilir.",
   "This task waits for a target": "Bu görev bir hedef bekliyor",
   "A block rule covers {target}. Change the rule first if this is the target.": "Bir engelleme kuralı {target} hedefini kapsıyor. Hedef buysa önce kuralı değiştirin.",
   "Waiting for a target": "Hedef bekleniyor",

@@ -3261,7 +3261,7 @@
   "The target in the text is the LLM gateway of this installation.": "La cible du texte est la passerelle LLM de cette installation.",
   "The target is read from the text and rules of the task, and shown here before the start.": "La cible est lue dans le texte et les règles de la tâche, et affichée ici avant le démarrage.",
   "The task waits for a target; choose it on the task page": "La tâche attend une cible ; choisissez-la sur la page de la tâche",
-  "The text of the task excludes {target}.": "Le texte de la tâche exclut {target}.",
+  "The text of the task excludes {target} or may exclude it.": "Le texte de la tâche exclut {target} ou pourrait l’exclure.",
   "This task waits for a target": "Cette tâche attend une cible",
   "A block rule covers {target}. Change the rule first if this is the target.": "Une règle de blocage couvre {target}. Modifiez d'abord la règle si c'est bien la cible.",
   "Waiting for a target": "En attente d'une cible",

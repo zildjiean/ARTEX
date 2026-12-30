@@ -107,7 +107,7 @@ func newStartModel(t *testing.T, page string) *startModel {
 func TestStartContactsNothing(t *testing.T) {
 	const real = "เป้าหมาย: http://shop.example.com/\n\nข้อห้าม:\n- ห้ามทำ DoS\n- ห้ามลบหรือแก้ไขข้อมูล\n\nห้ามทดสอบ:\n- http://docs.example.org/"
 	const unclear = "Give http://docs.example.org/ a miss, we do not own it. The shop at http://shop.example.com/ is ours."
-	const plain = "Target: http://shop.example.com/\n\nRead http://docs.example.org/ as well and report every finding with a proof."
+	const plain = "Target: http://shop.example.com/\n\nLog in with the test account and report every finding with a proof."
 	for _, c := range []struct {
 		name, goal  string
 		gate, turbo bool

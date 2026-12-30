@@ -205,7 +205,7 @@ func TestRuleAndTextNameTheTarget(t *testing.T) {
 		want string
 	}{
 		{"Test 10.0.0.5. Do not scan 10.0.0.0/24", allowRule("exact_ip", "10.0.0.5"), ""},
-		{"Target: 10.0.0.5. Do not scan 10.0.1.0/24", allowRule("exact_ip", "10.0.0.5"), "http://10.0.0.5:80"},
+		{"Target: 10.0.0.5\nDo not scan 10.0.1.0/24", allowRule("exact_ip", "10.0.0.5"), "http://10.0.0.5:80"},
 		{"Test http://juiceshop:3000.", allowRule("exact_url", "http://juiceshop:3000"), "http://juiceshop:3000"},
 		{"Test the shop. Do not scan 10.0.0.0/24", allowRule("exact_ip", "10.0.0.5"), ""},
 		{"Target: 10.0.0.5. 10.0.0.5 is out of scope", allowRule("exact_ip", "10.0.0.5"), ""},

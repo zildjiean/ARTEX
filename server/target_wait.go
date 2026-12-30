@@ -201,7 +201,7 @@ func (s *Server) checkTarget(c *chosenTarget, text string, block []db.AssetInter
 	}
 	var reasons, why []string
 	if textExcludes(text, c) {
-		reasons, why = append(reasons, confirmExcluded), append(why, "the description or goal excludes "+c.host)
+		reasons, why = append(reasons, confirmExcluded), append(why, "the description or goal excludes or may exclude "+c.host)
 	}
 	if len(domains)+len(cidrs) > 0 && !inScope(c.host, domains, cidrs) {
 		reasons, why = append(reasons, confirmScope), append(why, c.host+" is not in the scope of the task")
@@ -212,13 +212,13 @@ func (s *Server) checkTarget(c *chosenTarget, text string, block []db.AssetInter
 	return len(reasons) > 0, nil
 }
 
-// textExcludes reports whether the text takes the target out.
+// textExcludes reports whether the text takes the target out, or may do so.
 func textExcludes(text string, c *chosenTarget) bool {
 	var page *url.URL
 	if hasPage(c.url) {
 		page = c.url
 	}
-	return readText(text, []ruleTarget{{host: c.host}}).excludes(c.host, page)
+	return readText(text, []ruleTarget{{host: c.host}}).needsConfirmation(c.host, page)
 }
 
 func inScope(host string, domains, cidrs []string) bool {
@@ -240,7 +240,7 @@ func inScope(host string, domains, cidrs []string) bool {
 func targetNote(c *chosenTarget, text string) string {
 	note := "\n\nTarget (chosen by the operator): " + c.url.String()
 	if textExcludes(text, c) {
-		note += "\nThe operator confirmed this target although the text above excludes it."
+		note += "\nThe operator confirmed this target although the text above excludes or may exclude it."
 	}
 	return note
 }

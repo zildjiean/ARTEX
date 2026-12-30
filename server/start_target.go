@@ -16,14 +16,13 @@ import (
 // make the first request, under the gate of the task. The text still gives the root
 // asset, but only in a clear case:
 //
-//   - a target label stands right before the host or above its list, or the host is the
-//     only one of the text, and
+//   - the text has one of the plain forms of plainTargets, and
 //   - no restriction stands anywhere where it could speak of that host.
 //
-// Which host a sentence means is not worked out: any restriction in the sentence of the
-// host, above its list or right below it is enough for no root. The task then waits, and
-// a person picks one of the hosts found (target_wait.go). So a wording that is not
-// understood costs a click, not a test on an excluded host.
+// In every other case the task waits, and a person picks one of the hosts found
+// (target_wait.go). So a wording that is not understood costs a click, not a test on an
+// excluded host. The words of a restriction only matter when the text names one host, and
+// to mark the hosts that are offered.
 
 // startFingerprint reports whether the server may fetch the first URL of the
 // text at start (ARTEX_START_FINGERPRINT=on). Even then a text with any sign of
@@ -44,6 +43,10 @@ const (
 	hostMark = "\x01" // fills the place of a host while the words around it are read
 )
 
+// newlines makes every end of a line the same, and drops what cannot be seen.
+var newlines = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\u2060", "", "\ufeff", "", "\u00ad", "",
+	"\r\n", "\n", "\r", "\n", "\v", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n", "\u00a0", " ")
+
 // rootText returns what the root of a task with this text is seeded from, "" for none.
 // rules are the targets of the operator's exact allow rules.
 func rootText(text string, rules ...ruleTarget) string { return readText(text, rules).root(rules) }
@@ -53,9 +56,12 @@ func rootText(text string, rules ...ruleTarget) string { return readText(text, r
 // text: a rule for a host that the text restricts, or rules that leave out the target of
 // the text, contradict it, and a contradiction gives no root.
 func (r *textReading) root(rules []ruleTarget) string {
+	if r.ranges {
+		return "" // the host may be in it
+	}
 	var clear []*hostReading
 	for _, h := range r.hosts {
-		if (h.labelled || len(r.hosts) == 1) && r.free(h.host) && !r.coversPage(h.host, h.page) {
+		if slices.Contains(r.plain, h.host) && r.free(h.host) && !r.coversPage(h.host, h.page) {
 			clear = append(clear, h)
 		}
 	}
@@ -80,18 +86,14 @@ func sameSite(a, b string) bool {
 	return strings.TrimPrefix(a, "www.") == strings.TrimPrefix(b, "www.")
 }
 
-// sameDomain reports mentions of one host and its parent domains only: "https://www.example.com
-// and all subdomains of example.com".
-func sameDomain(mentions []hostMention) bool {
-	host := "." + mentions[0].names[0]
-	return !slices.ContainsFunc(mentions, func(m hostMention) bool { return !strings.HasSuffix(host, "."+m.names[0]) })
-}
-
 // textReading is what a text says about the hosts in it.
 type textReading struct {
 	hosts  []*hostReading // by their first mention
 	byName map[string]*hostReading
+	plain  []string // the targets of a text in a plain form
+	ranges bool     // it holds a range of hosts that is not read
 	wide   []wideExclusion
+	near   []wideExclusion       // the same behind a text that is not understood
 	pages  map[string][]*url.URL // the excluded pages of a host
 }
 
@@ -100,9 +102,9 @@ type hostReading struct {
 	host     string
 	target   *targetCandidate // its first mention outside a restriction, nil if the text alone cannot name it
 	page     *url.URL         // the page of that mention
-	labelled bool             // a target label names it
 	spoken   bool             // it is named other than by an excluded page
 	doubt    bool             // a restriction stands where it can speak of the host
+	unclear  bool             // so does a text that is not understood
 	excluded bool             // doubt, and the wording does not show that another host is meant
 }
 
@@ -135,20 +137,34 @@ func (r *textReading) free(host string) bool {
 	if h := r.byName[host]; h != nil && (h.doubt || !h.spoken) {
 		return false
 	}
+	// "www.example.com" and "example.com" are one site.
+	if h := r.byName[twin(host)]; h != nil && h.doubt {
+		return false
+	}
 	return !r.excludesWider(host)
+}
+
+func twin(host string) string {
+	if bare, ok := strings.CutPrefix(host, "www."); ok {
+		return bare
+	}
+	return "www." + host
+}
+
+func (w wideExclusion) covers(host string) bool {
+	if w.parent != "" {
+		return host == w.parent || strings.HasSuffix(host, "."+w.parent)
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && w.first.Compare(addr) <= 0 && addr.Compare(w.last) <= 0
 }
 
 // excludesWider reports whether a restriction on something wider covers the host: a
 // wildcard, a network, or a parent domain when the text does not name the host itself.
 func (r *textReading) excludesWider(host string) bool {
 	h := r.byName[host]
-	addr, err := netip.ParseAddr(host)
-	if slices.ContainsFunc(r.wide, func(w wideExclusion) bool {
-		if w.parent != "" {
-			return host == w.parent || strings.HasSuffix(host, "."+w.parent)
-		}
-		return err == nil && w.first.Compare(addr) <= 0 && addr.Compare(w.last) <= 0 && !(w.others && h != nil && !h.doubt)
-	}) {
+	_, err := netip.ParseAddr(host)
+	if slices.ContainsFunc(r.wide, func(w wideExclusion) bool { return w.covers(host) && !(w.others && h != nil && !h.doubt) }) {
 		return true
 	}
 	if h != nil || err == nil || len(host) > 253 {
@@ -171,6 +187,14 @@ func (r *textReading) coversPage(host string, page *url.URL) bool {
 func (r *textReading) excludes(host string, page *url.URL) bool {
 	h := r.byName[host]
 	return h != nil && (h.excluded || !h.spoken) || r.excludesWider(host) || r.coversPage(host, page)
+}
+
+// needsConfirmation reports whether a person who picks the host has to confirm it: the text
+// excludes it, or holds something near it that may.
+func (r *textReading) needsConfirmation(host string, page *url.URL) bool {
+	h := r.byName[host]
+	return r.excludes(host, page) || !r.free(host) || h != nil && h.unclear || r.ranges ||
+		slices.ContainsFunc(r.near, func(w wideExclusion) bool { return w.covers(host) })
 }
 
 // The signs of a restriction. "*" ends a stem.
@@ -259,10 +283,9 @@ var (
 	// reLabel matches text that ends by labelling the host after it, or a heading that
 	// labels the list below it. The label starts a line or a part of one.
 	reLabel = regexp.MustCompile(labelStart + `(?:` + labelRest + `)*$`)
-	// reLabelColon matches a label with a colon behind other words: "Web test, no hurry, target: ".
-	reLabelColon = regexp.MustCompile(`(?i)[^\pL\pM]` + labelWords + `\s*[*_]*[:：=][\s*_"'\[(<` + "`" + `]*$`)
-	// reDescribed is the same with a description behind the colon: "Target: the shop (".
-	reDescribed = regexp.MustCompile(labelStart + `(?:` + labelRest + `)*(?:[:：=][^\n` + hostMark + `]*|\([^()\n]*\)\s*[:：]\s*)$`)
+
+	// reField is the name of a field of the entry above: "Status: out of scope".
+	reField = regexp.MustCompile(`(?i)^[\s*_•–-]*(?:status|state|note|remark|สถานะ|หมายเหตุ|状态|备注)[\s*_]*[:：]`)
 
 	// Three kinds of words restrict something, but none of the hosts beside them. They are
 	// not read at all.
@@ -272,8 +295,8 @@ var (
 	// "no denial of service", "without a login"
 	reAction = regexp.MustCompile(`(?i)(?:\b(?:do\s+not|don['’]?t|never|no|avoid|without)|ห้าม|อย่า|ไม่|งด|不要|禁止)\s*(?:(?:run|perform|do|use|any|launch|attempt|cause|valid|an?|ทำการ|ทำ|ใช้|ยิง|การโจมตีแบบ|โจมตีแบบ|进行)\s*)*` +
 		`(?:d?dos\b(?:\s*/\s*d?dos\b)?|denial[\s-]of[\s-]service|brute[\s-]?force|social\s+engineering|phishing|rate[\s-]limit(?:s|ing)?|login\b|credentials?|authentication|account\b)(?:\s+attacks?\b)?`)
-	// "record one row as evidence and stop." ends the work, not the test of a host.
-	reThenStop = regexp.MustCompile(`(?i)\b(?:and|then)\s+stop\b[ \t]*(?:[.\n]|$)`)
+	// "; record one row as evidence and stop." ends the work, not the test of a host.
+	reThenStop = regexp.MustCompile(`(?i)(?:^|[;,.\n]\s*)(?:record|save|store)\s+(?:one|an?|the|\d+)\s+(?:\w+\s+){1,4}((?:and|then)\s+stop)\b[ \t]*(?:[.\n]|$)`)
 	// "do not leave the scope", "ห้ามทดสอบนอกขอบเขต"
 	reStayInside = regexp.MustCompile(`(?i)(?:\b(?:do\s+not|don['’]?t|never|no)|ห้าม|อย่า|ไม่)\s*(?:(?:` + testWords + `|go|ทำ|ออก|ไป|อะไร|anything|ระบบ|เว็บ)\s*)*(?:(?:leave|exceed|out\s+of|outside(?:\s+of)?|beyond)\s+(?:the\s+|this\s+)?scope\b|(?:ที่)?(?:อยู่)?นอก(?:เหนือ)?(?:จาก)?\s*(?:ขอบเขต|scope|เป้าหมาย))|\bstay\s+(?:with)?in\s+(?:the\s+)?scope\b`)
 	// "not /admin", "ยกเว้น /pay and /cart", at the end of its part of the line
@@ -339,7 +362,7 @@ func blankHarmless(text string) string {
 		return m[0], m[1]
 	}
 	blank(reAction, action)
-	blank(reThenStop, func(_ string, m []int) (from, to int) { return m[0], m[1] - 1 })
+	blank(reThenStop, func(_ string, m []int) (from, to int) { return m[2], m[3] })
 	blank(reStayInside, action)
 	blank(reOtherHosts, func(text string, m []int) (from, to int) {
 		// "docs.example.org, other hosts are out of scope" and "other hosts such as
@@ -363,6 +386,7 @@ func blankHarmless(text string) string {
 // aboutHosts reports whether a sentence without a host speaks of the hosts before it:
 // "This one is out of scope", "ห้ามทดสอบ".
 func aboutHosts(s string) bool {
+	s = reField.ReplaceAllString(s, "")
 	return !strings.ContainsFunc(reOutWords.ReplaceAllString(s, ""), unicode.IsLetter) ||
 		rePointer.MatchString(s) && !reActionWords.MatchString(s)
 }
@@ -405,6 +429,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 	for i, rule := range rules {
 		names[i] = rule.host
 	}
+	text = newlines.Replace(text)
 	text = reScheme.ReplaceAllStringFunc(text, strings.ToLower)
 	text = reQuote.ReplaceAllStringFunc(text, func(q string) string {
 		if len(q) > 4 { // "[2001:db8::7]"
@@ -433,7 +458,6 @@ func readText(text string, rules []ruleTarget) *textReading {
 		sign, label bool
 		sure        bool // sign is about the hosts below it, not only about those on the line
 		opens       bool // the words of the line say that a list follows
-		described   bool // a label with a description
 		heading     bool // it ends with a colon or starts with "#"
 		used        bool // a host stood below it
 	}
@@ -462,7 +486,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 		}
 		trimmed := strings.TrimRight(line, " \t\r\n*_]")
 		cur := textLine{
-			indent:  len(line) - len(strings.TrimLeft(line, " \t")),
+			indent:  end - at - len(strings.TrimLeft(raw[at:end], " \t")),
 			sign:    restricts(line),
 			heading: strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") || strings.HasPrefix(strings.TrimSpace(line), "#"),
 		}
@@ -480,13 +504,16 @@ func readText(text string, rules []ruleTarget) *textReading {
 		if first == next { // a line without a host
 			switch {
 			case !strings.ContainsFunc(line, unicode.IsLetter): // a ruler of a table
-			case cur.sign && !cur.heading && aboutFirst(line) && !listFollows(words[end:]):
+			case cur.sign && !cur.heading && aboutFirst(line) && !(reListBelow.MatchString(line) && listFollows(words[end:])):
 				ban(block, first, true) // "- a.example.com\n- b.example.com\nare out of scope"
+				if cur.indent <= prev.indent && listFollows(words[end:]) && !strings.HasSuffix(trimmed, ".") {
+					cur.sure, cur.opens = true, true // or a heading of the list below: about the one or the other
+					title = cur
+				}
 			case cur.form == 'b' && !cur.heading && !(cur.sign && aboutHosts(line)):
 			default:
 				cur.sure, cur.opens = true, cur.heading || aboutHosts(line)
 				cur.label = !cur.sign && reLabel.MatchString(trimmed)
-				cur.described = !cur.sign && reDescribed.MatchString(trimmed)
 				cur.sign = cur.sign || title.sign && title.heading && !title.used
 				title = cur
 			}
@@ -522,8 +549,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 				for i := range k - from {
 					lead := line[max(s[0], mentions[from+i].start-at-300) : mentions[from+i].start-at]
 					lead = strings.ToValidUTF8(lead, " ")
-					labelled[from+i] = reLabel.MatchString(lead) || !sign && reLabelColon.MatchString(lead) || i == 0 && sameDomain(mentions[from:k]) && reDescribed.MatchString(lead) ||
-						i > 0 && labelled[from+i-1] && reListed.MatchString(gaps[i])
+					labelled[from+i] = reLabel.MatchString(lead) || i > 0 && labelled[from+i-1] && reListed.MatchString(gaps[i])
 				}
 				if sign {
 					for i := range k - from {
@@ -553,7 +579,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 			if title.sign {
 				ban(first, next, title.sure)
 			}
-			labelled[first] = own || title.label && (cur.form != 0 || title.heading) || keyed && title.described
+			labelled[first] = own || title.label && (cur.form != 0 || title.heading)
 			title.used = true
 			if cur.heading || keyed && cur.sign {
 				title = textLine{sign: cur.sign || title.sign, sure: cur.sure, label: title.label, heading: true}
@@ -567,7 +593,25 @@ func readText(text string, rules []ruleTarget) *textReading {
 		}
 		prev = cur
 	}
-	return newTextReading(raw, mentions, doubt, excluded, labelled)
+	r := newTextReading(raw, mentions, doubt, excluded, labelled)
+	r.plain = plainTargets(raw, words, mentions)
+	r.ranges = unreadRange(raw, mentions)
+	for i, m := range mentions {
+		if unclearAround(raw, words, mentions, i) {
+			if m.last.IsValid() {
+				r.near = append(r.near, wideExclusion{first: m.first, last: m.last})
+			}
+			for _, name := range m.names {
+				if m.namesSuffix(raw) {
+					r.near = append(r.near, wideExclusion{parent: name})
+				}
+				if h := r.byName[name]; h != nil {
+					h.unclear = true
+				}
+			}
+		}
+	}
+	return r
 }
 
 // namesNoHost reports a mail address or the name of a page: "soc@example.com", "login.php".
@@ -589,7 +633,7 @@ func newTextReading(raw string, mentions []hostMention, doubt, excluded, labelle
 			r.wide = append(r.wide, wideExclusion{first: m.first, last: m.last, others: reOtherAddresses.MatchString(line)})
 		}
 		for j, name := range m.names {
-			if doubt[i] && (m.wildcard || strings.HasSuffix(raw[:m.start], "*.")) {
+			if doubt[i] && m.namesSuffix(raw) {
 				r.wide = append(r.wide, wideExclusion{parent: name})
 			}
 			h := r.byName[name]
@@ -614,7 +658,6 @@ func newTextReading(raw string, mentions []hostMention, doubt, excluded, labelle
 				h.target, h.page = c, m.page
 			}
 			h.spoken = true
-			h.labelled = h.labelled || labelled[i] && !doubt[i]
 			h.doubt, h.excluded = h.doubt || doubt[i], h.excluded || excluded[i]
 		}
 	}

@@ -3261,7 +3261,7 @@
   "The target in the text is the LLM gateway of this installation.": "Mục tiêu trong văn bản là cổng LLM của bản cài đặt này.",
   "The target is read from the text and rules of the task, and shown here before the start.": "Mục tiêu được đọc từ văn bản và quy tắc của tác vụ và hiển thị tại đây trước khi bắt đầu.",
   "The task waits for a target; choose it on the task page": "Tác vụ đang chờ mục tiêu; hãy chọn trên trang tác vụ",
-  "The text of the task excludes {target}.": "Văn bản của tác vụ loại trừ {target}.",
+  "The text of the task excludes {target} or may exclude it.": "Văn bản của tác vụ loại trừ hoặc có thể loại trừ {target}.",
   "This task waits for a target": "Tác vụ này đang chờ mục tiêu",
   "A block rule covers {target}. Change the rule first if this is the target.": "Một quy tắc chặn bao gồm {target}. Hãy sửa quy tắc trước nếu đây là mục tiêu.",
   "Waiting for a target": "Đang chờ mục tiêu",
