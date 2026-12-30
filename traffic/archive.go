@@ -58,9 +58,10 @@ type ArchiveExchange struct {
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
 // lock while reading SQLite and blobs, so each body and its index row come from
 // one consistent point in time. A compressed exchange whose content is damaged cannot be
-// packed: it is left out and returned, so that the caller can keep and report it.
-func (t *Traffic) ExportHosts(hosts []string, dir string) (n int64, damaged []DamagedExchange, err error) {
-	if t == nil || len(hosts) == 0 {
+// packed: it is left out and returned, so that the caller can keep and report it. ids are
+// single exchanges of other hosts that go with them.
+func (t *Traffic) ExportHosts(hosts []string, dir string, ids ...string) (n int64, damaged []DamagedExchange, err error) {
+	if t == nil || len(hosts)+len(ids) == 0 {
 		return 0, nil, nil
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
@@ -80,6 +81,11 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (n int64, damaged []Da
 		placeholders[i] = "?"
 		args[i] = host
 	}
+	named, err := json.Marshal(append([]string{}, ids...))
+	if err != nil {
+		return 0, nil, err
+	}
+	args = append(args, string(named))
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
@@ -89,7 +95,7 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (n int64, damaged []Da
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
    FROM exchange_rewrites r WHERE r.exchange_id=e.id AND r.outcome='applied' HAVING count(*)>0)
 FROM exchanges e LEFT JOIN `+storedBodiesSQL+` b ON b.id=e.id
-WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
+WHERE e.host IN (`+strings.Join(placeholders, ",")+`) OR e.id IN (SELECT value FROM json_each(?))`, args...)
 	if err != nil {
 		return 0, nil, err
 	}
