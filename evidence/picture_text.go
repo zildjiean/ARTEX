@@ -236,63 +236,6 @@ func union(a, b PictureSuggestion) PictureSuggestion {
 
 func abs(n int) int { return max(n, -n) }
 
-// HiddenValues are the texts under the hide boxes: whole phrases, and the single
-// words of them.
-type HiddenValues struct{ Phrases, Words []string }
-
-// ValuesUnder returns what the page showed under the hide boxes.
-func ValuesUnder(words []db.PictureWord, edits []db.PictureEdit) HiddenValues {
-	covered := func(w db.PictureWord) bool {
-		for _, e := range edits {
-			if e.Kind != db.EditHide {
-				continue
-			}
-			x := min(w.X+w.W, e.X+e.W) - max(w.X, e.X)
-			y := min(w.Y+w.H, e.Y+e.H) - max(w.Y, e.Y)
-			if x > 0 && y > 0 && x*y*10 >= w.W*w.H*4 {
-				return true
-			}
-		}
-		return false
-	}
-	var out HiddenValues
-	word := func(s string) {
-		if s = strings.TrimFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }); utf8.RuneCountInString(s) >= 3 {
-			out.Words = append(out.Words, s)
-		}
-	}
-	for _, w := range words {
-		if w.Field != "" && w.Text != "" && covered(w) {
-			out.Phrases = append(out.Phrases, w.Text)
-		}
-	}
-	for _, b := range textBlocks(words) {
-		phrase := ""
-		end := func() {
-			if utf8.RuneCountInString(phrase) >= 3 {
-				out.Phrases = append(out.Phrases, phrase)
-			}
-			phrase = ""
-		}
-		for _, w := range b.words {
-			if !covered(w) {
-				end()
-				continue
-			}
-			if phrase != "" && w.Space {
-				phrase += " "
-			}
-			phrase += w.Text
-			word(w.Text)
-		}
-		end()
-	}
-	longFirst := func(a, b string) int { return len(b) - len(a) }
-	slices.SortFunc(out.Phrases, longFirst)
-	slices.SortFunc(out.Words, longFirst)
-	return out
-}
-
 // hidePatterns replaces what looks like personal data or a secret.
 func hidePatterns(s string) string {
 	for _, p := range textPatterns {
@@ -304,49 +247,6 @@ func hidePatterns(s string) string {
 		})
 	}
 	return s
-}
-
-// List has each phrase and word once, the longest first. It is never nil.
-func (v HiddenValues) List() []string {
-	out := []string{}
-	for _, s := range slices.Concat(v.Phrases, v.Words) {
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b string) int { return len(b) - len(a) })
-	return out
-}
-
-func replaceHidden(s, form string, whole bool) string {
-	var out strings.Builder
-	last := 0
-	for _, at := range db.FindHidden(s, form, whole) {
-		out.WriteString(s[last:at[0]] + hiddenText)
-		last = at[1]
-	}
-	return out.String() + s[last:]
-}
-
-// Hide replaces the hidden values, and everything that looks like personal data
-// or a secret, in a text that goes with the copy.
-func (v HiddenValues) Hide(s string) string {
-	for _, p := range v.Phrases {
-		for _, form := range db.HiddenForms(p) {
-			s = replaceHidden(s, form, db.HiddenAsWord(form))
-		}
-	}
-	for _, w := range v.Words {
-		s = replaceHidden(replaceHidden(s, w, true), url.PathEscape(w), true)
-	}
-	return hidePatterns(s)
-}
-
-// ShownIn reports whether a text still shows a hidden phrase, also as in an address.
-func (v HiddenValues) ShownIn(s string) bool {
-	return slices.ContainsFunc(v.Phrases, func(p string) bool {
-		return utf8.RuneCountInString(p) >= 4 && slices.ContainsFunc(db.HiddenForms(p), func(form string) bool { return len(db.FindHidden(s, form, true)) > 0 })
-	})
 }
 
 // SafeAddress is the address for a masked report before a person changes it: no

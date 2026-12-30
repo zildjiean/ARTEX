@@ -5,46 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // The texts under the hide boxes of a picture, and where they stand in a text.
 // The masking of the texts of a copy (evidence/picture_text.go) and the clean-up of
-// the stored values use the same rule.
-
-// HiddenForms are the ways in which a value can stand in a text or an address.
-func HiddenForms(value string) []string {
-	var out []string
-	for _, form := range []string{value, url.PathEscape(value), url.QueryEscape(value), strings.ReplaceAll(value, " ", "-"), strings.ReplaceAll(value, " ", "_"), strings.ReplaceAll(value, " ", "")} {
-		if form != "" && !slices.Contains(out, form) {
-			out = append(out, form)
-		}
-	}
-	return out
-}
-
-// HiddenAsWord: a short form counts only where no letter or digit is beside it.
-func HiddenAsWord(form string) bool { return utf8.RuneCountInString(form) < 6 }
-
-// FindHidden returns the places of form in s, without regard to case. With whole,
-// only those with no letter or digit beside them.
-func FindHidden(s, form string, whole bool) [][]int {
-	re, err := regexp.Compile(`(?i)` + regexp.QuoteMeta(form))
-	if err != nil || form == "" {
-		return nil
-	}
-	alnum := func(r rune) bool { return r != utf8.RuneError && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
-	return slices.DeleteFunc(re.FindAllStringIndex(s, -1), func(at []int) bool {
-		before, _ := utf8.DecodeLastRuneInString(s[:at[0]])
-		after, _ := utf8.DecodeRuneInString(s[at[1]:])
-		return whole && (alnum(before) || alnum(after))
-	})
-}
+// the stored values use the same rule (finding_text_fold.go).
 
 // Texts are the fields of a step that a report shows.
 func (s FindingStep) Texts() []string {
@@ -156,12 +123,6 @@ func findingTexts(ctx context.Context, q findingReader, findingID int64) ([]Find
 	return out, nil
 }
 
-func standsIn(value string, texts []FindingText) bool {
-	return slices.ContainsFunc(HiddenForms(value), func(form string) bool {
-		return slices.ContainsFunc(texts, func(t FindingText) bool { return len(FindHidden(t.Text, form, HiddenAsWord(form))) > 0 })
-	})
-}
-
 // prunedHidden returns the new lists of the pictures of the finding that have no
 // original and a hidden value that no text of the finding has any more.
 func prunedHidden(ctx context.Context, q findingReader, findingID int64) (map[int64][]string, error) {
@@ -191,8 +152,17 @@ WHERE p.finding_id=$1 AND p.original_deleted_at IS NOT NULL AND cardinality(c.hi
 	if err != nil {
 		return nil, err
 	}
+	folded := make([]FoldedText, len(texts))
+	for i, t := range texts {
+		folded[i] = FoldText(t.Text)
+	}
 	for id, values := range hidden {
-		left := slices.DeleteFunc(slices.Clone(values), func(v string) bool { return !standsIn(v, texts) })
+		left := slices.DeleteFunc(slices.Clone(values), func(v string) bool {
+			forms := HiddenForms(v)
+			return !slices.ContainsFunc(folded, func(t FoldedText) bool {
+				return slices.ContainsFunc(forms, func(form HiddenForm) bool { return len(t.Find(form)) > 0 })
+			})
+		})
 		if len(left) == len(values) {
 			delete(hidden, id)
 		} else {

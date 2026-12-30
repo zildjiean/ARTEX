@@ -100,9 +100,9 @@ func TestHiddenValuesInTexts(t *testing.T) {
 	}
 	for in, want := range map[string]bool{
 		"200, the order of Jane Sample": true, "https://shop.example.com/users/jane-sample": true, "https://shop.example.com/users/Jane%20Sample/edit": true, "/search?q=blue+whale": true,
-		"200, the order of another customer": false, "https://shop.example.com/users/jane-samples": false, "Jane": false,
+		"https://shop.example.com/users/jane-samples": true, "Jane": true, "200, the order of another customer": false, "Janet": false,
 	} {
-		if got := v.ShownIn(in); got != want {
+		if got := v.ShownIn()(in); got != want {
 			t.Errorf("%q: shown is %v", in, got)
 		}
 	}

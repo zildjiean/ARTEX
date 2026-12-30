@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/archivestore"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -408,6 +409,10 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	}
 	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
 	if err != nil {
+		return err
+	}
+	// An original whose time is over does not come back.
+	if err := evidence.ExpireArchived(&snapshot, time.Now()); err != nil {
 		return err
 	}
 	pictures, err := pgdb.ArchivePictures(&snapshot)

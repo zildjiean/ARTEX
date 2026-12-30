@@ -2163,7 +2163,14 @@ export interface PictureCheck {
   steps_showing: number[];
   /** The other texts of the finding that do. */
   texts_showing: FindingTextKind[];
+  /** The text under a hide box is not fully known. */
+  boxes_unsure: boolean;
+  /** Texts of the picture that still have a hidden value inside a longer word. */
+  fields_left: PictureTextField[];
+  /** Texts out of which a very short hidden value was taken, perhaps out of another word. */
+  fields_cut: PictureTextField[];
 }
+export type PictureTextField = "url" | "title" | "role";
 export interface PictureReview {
   version: number;
   state: PictureState;

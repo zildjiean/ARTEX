@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 )
 
 // States of a picture. Only SavePictureCheck sets them, for a signed-in person.
@@ -24,6 +25,23 @@ const PictureOriginalDays = 90
 
 // MaxPictureEdits bounds the boxes and marks of one picture.
 const MaxPictureEdits = 200
+
+// Limits of the words of a page. The text of a longer one is cut, and what stands
+// behind the last one is not known: the picture window says so.
+const (
+	MaxPictureWords      = 6000
+	MaxPictureWordLength = 4000
+	MaxPictureText       = 200_000 // of all words together
+)
+
+// PictureTextCut reports whether these limits cut the text of the page.
+func PictureTextCut(words []PictureWord) bool {
+	n := 0
+	for _, w := range words {
+		n += utf8.RuneCountInString(w.Text)
+	}
+	return len(words) >= MaxPictureWords || n >= MaxPictureText
+}
 
 const (
 	EditHide  = "hide"
@@ -259,6 +277,10 @@ func (d *DB) SavePictureCheck(ctx context.Context, findingID, id int64, by Pictu
 		return errors.New("unknown state")
 	}
 	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		// Not while the task goes into an archive: the check would be lost.
+		if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
 		p, err := scanPicture(tx.QueryRowContext(ctx, `SELECT `+pictureCols+` FROM xfinit_finding_pictures WHERE finding_id=$1 AND id=$2 FOR UPDATE`, findingID, id))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrPictureNotFound
@@ -380,18 +402,54 @@ WHERE p.id=$2 AND `+pictureIsDue, now, id).Scan(&c.Data, &c.SHA256, &c.Mime)
 	return p, &c, nil
 }
 
+// PictureRest are the texts of a picture that stay without its original. RecordedURL
+// takes the place of the address in the browser; its title and account become those of
+// the copy.
+type PictureRest struct {
+	URL, Title, Role, RecordedURL string
+	Hidden                        []string
+}
+
+// PictureRestOf makes them from the check, the words of the page (nil when they are
+// not known) and the hidden values.
+type PictureRestOf func(c PictureCheck, words []PictureWord, hidden []string) PictureRest
+
 // OriginalDeletedTx records that the original goes, and with it everything else
-// that shows what the boxes hide. Hidden values that stand in a text of the finding
-// stay, so that a masked report can hide them there. The caller has the lock of DuePictureTx.
-func OriginalDeletedTx(ctx context.Context, tx *sql.Tx, p *FindingPicture, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET original_deleted_at=$2 WHERE id=$1`, p.ID, now); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET real_sha256='',real_mime='',real_data=NULL,page=NULL WHERE picture_id=$1`, p.ID); err != nil {
-		return err
-	}
+// that shows what the boxes hide: the picture with real values, the words of the page,
+// and the address, title and account as recorded. Hidden values that stand in a text of
+// the finding stay, so that a masked report can hide them there. The caller has the
+// lock of DuePictureTx.
+func OriginalDeletedTx(ctx context.Context, tx *sql.Tx, p *FindingPicture, now time.Time, rest PictureRestOf) error {
 	if p.FindingID == nil {
 		return fmt.Errorf("picture %d has no finding", p.ID)
+	}
+	check, err := pictureCheckOf(ctx, tx, p.ID)
+	if err != nil {
+		return err
+	}
+	var page, list []byte
+	if err := tx.QueryRowContext(ctx, `SELECT page,to_jsonb(hidden) FROM xfinit_finding_picture_checks WHERE picture_id=$1`, p.ID).Scan(&page, &list); err != nil {
+		return err
+	}
+	var words []PictureWord
+	var hidden []string
+	for _, x := range []struct {
+		raw []byte
+		to  any
+	}{{page, &words}, {list, &hidden}} {
+		if x.raw != nil {
+			if err := json.Unmarshal(x.raw, x.to); err != nil {
+				return err
+			}
+		}
+	}
+	r := rest(*check, words, hidden)
+	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_pictures SET original_deleted_at=$2,url=$3,title=$4,role=$5 WHERE id=$1`, p.ID, now, r.RecordedURL, r.Title, r.Role); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE xfinit_finding_picture_checks SET real_sha256='',real_mime='',real_data=NULL,page=NULL,url=$2,title=$3,role=$4,hidden=$5::text[] WHERE picture_id=$1`,
+		p.ID, r.URL, r.Title, r.Role, r.Hidden); err != nil {
+		return err
 	}
 	return pruneHiddenTx(ctx, tx, *p.FindingID)
 }
@@ -483,6 +541,56 @@ type archivedPictureCheck struct {
 	RealData    []byte          `json:"real_data"`
 	Page        json.RawMessage `json:"page"`
 	Hidden      []string        `json:"hidden"`
+}
+
+// ExpireArchivedPictures changes an archive before it is restored: a picture whose
+// original is due at now comes back as OriginalDeletedTx would have left it. It changes
+// what is read from the package, not the package.
+func ExpireArchivedPictures(snapshot *TaskArchiveSnapshot, now time.Time, rest PictureRestOf) error {
+	pictures, checks := []archivedPicture{}, []archivedPictureCheck{}
+	for table, to := range map[string]any{findingPicturesArchiveTable: &pictures, pictureChecksArchiveTable: &checks} {
+		if raw := snapshot.Tables[table]; rawRowCount(raw) > 0 {
+			if err := json.Unmarshal(raw, to); err != nil {
+				return err
+			}
+		}
+	}
+	changed := false
+	for i := range pictures {
+		p := &pictures[i]
+		j := slices.IndexFunc(checks, func(c archivedPictureCheck) bool { return c.PictureID == p.ID })
+		if j < 0 {
+			continue
+		}
+		c := &checks[j]
+		copied := PictureCopy{Data: c.CopyData, SHA256: c.CopySHA256}
+		due := p.OriginalUntil != nil && !p.OriginalUntil.After(now) && p.CheckedAt != nil && c.State == PictureChecked && c.OriginalSHA256 == p.SHA256 && copied.fits()
+		if p.OriginalDeletedAt != nil || !due {
+			continue
+		}
+		var words []PictureWord
+		if len(c.Page) > 0 {
+			if err := json.Unmarshal(c.Page, &words); err != nil {
+				return err
+			}
+		}
+		r := rest(c.PictureCheck, words, c.Hidden)
+		p.OriginalDeletedAt, p.URL, p.Title, p.Role = &now, r.RecordedURL, r.Title, r.Role
+		c.URL, c.Title, c.Role, c.Hidden = r.URL, r.Title, r.Role, r.Hidden
+		c.RealData, c.RealSHA256, c.RealMime, c.Page = nil, "", "", nil
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	for table, rows := range map[string]any{findingPicturesArchiveTable: pictures, pictureChecksArchiveTable: checks} {
+		raw, err := json.Marshal(rows)
+		if err != nil {
+			return err
+		}
+		snapshot.Tables[table] = raw
+	}
+	return nil
 }
 
 // restorePictureChecksTx runs after the pictures are back. A check whose copy does

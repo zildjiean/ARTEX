@@ -72,7 +72,8 @@ func (s *Server) addPictures(ctx context.Context, out *findingStepsDTO, bindings
 		return err
 	}
 	for _, p := range pictures {
-		if u, err := url.Parse(p.URL); err == nil && p.URL != "" && len(hosts) > 0 && !slices.Contains(hosts, strings.ToLower(u.Hostname())) {
+		// Without the original the address may have lost its host.
+		if u, err := url.Parse(p.URL); err == nil && p.URL != "" && p.OriginalDeletedAt == nil && len(hosts) > 0 && !slices.Contains(hosts, strings.ToLower(u.Hostname())) {
 			p.Warnings = append(p.Warnings, pictureOtherHost)
 		}
 		dto := findingPictureDTO{FindingPicture: p, Evidence: linked[p.TrafficID], State: db.PictureOpen}

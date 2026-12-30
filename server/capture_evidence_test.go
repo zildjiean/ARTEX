@@ -86,6 +86,8 @@ func inventedSite(t *testing.T) string {
 			page(w, 200, "Customer", `<h1>Customer B</h1><dl><dt>Email</dt><dd>customer.b@<b>example.com</b></dd><dt>Phone</dt><dd>+66 81 234 5678</dd></dl>
 <table><tr><th>Token</th></tr><tr><td>eyJhbGciOi.eyJzdWIiOjJ9.c2ln</td></tr></table><input value="written in"><input type=password value="hunter2-invented">
 <p style="visibility:hidden">hidden@example.com</p><div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='<p>shadow@example.com</p>'</script>`)
+		case "/thai":
+			page(w, 200, "คำสั่งซื้อของสมชายในวันนี้", `<h1>คำสั่งซื้อของสมชายในวันนี้</h1><p>注文は田中さんのものです</p>`)
 		case "/words":
 			page(w, 200, "Words", `<div id=n></div><script>let s='';for(let i=0;i<200000;i++)s+='<i>w'+i+'@example.com</i> ';n.innerHTML=s</script>`)
 		case "/login":
@@ -196,6 +198,7 @@ func TestCaptureWithChromium(t *testing.T) {
 		{"xss marker", "/xss?q=" + "%3Cdiv%20id%3Dm%20style%3D%22background%3Ared%3Bheight%3A300px%22%3E%3C/div%3E%3Cscript%3Em.textContent%3Ddocument.domain%3C/script%3E", "/xss?q=", 200, nil},
 		{"idor", "/orders/2", "/orders/2", 200, nil},
 		{"customer", "/customer", "/customer", 200, []string{pictureLoginPage}},
+		{"scripts without spaces", "/thai", "/thai", 200, nil},
 		{"many words", "/words", "/words", 200, []string{picturePageLonger}},
 		{"login", "/login", "/login", 200, []string{pictureLoginPage}},
 		{"hidden password", "/hidden-password", "/hidden-password", 200, nil},
@@ -224,11 +227,14 @@ func TestCaptureWithChromium(t *testing.T) {
 				t.Errorf("warnings: %v", p.Warnings)
 			}
 			t.Logf("%d words", len(p.Words))
-			if len(p.Words) > maxPageWords {
+			if len(p.Words) > db.MaxPictureWords {
 				t.Fatal("too many words")
 			}
 			if tc.name == "customer" {
 				checkCustomerWords(t, p)
+			}
+			if tc.name == "scripts without spaces" {
+				checkThaiWords(t, p)
 			}
 			if tc.name == "xss marker" {
 				img, _, err := image.Decode(bytes.NewReader(p.Data))
@@ -285,6 +291,37 @@ func TestCaptureWithChromium(t *testing.T) {
 		t.Logf("Chromium with one small page: %d MB (PSS)", chromiumPSS(t)>>10)
 		open(t, "/noise")
 		t.Logf("Chromium with one heavy page: %d MB (PSS)", chromiumPSS(t)>>10)
+	}
+}
+
+// checkThaiWords: a box over a name in a sentence without spaces is enough to hide the
+// name in the texts of the copy.
+func checkThaiWords(t *testing.T, p *capturedPage) {
+	t.Helper()
+	for _, tc := range []struct{ sentence, name string }{{"คำสั่งซื้อของสมชายในวันนี้", "สมชาย"}, {"注文は田中さんのものです", "田中"}} {
+		text, box, pieces := "", image.Rectangle{}, 0
+		from := strings.Index(tc.sentence, tc.name)
+		for _, w := range p.Words {
+			if !strings.Contains(tc.sentence, w.Text) || !strings.HasPrefix(tc.sentence[len(text):], w.Text) {
+				continue
+			}
+			if w.Space != (pieces == 0 && w.Space) {
+				t.Errorf("a space inside %q before %q", tc.sentence, w.Text)
+			}
+			pieces++
+			if len(text) < from+len(tc.name) && len(text)+len(w.Text) > from {
+				box = box.Union(image.Rect(w.X, w.Y, w.X+w.W, w.Y+w.H))
+			}
+			text += w.Text
+		}
+		if text != tc.sentence || pieces < 3 || box.Empty() {
+			t.Fatalf("%q in %d pieces, %v", text, pieces, box)
+		}
+		v := evidence.ValuesUnder(p.Words, []db.PictureEdit{{Kind: db.EditHide, X: box.Min.X, Y: box.Min.Y, W: box.Dx(), H: box.Dy()}})
+		t.Logf("%q: %+v", tc.name, v)
+		if got := v.Hide(tc.sentence); strings.Contains(got, tc.name) || !strings.Contains(got, "***") || v.Hide("ส่งให้"+tc.name+"แล้ว") != "ส่งให้***แล้ว" {
+			t.Errorf("%q", got)
+		}
 	}
 }
 

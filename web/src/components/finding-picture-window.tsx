@@ -102,9 +102,41 @@ const TEXT_KINDS: Record<FindingTextKind, string> = {
   picture: t("Texts of another picture"),
 };
 
-/** Where a value that is hidden in the picture still stands. */
+const TEXT_FIELDS: { field: keyof PictureTexts; label: string; max: number }[] = [
+  { field: "url", label: t("Address"), max: 2000 },
+  { field: "title", label: t("Title"), max: 200 },
+  { field: "role", label: t("Account"), max: 60 },
+];
+
+/** Where a value that is hidden in the picture still stands, or may stand. */
 function stillShown(check: PictureCheck): string[] {
   const out: string[] = [];
+  const labels = (fields: string[]) =>
+    TEXT_FIELDS.filter(({ field }) => fields.includes(field))
+      .map(({ label }) => label)
+      .join(", ");
+  if (check.boxes_unsure) {
+    out.push(
+      t(
+        "ARTEX does not know all of the text under your hide boxes. Look at the address, title and account, the steps and the other texts of the finding yourself.",
+      ),
+    );
+  }
+  if (check.fields_left.length > 0) {
+    out.push(
+      t("A value you hid is part of a longer word in these fields and stays there: {fields}", {
+        fields: labels(check.fields_left),
+      }),
+    );
+  }
+  if (check.fields_cut.length > 0) {
+    out.push(
+      t(
+        "A very short value was hidden in these fields, perhaps inside another word. Check that they can still be read: {fields}",
+        { fields: labels(check.fields_cut) },
+      ),
+    );
+  }
   if (check.steps_showing.length > 0) {
     out.push(
       t("A value you hid is still in the text of these steps: {steps}", { steps: check.steps_showing.join(", ") }),
@@ -399,12 +431,6 @@ function Section({ title, action, children }: { title: string; action?: React.Re
     </section>
   );
 }
-
-const TEXT_FIELDS: { field: keyof PictureTexts; label: string; max: number }[] = [
-  { field: "url", label: t("Address"), max: 2000 },
-  { field: "title", label: t("Title"), max: 200 },
-  { field: "role", label: t("Account"), max: 60 },
-];
 
 export function PictureWindow({
   picture,

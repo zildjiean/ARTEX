@@ -123,12 +123,24 @@ func drawArrow(img *image.RGBA, e db.PictureEdit, thick float64) {
 }
 
 // ReviewPicture saves what a signed-in person decided. For a checked picture it
-// makes the copies from the original first.
+// makes the copies from the original first. What is hidden in the picture is hidden in
+// its texts too, also when the person left it there.
 func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.PictureReviewer, in db.PictureReview) error {
 	in.Copy, in.Real, in.OriginalSHA256, in.Hidden = nil, nil, "", nil
 	p, err := s.DB.GetFindingPicture(ctx, findingID, id)
 	if err != nil {
 		return err
+	}
+	var hidden *HiddenValues
+	if p.OriginalDeletedAt == nil {
+		_, words, err := s.DB.GetPictureCheck(ctx, id)
+		if err != nil {
+			return err
+		}
+		v := ValuesUnder(words, in.Edits)
+		if in.URL, in.Title, in.Role = v.Hide(in.URL), v.Hide(in.Title), v.Hide(in.Role); words != nil {
+			hidden = &v
+		}
 	}
 	if in.State == db.PictureChecked && p.OriginalDeletedAt == nil {
 		if err := db.CheckPictureEdits(in.Edits, p.Width, p.Height); err != nil {
@@ -141,12 +153,8 @@ func (s *Store) ReviewPicture(ctx context.Context, findingID, id int64, by db.Pi
 			return err
 		}
 		in.OriginalSHA256 = p.SHA256
-		_, words, err := s.DB.GetPictureCheck(ctx, id)
-		if err != nil {
-			return err
-		}
-		if words != nil {
-			in.Hidden = ValuesUnder(words, in.Edits).List()
+		if hidden != nil {
+			in.Hidden = hidden.List()
 		}
 	}
 	return s.DB.SavePictureCheck(ctx, findingID, id, by, in)
@@ -236,10 +244,31 @@ func (s *Store) expireOriginal(ctx context.Context, id int64, now time.Time) (fi
 		if file, err = pictureName(p); err != nil {
 			return err
 		}
-		return db.OriginalDeletedTx(ctx, tx, p, now)
+		return db.OriginalDeletedTx(ctx, tx, p, now, withoutOriginal)
 	})
 	if err != nil {
 		return "", err
 	}
 	return file, nil
+}
+
+// withoutOriginal gives the texts that stay when an original goes. What the browser
+// and the agent recorded goes with it: the picture gets the texts of its copy, which a
+// person checked, and its address loses every value of the query.
+func withoutOriginal(c db.PictureCheck, words []db.PictureWord, hidden []string) db.PictureRest {
+	v := HiddenValues{Phrases: hidden}
+	if words != nil {
+		// By the rule of today: the list may be older.
+		v = ValuesUnder(words, c.Edits)
+		hidden = v.List()
+	}
+	out := db.PictureRest{URL: v.Hide(c.URL), Title: v.Hide(c.Title), Role: v.Hide(c.Role), Hidden: hidden}
+	out.RecordedURL = SafeAddress(out.URL)
+	return out
+}
+
+// ExpireArchived does to an archive that is restored what the clean-up would have done
+// to its pictures meanwhile.
+func ExpireArchived(snapshot *db.TaskArchiveSnapshot, now time.Time) error {
+	return db.ExpireArchivedPictures(snapshot, now, withoutOriginal)
 }

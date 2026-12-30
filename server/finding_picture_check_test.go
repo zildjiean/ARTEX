@@ -182,8 +182,8 @@ func TestOnlyTheWindowChecksAPicture(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"SavePictureCheck": "ReviewPicture", "ReviewPicture": "putPictureCheck", "putPictureCheck": "registerPictureCheck",
-		"GetPictureCheck": "pictureCheckDTO putPictureCheck ReviewPicture", // the words of the page
-		"ReportPictures":  "",                                              // open to nothing yet
+		"GetPictureCheck": "pictureCheckDTO ReviewPicture", // the words of the page
+		"ReportPictures":  "",                              // open to nothing yet
 	} {
 		if got := strings.Join(callers[name], " "); got != want {
 			t.Errorf("%s is called by %q, want %q", name, got, want)
@@ -199,8 +199,17 @@ func TestPageWordsAreBounded(t *testing.T) {
 	if len(got) != 2 || got[0] != (db.PictureWord{Text: "a", X: 0, Y: 20, W: 30, H: 20}) || got[1] != (db.PictureWord{Text: "b", X: 80, Y: 80, W: 20, H: 20}) {
 		t.Fatalf("%+v", got)
 	}
-	many := `{"words":[` + strings.Repeat(`{"t":"x","w":5,"h":5},`, maxPageWords+50) + `{"t":"x","w":5,"h":5}]}`
-	if got := parsePageWords(many, 1, 100, 100); len(got) != maxPageWords {
+	many := `{"words":[` + strings.Repeat(`{"t":"x","w":5,"h":5},`, db.MaxPictureWords+50) + `{"t":"x","w":5,"h":5}]}`
+	if got := parsePageWords(many, 1, 100, 100); len(got) != db.MaxPictureWords {
+		t.Fatal(len(got))
+	}
+	// A long token is kept whole, and all texts together are bounded.
+	long := strings.Repeat("a1", 700)
+	if got := parsePageWords(`{"words":[{"t":"`+long+`","w":5,"h":5}]}`, 1, 100, 100); len(got) != 1 || got[0].Text != long || db.PictureTextCut(got) {
+		t.Fatal("a token was cut")
+	}
+	many = `{"words":[` + strings.Repeat(`{"t":"`+strings.Repeat("x", db.MaxPictureWordLength)+`","w":5,"h":5},`, 60) + `{"t":"x","w":5,"h":5}]}`
+	if got := parsePageWords(many, 1, 100, 100); len(got) != db.MaxPictureText/db.MaxPictureWordLength || !db.PictureTextCut(got) {
 		t.Fatal(len(got))
 	}
 }

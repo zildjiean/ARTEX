@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"math"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -14,16 +15,17 @@ import (
 // window only: suggestions, and hiding the same values in the texts of the copy.
 // They never go to an agent or a model (docs/FINDING-PICTURES.md).
 
-const (
-	maxPageWords     = 3000
-	maxPageWordRunes = 300
-)
-
 // pageWordsProbe runs after the picture was taken, in the isolated world of the
 // capture. It is bounded, because the page can be of any size.
 const pageWordsProbe = `(() => {
   const W = innerWidth, H = innerHeight, out = [], groups = new Map();
-  let seen = 0;
+  let seen = 0, left = 200000;
+  // Thai and others write a sentence without a space, so a box over a name in it needs
+  // the place of each word.
+  const unspaced = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+  let segmenter = null;
+  try { segmenter = new Intl.Segmenter(undefined, { granularity: 'word' }); } catch {}
+  const pieces = (word) => segmenter && unspaced.test(word) ? Array.from(segmenter.segment(word), (p) => [p.segment, p.index]) : [[word, 0]];
   const inView = (r) => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < W && r.top < H;
   const place = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
   const block = (el) => {
@@ -43,13 +45,13 @@ const pageWordsProbe = `(() => {
   const walk = (root) => {
     const tree = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     for (let n = tree.nextNode(); n; n = tree.nextNode()) {
-      if (++seen > 40000 || out.length >= 3000) return;
+      if (++seen > 40000 || out.length >= 6000 || left <= 0) return;
       if (n.nodeType === 1) {
         if (n.shadowRoot) walk(n.shadowRoot);
         if (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) && !/^(hidden|submit|button|reset|checkbox|radio|image|range|color|file)$/.test(n.type)) {
           const r = n.getBoundingClientRect();
           if (inView(r) && getComputedStyle(n).visibility !== 'hidden')
-            out.push({ t: n.type === 'password' ? '' : String(n.value || '').slice(0, 300), f: n.type === 'password' ? 'password' : 'field', ...place(r) });
+            left -= out[out.push({ t: n.type === 'password' ? '' : String(n.value || '').slice(0, 4000), f: n.type === 'password' ? 'password' : 'field', ...place(r) }) - 1].t.length;
         }
         continue;
       }
@@ -62,14 +64,21 @@ const pageWordsProbe = `(() => {
       if (!groups.has(b)) groups.set(b, { id: groups.size + 1, label: label(b), space: false });
       const g = groups.get(b), text = n.data.slice(0, 20000), word = /\S+/g;
       let end = 0;
-      for (let m = word.exec(text); m && out.length < 3000; m = word.exec(text)) {
-        range.setStart(n, m.index);
-        range.setEnd(n, m.index + m[0].length);
-        const r = range.getBoundingClientRect();
-        const space = g.space || m.index > end;
+      for (let m = word.exec(text); m && out.length < 6000 && left > 0; m = word.exec(text)) {
+        let space = g.space || m.index > end;
         g.space = false;
         end = m.index + m[0].length;
-        if (inView(r)) out.push({ t: m[0].slice(0, 300), g: g.id, s: space, l: g.label.slice(0, 60), ...place(r) });
+        for (const [piece, at] of pieces(m[0])) {
+          if (out.length >= 6000 || left <= 0) return;
+          range.setStart(n, m.index + at);
+          range.setEnd(n, m.index + at + piece.length);
+          const r = range.getBoundingClientRect();
+          if (inView(r)) {
+            out.push({ t: piece.slice(0, 4000), g: g.id, s: space, l: g.label.slice(0, 60), ...place(r) });
+            left -= Math.min(piece.length, 4000);
+          }
+          space = false;
+        }
       }
       g.space = end < text.length;
     }
@@ -119,19 +128,25 @@ func parsePageWords(raw string, scale float64, width, height int) []db.PictureWo
 		return nil
 	}
 	cut := func(s string) string {
-		if r := []rune(s); len(r) > maxPageWordRunes {
-			return string(r[:maxPageWordRunes])
+		if r := []rune(s); len(r) > db.MaxPictureWordLength {
+			return string(r[:db.MaxPictureWordLength])
 		}
 		return s
 	}
 	at := func(v float64, limit int) int { return int(math.Round(min(max(v*scale, 0), float64(limit)))) }
 	out := []db.PictureWord{}
-	for _, w := range page.Words[:min(len(page.Words), maxPageWords)] {
+	left := db.MaxPictureText
+	for _, w := range page.Words {
 		x1, y1, x2, y2 := at(w.X, width), at(w.Y, height), at(w.X+w.W, width), at(w.Y+w.H, height)
 		if x2 <= x1 || y2 <= y1 {
 			continue
 		}
-		out = append(out, db.PictureWord{Text: cut(w.Text), X: x1, Y: y1, W: x2 - x1, H: y2 - y1, Group: w.Group, Space: w.Space, Label: cut(w.Label), Field: w.Field})
+		if len(out) >= db.MaxPictureWords || left <= 0 {
+			break
+		}
+		text := cut(w.Text)
+		left -= utf8.RuneCountInString(text)
+		out = append(out, db.PictureWord{Text: text, X: x1, Y: y1, W: x2 - x1, H: y2 - y1, Group: w.Group, Space: w.Space, Label: cut(w.Label), Field: w.Field})
 	}
 	return out
 }

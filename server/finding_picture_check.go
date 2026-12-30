@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -38,6 +39,12 @@ type pictureCheckDTO struct {
 	StepsShowing []int `json:"steps_showing"`
 	// TextsShowing are the kinds of the other texts of the finding that do.
 	TextsShowing []string `json:"texts_showing"`
+	// BoxesUnsure: the text under a hide box is not fully known.
+	BoxesUnsure bool `json:"boxes_unsure"`
+	// FieldsLeft are the texts of this picture that still have a hidden value inside a
+	// longer word, FieldsCut those out of which a very short one was taken.
+	FieldsLeft []string `json:"fields_left"`
+	FieldsCut  []string `json:"fields_cut"`
 }
 
 func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*pictureCheckDTO, error) {
@@ -50,7 +57,7 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	if err != nil {
 		return nil, err
 	}
-	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, TextsShowing: []string{}, PageKnown: words != nil,
+	out := &pictureCheckDTO{PictureCheck: *check, Suggestions: []evidence.PictureSuggestion{}, StepsShowing: []int{}, TextsShowing: []string{}, FieldsLeft: []string{}, FieldsCut: []string{}, PageKnown: words != nil,
 		CheckedAt: p.CheckedAt, OriginalUntil: p.OriginalUntil, OriginalDeletedAt: p.OriginalDeletedAt}
 	if check.Version == 0 {
 		var none evidence.HiddenValues
@@ -61,13 +68,23 @@ func (s *Server) pictureCheckDTO(r *http.Request, findingID, id int64) (*picture
 	}
 	out.Suggestions = evidence.SuggestPictureBoxes(words, p.Width, p.Height)
 	hidden := evidence.ValuesUnder(words, check.Edits)
+	out.BoxesUnsure = hidden.Unsure
+	for _, f := range []struct{ name, text, recorded string }{{"url", out.URL, p.URL}, {"title", out.Title, p.Title}, {"role", out.Role, p.Role}} {
+		if hidden.LeftIn(f.text) {
+			out.FieldsLeft = append(out.FieldsLeft, f.name)
+		}
+		if strings.Contains(f.text, "***") && hidden.CutFrom(f.recorded) {
+			out.FieldsCut = append(out.FieldsCut, f.name)
+		}
+	}
+	shown := hidden.ShownIn()
 	texts, err := s.m.pg.FindingTexts(ctx, findingID)
 	if err != nil {
 		return nil, err
 	}
 	for _, text := range texts {
 		switch {
-		case text.Kind == db.PictureOriginalText || !hidden.ShownIn(text.Text):
+		case text.Kind == db.PictureOriginalText || !shown(text.Text):
 		case text.Step > 0:
 			if !slices.Contains(out.StepsShowing, text.Step) {
 				out.StepsShowing = append(out.StepsShowing, text.Step)
@@ -118,16 +135,8 @@ func (s *Server) putPictureCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	_, words, err := s.m.pg.GetPictureCheck(ctx, pid)
-	if err != nil {
-		pictureError(w, err)
-		return
-	}
-	// What is hidden in the picture is hidden in its texts too, also when the person
-	// left it there.
-	hidden := evidence.ValuesUnder(words, body.Edits)
-	err = s.evidenceStore().ReviewPicture(ctx, id, pid, db.PictureReviewer{ID: who.UserID, Name: who.Username}, db.PictureReview{
-		Version: *body.Version, State: body.State, Edits: body.Edits, URL: hidden.Hide(body.URL), Title: hidden.Hide(body.Title), Role: hidden.Hide(body.Role)})
+	err := s.evidenceStore().ReviewPicture(ctx, id, pid, db.PictureReviewer{ID: who.UserID, Name: who.Username}, db.PictureReview{
+		Version: *body.Version, State: body.State, Edits: body.Edits, URL: body.URL, Title: body.Title, Role: body.Role})
 	var conflict *db.PictureConflictError
 	if errors.As(err, &conflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "current": map[string]any{
