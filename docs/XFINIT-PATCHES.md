@@ -190,7 +190,7 @@ Deploy notes:
   Traffic retention by task (patch AD) keeps every request that a step names, also one that is not bound to the finding,
   and holds the hosts that the steps name like those in the report. It only keeps more than before, so a dry run that
   was confirmed still counts. The archive of a task takes these requests by their id, because their host need not belong to
-  the task (`ArchiveNamedTraffic`), and leaves a host in the store on which the steps of another task name a request.
+  the task (`ArchiveNamedTraffic`), and leaves a host in the store on which the steps or pictures of another task name a request.
 - Patch AC: no schema change, no migration, no new setting, no compose or `.env` change; only the panel image changes.
   A regular file with several hard links in `tasks/` or `sessions/` keeps its owner and mode, because a change would also reach
   its other names. The rest of the run directory is shared as before, and the log says `permission migration incomplete for`

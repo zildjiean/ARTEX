@@ -274,7 +274,7 @@ const findingStepsArchiveTable = "xfinit_finding_steps"
 
 const findingStepsArchiveQuery = `SELECT s.* FROM xfinit_finding_steps s JOIN findings f ON f.id=s.finding_id WHERE f.task_id=$1 ORDER BY s.finding_id`
 
-// ArchiveNamedTraffic returns the ids of the requests that the archived steps name. Their
+// ArchiveNamedTraffic returns the ids of the requests that the archived steps and pictures name. Their
 // hosts need not belong to the task, so the archive takes them by id.
 func ArchiveNamedTraffic(snapshot *TaskArchiveSnapshot) ([]string, error) {
 	var out []string
@@ -292,7 +292,11 @@ func ArchiveNamedTraffic(snapshot *TaskArchiveSnapshot) ([]string, error) {
 			}
 		}
 	}
-	return out, nil
+	pictures, err := ArchivePictures(snapshot)
+	for _, p := range pictures {
+		out = appendTrafficID(out, p.TrafficID)
+	}
+	return out, err
 }
 
 // appendTrafficID also adds the id in small letters, as the store writes it.
@@ -305,10 +309,11 @@ func appendTrafficID(ids []string, id string) []string {
 	return ids
 }
 
-// TrafficNamedByOthers returns the ids of the requests that the steps of other tasks name.
+// TrafficNamedByOthers returns the ids of the requests that the steps and pictures of other tasks name.
 func (d *DB) TrafficNamedByOthers(ctx context.Context, taskID int64) ([]string, error) {
 	named, err := queryList(d, scanString, `SELECT DISTINCT btrim(v#>>'{}') FROM xfinit_finding_steps x JOIN findings f ON f.id=x.finding_id, jsonb_path_query(x.steps,'$[*].traffic_id') v
-WHERE f.task_id IS DISTINCT FROM $1`, taskID)
+WHERE f.task_id IS DISTINCT FROM $1
+UNION SELECT btrim(traffic_id) FROM xfinit_finding_pictures WHERE task_id IS DISTINCT FROM $1`, taskID)
 	var out []string
 	for _, id := range named {
 		out = appendTrafficID(out, id)
