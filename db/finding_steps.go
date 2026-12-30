@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -264,6 +265,48 @@ ON CONFLICT (finding_id) DO UPDATE SET steps=EXCLUDED.steps,updated_by=EXCLUDED.
 const findingStepsArchiveTable = "xfinit_finding_steps"
 
 const findingStepsArchiveQuery = `SELECT s.* FROM xfinit_finding_steps s JOIN findings f ON f.id=s.finding_id WHERE f.task_id=$1 ORDER BY s.finding_id`
+
+// ArchiveNamedTraffic returns the ids of the requests that the archived steps name. Their
+// hosts need not belong to the task, so the archive takes them by id.
+func ArchiveNamedTraffic(snapshot *TaskArchiveSnapshot) ([]string, error) {
+	var out []string
+	if raw := snapshot.Tables[findingStepsArchiveTable]; rawRowCount(raw) > 0 {
+		var rows []struct {
+			Steps json.RawMessage `json:"steps"`
+		}
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			steps, _ := ParseFindingSteps(row.Steps)
+			for _, s := range steps {
+				out = appendTrafficID(out, s.TrafficID)
+			}
+		}
+	}
+	return out, nil
+}
+
+// appendTrafficID also adds the id in small letters, as the store writes it.
+func appendTrafficID(ids []string, id string) []string {
+	for _, id := range []string{strings.TrimSpace(id), strings.ToLower(strings.TrimSpace(id))} {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// TrafficNamedByOthers returns the ids of the requests that the steps of other tasks name.
+func (d *DB) TrafficNamedByOthers(ctx context.Context, taskID int64) ([]string, error) {
+	named, err := queryList(d, scanString, `SELECT DISTINCT btrim(v#>>'{}') FROM xfinit_finding_steps x JOIN findings f ON f.id=x.finding_id, jsonb_path_query(x.steps,'$[*].traffic_id') v
+WHERE f.task_id IS DISTINCT FROM $1`, taskID)
+	var out []string
+	for _, id := range named {
+		out = appendTrafficID(out, id)
+	}
+	return out, err
+}
 
 // restoreFindingStepsTx puts archived steps back. An archive from before this
 // table has none. The rows go through the same limits as a model's steps, and
