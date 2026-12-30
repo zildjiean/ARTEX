@@ -1246,12 +1246,20 @@ func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
 	total := sum.Scanned
 	runAging(t, tr, agingAll(AgingTarget{Host: host, UpTo: future()}))
 
+	var whole []byte
+	if err := tr.db.QueryRow(`SELECT packed FROM exchange_bodies WHERE id=?`, bad).Scan(&whole); err != nil {
+		t.Fatal(err)
+	}
 	for name, damage := range map[string]string{
 		"cut":      `substr(packed,1,length(packed)-3)`,
 		"no head":  `substr(packed,1,3)`,
 		"no magic": `x'ff'`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Each case damages the whole value, not what the case before left of it.
+			if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=? WHERE id=?`, whole, bad); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=`+damage+` WHERE id=?`, bad); err != nil {
 				t.Fatal(err)
 			}
@@ -1283,7 +1291,7 @@ func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
 			if err := tr.db.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, decoy).Scan(&row); err != nil {
 				t.Fatal(err)
 			}
-			if why, err := tr.guessedDecoyWithBaseline(ctx, 7, host, decoy, row); err != nil || why == "" {
+			if why, _, err := tr.guessedDecoyWithBaseline(ctx, 7, host, decoy, row); err != nil || why == "" {
 				t.Errorf("decoy with baseline: %q, %v", why, err)
 			}
 			for _, l := range readLeads(t, tr, 7, domains(host)) {
@@ -1292,5 +1300,46 @@ func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A damaged row may be the page that gives a decoy away. Then the decoy check fails instead
+// of calling the exchange unsuspected.
+func TestDamagedRowDoesNotHideADecoy(t *testing.T) {
+	tr, _ := openTraffic(t)
+	ctx, host := context.Background(), "app.example.test"
+	recordGuessedApp(t, tr, "7")
+	recordDeceptionExchange(t, tr, "7", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
+	recordDeceptionExchange(t, tr, "8", "GET", "/other-task", 200, nil, decoyMockHeaders(), "x")
+	decoy, home := exchangeIDOf(t, tr, "7", "/.env"), exchangeIDOf(t, tr, "7", "/")
+	before, err := tr.SuspectedDecoys(ctx, 7, []string{decoy})
+	if err != nil || before[decoy] == "" {
+		t.Fatal(before, err)
+	}
+	runAging(t, tr, agingAll(AgingTarget{Host: host, UpTo: future()}))
+	damage := func(where string, arg any) {
+		t.Helper()
+		if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=x'ff' WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, arg); err != nil {
+			t.Fatal(err)
+		}
+		tr.clearSignalCache()
+	}
+
+	damage(`task_id=?`, "8") // the rows of another task are not asked
+	if got, err := tr.SuspectedDecoys(ctx, 7, []string{home}); err != nil || len(got) != 0 {
+		t.Errorf("a damaged row of another task: %v, %v", got, err)
+	}
+	damage(`id<>? AND task_id='7'`, decoy) // all that the check compares it with
+	for range 2 {                          // the second time from the cache
+		if got, err := tr.SuspectedDecoys(ctx, 7, []string{decoy}); !damagedRow(err) {
+			t.Errorf("the decoy passes: %v, %v", got, err)
+		}
+	}
+	var row int64
+	if err := tr.db.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, decoy).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if why, damaged, err := tr.guessedDecoyWithBaseline(ctx, 7, host, decoy, row); err != nil || why != "" || damaged == 0 {
+		t.Errorf("with baseline: %q, %d damaged, %v", why, damaged, err)
 	}
 }

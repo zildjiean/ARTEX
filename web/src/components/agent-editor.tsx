@@ -548,6 +548,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             <Button variant="outline" size="sm" onClick={write(resetPrompt)} disabled={!canWrite}>
               <RotateCcwIcon /> {t("Restore default")}
             </Button>
+            {detail?.prompt_default && <DefaultPromptDialog builtin={detail.prompt_default} current={detail.prompt} />}
           </div>
 
           <Separator />
@@ -979,6 +980,51 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
     }
   }
   return result;
+}
+
+// DefaultPromptDialog shows the built-in default of this version beside the saved prompt. It
+// only reads: the prompt in use stays, and so does what is typed in the editor.
+function DefaultPromptDialog({ builtin, current }: { builtin: string; current: string }) {
+  const same = current === builtin || !current;
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          <GitCompareIcon /> {t("View default")}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>{t("Built-in default (read-only, for reference)")}</DialogTitle>
+          <DialogDescription>
+            {same
+              ? t("The saved prompt is the built-in default.")
+              : t("Red: only in the saved prompt. Green: only in the built-in default.")}
+          </DialogDescription>
+        </DialogHeader>
+        {same ? (
+          <pre className="bg-muted max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+            {builtin}
+          </pre>
+        ) : (
+          <Tabs defaultValue="diff">
+            <TabsList>
+              <TabsTrigger value="diff">{t("Compare with current")}</TabsTrigger>
+              <TabsTrigger value="text">{t("Full text")}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="diff">
+              <DiffView oldText={current} newText={builtin} />
+            </TabsContent>
+            <TabsContent value="text">
+              <pre className="bg-muted max-h-[55vh] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-xs">
+                {builtin}
+              </pre>
+            </TabsContent>
+          </Tabs>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
