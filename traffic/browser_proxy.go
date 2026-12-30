@@ -39,6 +39,9 @@ type BrowserProxyConfig struct {
 	// through its normal upstream (global egress proxy when configured). When
 	// Traffic is nil, Dial is required.
 	Dial PinDial
+	// Check, when set, is asked before each request the recording proxy reads for
+	// this browser. Policy-only mode reads no requests and ignores it.
+	Check RequestCheck
 	// UpstreamOpen opens the policy-approved address in policy-only mode
 	// (Traffic == nil). Nil dials directly with net.Dialer.
 	UpstreamOpen DialFunc
@@ -65,6 +68,7 @@ type BrowserProxy struct {
 	t             *Traffic
 	taskID        string
 	dial          PinDial
+	check         RequestCheck
 	upstreamOpen  DialFunc
 	localAuthPass string
 	ln            net.Listener
@@ -135,6 +139,7 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 		t:             cfg.Traffic,
 		taskID:        taskID,
 		dial:          cfg.Dial,
+		check:         cfg.Check,
 		upstreamOpen:  cfg.UpstreamOpen,
 		localAuthPass: localAuthPass,
 		ln:            ln,
@@ -406,7 +411,7 @@ func (b *BrowserProxy) openPinned() (net.Conn, error) {
 			return open(ctx, network, target)
 		}
 	}
-	release, err := b.t.PinUpstream(b.ctx, conn.LocalAddr(), b.taskID, dial)
+	release, err := b.t.PinUpstream(WithRequestCheck(b.ctx, b.check), conn.LocalAddr(), b.taskID, dial)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("pin recording proxy connection: %w", err)

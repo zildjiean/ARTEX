@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -190,5 +194,89 @@ func TestSharedBrowserMCPReady(t *testing.T) {
 		if got := s.sharedBrowserMCPReady(); got != (tc.enabled && tc.visible) {
 			t.Fatalf("enabled %v, visible %v: ready %v", tc.enabled, tc.visible, got)
 		}
+	}
+}
+
+// With traffic capture off and the sandbox not required no proxy guards the browser:
+// a task with the option gets none, neither the shared nor a private one, and says why.
+func TestSharedBrowserRefusesToRunUnguarded(t *testing.T) {
+	g := newGateServer(t)
+	now := time.Now()
+	unguarded := true
+	b := fakeRunningWithConfig(sharedBrowserConfig{
+		ProfileDir: t.TempDir(),
+		Now:        func() time.Time { return now },
+		Unguarded:  func() bool { return unguarded },
+		TaskProxy:  g.s.browserProxyForTask,
+		Task:       g.m.sharedBrowserTask,
+	})
+	g.s.browser = b
+	task := g.newTask(t, db.TaskCreateOptions{UseBrowser: true})
+	id := mustTaskID(t, task.ID)
+	b.profileScope = taskProfileScope(id)
+
+	row := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "npx", Args: []byte(`["@playwright/mcp"]`)}
+	if dial, shared, revoke := b.taskMCP(t.Context(), row, agent.RunInfo{TaskID: id}, "t/worker"); dial != nil || shared || revoke != nil {
+		t.Errorf("the run got a browser: %v shared=%t", dial, shared)
+	}
+	if err := b.EnsureTask(t.Context(), taskProfileScope(id), "", "", "", task.ID); err == nil || err.Error() != sharedBrowserUnguarded {
+		t.Errorf("EnsureTask: %v", err)
+	}
+	if r := b.TaskGate(id); r != sharedBrowserUnguarded {
+		t.Errorf("a run that had the browser: %q", r)
+	}
+	if code, body := g.do(t, "POST", "/api/browser/start", `{"task_id":`+task.ID+`}`); code != 409 || body["error"] != sharedBrowserUnguarded {
+		t.Errorf("start: %d %v", code, body)
+	}
+	if code, body := g.do(t, "GET", "/api/browser/status", ""); code != 200 || body["unguarded"] != true {
+		t.Errorf("status: %d %v", code, body)
+	}
+	unguarded = false
+	if r := b.TaskGate(id); r != "" {
+		t.Errorf("guarded again: %q", r)
+	}
+	if b.Status().Unguarded {
+		t.Error("status still unguarded")
+	}
+}
+
+// The state is read from the server: capture on guards, capture off does not,
+// unless the sandbox is required.
+func TestBrowserUnguarded(t *testing.T) {
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	agent.SetSandboxExecutor(nil)
+	s := &Server{m: &Manager{traffic: &traffic.Traffic{}, trafficOn: true}}
+	if s.browserUnguarded() {
+		t.Error("capture on")
+	}
+	s.m.trafficOn = false
+	if !s.browserUnguarded() {
+		t.Error("capture off, no sandbox")
+	}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	if s.browserUnguarded() {
+		t.Error("the required sandbox has its policy proxy")
+	}
+}
+
+// The URL rules of a task hold for what its pages request, not only for the URL
+// the agent opens.
+func TestBrowserURLRulesHoldForPages(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	if _, err := g.m.pg.Assets().CreateTaskInterceptRule(mustTaskID(t, task.ID), "block", "fuzzy_url", "/blocked/", "", true); err != nil {
+		t.Fatal(err)
+	}
+	check := g.m.browserTaskURLCheck(task.ID)
+	if err := check(t.Context(), "http://shop.example.com/"); err != nil {
+		t.Errorf("another path: %v", err)
+	}
+	if err := check(t.Context(), "http://shop.example.com/blocked/admin"); err == nil || !strings.Contains(err.Error(), intercept.TargetRuleBlocked) {
+		t.Errorf("blocked path: %v", err)
+	}
+	if err := g.m.browserTaskURLCheck("999999999")(t.Context(), "http://shop.example.com/"); err == nil {
+		t.Error("a browser of no task may request pages")
 	}
 }

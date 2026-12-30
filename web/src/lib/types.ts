@@ -2272,6 +2272,8 @@ export interface SharedBrowserStatus {
   waiting_tasks?: { id: string; name: string; since?: string }[];
   // The browser MCP server exists and is enabled; only in the answer of GET status.
   mcp_ready?: boolean;
+  // Traffic capture is off and the sandbox is not required: no task gets a browser.
+  unguarded?: boolean;
   width: number;
   height: number;
 }
