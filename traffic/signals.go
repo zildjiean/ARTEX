@@ -79,6 +79,7 @@ type SignalOptions struct {
 
 type decoyScan struct {
 	marks         map[string]string
+	damaged       int // exchanges left out: "" in marks proves nothing when there are any
 	truncated     bool
 	baselineHosts map[string]bool
 }
@@ -199,6 +200,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount && t.streamsUnchanged(ctx, cached) {
 			return sliceSignalReport(displayHost, cached.scanned, cached.damaged, cached.scanTruncated, cached.signals, limit), decoyScan{
 				marks:         cached.marks,
+				damaged:       cached.damaged,
 				truncated:     cached.scanTruncated,
 				baselineHosts: cached.baselineHosts,
 			}, nil
@@ -317,6 +319,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 	return sliceSignalReport(displayHost, scanned, damaged, scanTruncated, signals, limit), decoyScan{
 		marks:         marks,
+		damaged:       damaged,
 		truncated:     scanTruncated,
 		baselineHosts: baselineHosts,
 	}, nil

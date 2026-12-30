@@ -1610,6 +1610,7 @@ export interface PromptVersion {
 export interface AgentDetail {
   agent: Agent;
   prompt: string;
+  prompt_default?: string; // built-in default prompt of this version ("" = the agent has none)
   variables: PromptVar[];
   versions: PromptVersion[];
   visibility: { mcp: number[]; skill: string[] };

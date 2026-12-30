@@ -3254,5 +3254,9 @@
   "Unfinished tasks without a scope set by a person": "Tâches non terminées sans périmètre défini par une personne",
   "Work that names a host ARTEX cannot read": "Travaux qui citent un hôte qu'ARTEX ne peut pas lire",
   "Findings without bound traffic that lead to no recorded host": "Constats sans trafic lié qui ne mènent à aucun hôte enregistré",
-  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Ajoutez un périmètre à la main sous Vue d'ensemble, attendez la fin de la tâche ou supprimez-la. Un mot-clé ne suffit pas, et un périmètre saisi par un agent compte dès que vous ajoutez le même vous-même."
+  "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough, and a scope that an agent entered counts once you add the same one yourself.": "Ajoutez un périmètre à la main sous Vue d'ensemble, attendez la fin de la tâche ou supprimez-la. Un mot-clé ne suffit pas, et un périmètre saisi par un agent compte dès que vous ajoutez le même vous-même.",
+  "View default": "Voir la valeur par défaut",
+  "Full text": "Texte intégral",
+  "The saved prompt is the built-in default.": "Le prompt enregistré est la valeur par défaut intégrée.",
+  "Red: only in the saved prompt. Green: only in the built-in default.": "Rouge : uniquement dans le prompt enregistré. Vert : uniquement dans la valeur par défaut intégrée."
 }
