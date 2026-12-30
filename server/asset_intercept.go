@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -68,7 +69,16 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := validateAssetInterceptRuleReq(&req); err != nil {
+	rules, err := pg.ListAssetInterceptRulesContext(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	validate := validateAssetInterceptRuleReq
+	if keepsStoredPattern(rules, id, "", req.Kind, req.Pattern) {
+		validate = validateStoredBlockRule
+	}
+	if err := validate(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -114,6 +124,17 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if req.Enabled {
+		rules, err := pg.ListAssetInterceptRulesContext(r.Context())
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if err := checkBlockRuleSwitchOn(rules, id); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	if err := pg.ToggleAssetInterceptRule(id, req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -147,6 +168,34 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 // write path takes and also every single-label name (db.StoredBlockDomain).
 func validateStoredBlockRule(req *assetInterceptRuleReq) error {
 	return validateBlockRule(req, db.StoredBlockDomain)
+}
+
+func ruleByID(rules []db.AssetInterceptRule, id int64) (db.AssetInterceptRule, bool) {
+	i := slices.IndexFunc(rules, func(r db.AssetInterceptRule) bool { return r.ID == id })
+	if i < 0 {
+		return db.AssetInterceptRule{}, false
+	}
+	return rules[i], true
+}
+
+// checkBlockRuleSwitchOn refuses to switch on a stored block rule that cannot be
+// enforced: with such a rule on, the egress scope of every task it applies to is closed.
+func checkBlockRuleSwitchOn(rules []db.AssetInterceptRule, id int64) error {
+	r, ok := ruleByID(rules, id)
+	if !ok || r.Action == "allow" {
+		return nil
+	}
+	if err := validateStoredBlockRule(&assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}); err != nil {
+		return fmt.Errorf("this rule cannot be enforced and would stop all sandbox egress, so it stays off; correct or delete it: %w", err)
+	}
+	return nil
+}
+
+// keepsStoredPattern reports whether an edit leaves action, kind and pattern of the stored
+// rule as they are, for example when only its note changes.
+func keepsStoredPattern(rules []db.AssetInterceptRule, id int64, action, kind, pattern string) bool {
+	r, ok := ruleByID(rules, id)
+	return ok && r.Action == action && r.Kind == kind && r.Pattern == strings.TrimSpace(pattern)
 }
 
 // validateBlockRule also asks the egress policy: it refuses to start with a rule that it

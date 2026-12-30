@@ -131,7 +131,22 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := validateTaskInterceptRuleReq(&req); err != nil {
+	rules, err := pg.Assets().ListTaskInterceptRulesContext(r.Context(), taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if req.Action == "" {
+		req.Action = "block"
+	}
+	if req.Action == "block" && keepsStoredPattern(rules, ruleID, "block", req.Kind, req.Pattern) {
+		v := assetInterceptRuleReq{Kind: req.Kind, Pattern: req.Pattern}
+		err = validateStoredBlockRule(&v)
+		req.Pattern = v.Pattern
+	} else {
+		err = validateTaskInterceptRuleReq(&req)
+	}
+	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -187,6 +202,17 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if req.Enabled {
+		rules, err := pg.Assets().ListTaskInterceptRulesContext(r.Context(), taskID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if err := checkBlockRuleSwitchOn(rules, ruleID); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if err := pg.Assets().ToggleTaskInterceptRule(taskID, ruleID, req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())

@@ -477,8 +477,12 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 // carries task_scope rows, but none of them widen the sandbox egress
 // allowlist (agent-stamped rows are coverage-only until an operator approves
 // them), so the per-task proxy starts empty and denies every connection. ""
-// when there is nothing to warn about.
-func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) string {
+// when there is nothing to warn about. scopeErr is the error of reading the scope: then
+// the allowlist is empty for another reason, and an approval would not help.
+func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo, scopeErr error) string {
+	if scopeErr != nil {
+		return "sandbox egress closed: the egress scope of this task could not be read, so every connection from the sandbox will be denied. This is not a missing approval. The cause, for example a block rule that cannot be enforced, is in the server log."
+	}
 	if pg == nil || tid <= 0 || len(info.ScopeDomains) > 0 || len(info.ScopeCIDRs) > 0 {
 		return ""
 	}
