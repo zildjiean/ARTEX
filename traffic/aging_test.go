@@ -1246,12 +1246,20 @@ func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
 	total := sum.Scanned
 	runAging(t, tr, agingAll(AgingTarget{Host: host, UpTo: future()}))
 
+	var whole []byte
+	if err := tr.db.QueryRow(`SELECT packed FROM exchange_bodies WHERE id=?`, bad).Scan(&whole); err != nil {
+		t.Fatal(err)
+	}
 	for name, damage := range map[string]string{
 		"cut":      `substr(packed,1,length(packed)-3)`,
 		"no head":  `substr(packed,1,3)`,
 		"no magic": `x'ff'`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			// Each case damages the whole value, not what the case before left of it.
+			if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=? WHERE id=?`, whole, bad); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := tr.db.Exec(`UPDATE exchange_bodies SET packed=`+damage+` WHERE id=?`, bad); err != nil {
 				t.Fatal(err)
 			}
