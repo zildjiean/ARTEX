@@ -89,19 +89,9 @@ var (
 	// reRangeEnd matches the rest of an IPv4 range: "-10.0.0.20", "-20".
 	reRangeEnd = regexp.MustCompile(`^(?:\s*[-–]\s*((?:\d{1,3}\.){3}\d{1,3})|-(\d{1,3}))\b`)
 	rePath     = regexp.MustCompile(`^/[^\s,;'"]*`)
-	// reNotUsed matches text that ends by telling not to use the URL after it. Not
-	// to use a page means not to use its host.
-	// reNotUsedList is the same where nothing stands between the words and the URLs:
-	// "Do not use sqlmap on:" is about sqlmap.
-	reNotUsedList = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*ใช้)(?:\s*(?:\b(?:the|these|following|reference|hosts?|sites?|urls?|pages?|domains?)\b|เว็บไซต์|เว็บ|โดเมน|โฮสต์|ต่อไปนี้|เหล่านี้))*\s*[:：]?\s*(?:(?:[*•–-]|\d{1,3}[.)])\s*)?$`)
-	reNotUsed     = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
-	// reOthers matches words that spare the addresses the text names itself: "the
+	// reOtherAddresses matches words that spare the addresses the text names itself: "the
 	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
-	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
-	// rePluralAfter and reConjunction show that what stands behind the last name of
-	// a list is about the names before it too.
-	rePluralAfter = regexp.MustCompile(`(?i)^(?:[^\p{L}\n]*(?:are|were|both|all)\b|[ \t:*"'` + "`" + `]*(?:excluded|out[ -]of[ -]scope|off[ -]limits)\b)`)
-	reConjunction = regexp.MustCompile(`(?i)\b(?:and|or)\b|[&+]|และ|หรือ|กับ`)
+	reOtherAddresses = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
 )
 
 // hostMentions returns the hosts of a text by position. It also finds the given
@@ -291,79 +281,6 @@ func (m *hostMention) extendNetwork(text string) {
 // firstBytes returns the start of text. A pattern that is tied to the start takes time
 // for the whole text, which would be done again for every host.
 func firstBytes(text string) string { return text[:min(200, len(text))] }
-
-// exclusions are the hosts, networks and pages that a text excludes.
-type exclusions struct {
-	names, parents map[string]bool // parents stand for all hosts below them
-	spoken         map[string]bool // hosts that the text names without excluding them
-	named          map[string]bool // those that a label or a verb names as the target
-	guarded        map[string]bool // those that guardExcluded found
-	pages          map[string][]excludedPage
-	nets           []excludedNet
-}
-
-type excludedPage struct {
-	url  *url.URL
-	host bool // the text says not to use it, which means its host
-}
-
-type excludedNet struct {
-	first, last netip.Addr
-	others      bool // "the rest of 10.0.0.0/24"
-}
-
-func newExclusions() *exclusions {
-	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, named: map[string]bool{}, guarded: map[string]bool{}, pages: map[string][]excludedPage{}}
-}
-
-// host reports whether the text excludes a host that it names itself.
-func (x *exclusions) host(host string) bool {
-	host = canonicalTargetHost(host)
-	if x.names[host] {
-		return true
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return slices.ContainsFunc(x.nets, func(n excludedNet) bool {
-			return n.first.Compare(addr) <= 0 && addr.Compare(n.last) <= 0 && !(n.others && x.spoken[host])
-		})
-	}
-	return anyParent(host, x.parents)
-}
-
-func anyParent(host string, set map[string]bool) bool {
-	if len(host) > 253 { // not a DNS name; keeps the walk short
-		return false
-	}
-	for more := true; more; {
-		if _, host, more = strings.Cut(host, "."); set[host] {
-			return true
-		}
-	}
-	return false
-}
-
-// rule reports whether the text excludes the target of an allow rule. When the
-// text does not name that host otherwise, nothing in it speaks for the host and
-// doubt counts against it: "example.com" then excludes its subdomains too, and
-// "*.example.com" example.com itself.
-//
-// A host that both the rule and the text name as the target stays the target when
-// only its network or a wildcard is excluded. So does one without a dot, which can be
-// any word: "Test http://shop:3000. Do not brute force the shop login."
-func (x *exclusions) rule(r ruleTarget) bool {
-	kept := x.named[r.host] && (!x.names[r.host] || !strings.ContainsAny(r.host, ".:"))
-	if !kept && x.host(r.host) {
-		return true
-	}
-	spoken := x.spoken[r.host]
-	if slices.ContainsFunc(x.pages[r.host], func(p excludedPage) bool {
-		return p.host && !spoken || r.page != nil && coversPage(p.url, r.page)
-	}) {
-		return true
-	}
-	_, err := netip.ParseAddr(r.host)
-	return !spoken && err != nil && (x.parents[r.host] || anyParent(r.host, x.names))
-}
 
 // coversPage reports whether page is the excluded one or below it. An excluded
 // page with a query is only that one.

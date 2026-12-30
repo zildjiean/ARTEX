@@ -47,6 +47,104 @@ func TestStartRootTexts(t *testing.T) {
 	}
 }
 
+// The clear cases: the panel takes the root by itself.
+func TestClearTargetIsTheRoot(t *testing.T) {
+	for _, text := range []string{
+		"{S}", "shop.example.com", "Test {S}", "Find SQL injection in {S}", "ช่วยทดสอบเว็บ {S} ให้หน่อย", "请测试 {S} 的登录",
+		"Target: {S}", "Targets: {S}", "Target {S}", "เป้าหมาย: {S}", "เป้าหมาย {S}", "เป้าหมายคือ {S}", "目标：{S}", "测试范围：{S}", "Scope: {S}", "ขอบเขต: {S}",
+		"**Target:** {S}", "- Target: {S}", "## Target\n{S}", "[Targets]\n- {S}", "**เป้าหมาย / Scope**\n- {S}", "| เป้าหมาย | {S} |", "Target (production): {S}", "Target: [{S}]({S})",
+		"เป้าหมาย: ร้านค้า ({S})", "เป้าหมาย: ร้านค้า\nURL: {S}",
+		"เป้าหมาย: {S}\nยกเว้น: {D}", "ยกเว้น: {D}\nเป้าหมาย: {S}", "Target: {S}\nExcept: {D}", "Target: {S}\nOut of scope:\n- {D}\n- mail.example.org", "Out of scope:\n- {D}\n\nTarget: {S}",
+		"目标：{S}\n排除：{D}", "Target: {S}. Out of scope: {D}", "Target: {S}. {D} is out of scope.", "Do not test {D}. Target: {S}",
+		"Scope:\n- {S}\n- {D} (out of scope)", "In scope:\n- {S}\n- b.example.com\n\nOut of scope:\n- {D}",
+		"Target: {S}, not /admin", "Target: {S} (except /pay and /cart)", "เป้าหมาย: {S} ยกเว้น /admin", "Target: {S}\nDo not test {S}/admin",
+		"Target: {S} (other assets found during the recon are out of scope, do not test them)", "Target: {S}. Do not test other hosts.", "目标：{S}（其他资产不在范围内，禁止测试）",
+		"Target: {S}, no denial of service", "Target: {S}. Do not delete data.", "Target: {S}\nDo not leave the scope", "เป้าหมาย: {S}\nห้ามทดสอบนอกขอบเขต",
+		"Target: {S}\nห้ามทำ DoS\nห้ามทดสอบตอนกลางคืน\nReference: {D}", "Contact soc@example.org. Test {S}",
+	} {
+		asGoal(fill(text), func(text string) {
+			if got := rootOf(text); got != shopURL+":443" {
+				t.Errorf("%q: root %q", text, got)
+			}
+		})
+	}
+	// With several labelled targets the first one that nothing speaks against.
+	for text, want := range map[string]string{
+		"เป้าหมาย: https://a.example.com และ https://b.example.com":         "https://a.example.com:443",
+		"Target: {D} is not in scope any more\n\nTarget: {S}":               shopURL + ":443",
+		"Target: http://192.0.2.10:8080/app":                                "http://192.0.2.10:8080",
+		"เป้าหมาย: <https://www.shop.example.com:8443/a?b=1> และ subdomain": "https://www.shop.example.com:8443",
+	} {
+		if got := rootOf(fill(text)); got != want {
+			t.Errorf("%q: root %q, want %q", text, got, want)
+		}
+	}
+}
+
+// The first line of a long goal made from a template, with the ways to fill it in. The
+// callback hosts and the hosts further down are never the root.
+func TestTemplateGoalKeepsItsTarget(t *testing.T) {
+	rest := " OOB callback domain ที่อนุมัติ: oast.pro, oast.live, oast.site. ภาษารายงาน: อังกฤษ. บัญชีทดสอบ: <มี หรือ ไม่มี>.\n" +
+		"ข้อห้าม: ห้าม DoS/DDoS หรือโหลดหนักจนระบบช้า ห้ามแก้ไขหรือลบข้อมูลของผู้ใช้จริง\n\nวิธีทำงาน:\n1. ใช้ https://crt.sh และ https://web.archive.org หา subdomain\n2. ห้ามใช้ข้อมูลจาก https://docs.example.org\n" +
+		"- ถ้าเจอ host ของผู้อื่น ห้ามทดสอบ ให้จดไว้\n\nOut of scope:\n- mail.example.org\n- *.example.net\n"
+	for addr, want := range map[string]string{
+		"https://www.shop.example.com/": "https://www.shop.example.com:443", "https://shop.example.com": "https://shop.example.com:443", "https://shop.example.com:8443/": "https://shop.example.com:8443",
+		"http://shop.example.com/app/login.php?x=1": "http://shop.example.com:80", "https://192.0.2.10/": "https://192.0.2.10:443", "www.shop.example.com": "https://www.shop.example.com:443",
+		"<https://www.shop.example.com/>": "https://www.shop.example.com:443", "<TARGET URL เต็ม เช่น https://www.shop.example.com/>": "https://www.shop.example.com:443",
+		"https://a.example.com/ และ https://b.example.com/": "https://a.example.com:443", "https://a.example.com/, https://b.example.com/": "https://a.example.com:443",
+	} {
+		for _, head := range []string{
+			"เป้าหมาย: {A} และทุก subdomain ของ shop.example.com (asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
+			"เป้าหมาย: {A} และทุก subdomain ของ <shop.example.com> (เฉพาะ host ที่ระบุใน Target และ subdomain; asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
+			"Target: {A} and all subdomains of shop.example.com (other assets found during recon go to the ledger as out of scope, do not test).",
+			"目标：{A} 以及 shop.example.com 的所有子域名（其他资产记录为范围外，禁止测试）。",
+		} {
+			for _, description := range []string{"", "Example shop, yearly test", "ทดสอบเจาะระบบเว็บไซต์ร้านค้า"} {
+				if got := rootOf(taskText(description, strings.ReplaceAll(head, "{A}", addr)+rest)); got != want {
+					t.Errorf("%q in %.40q: root %q, want %q", addr, head, got, want)
+				}
+			}
+		}
+	}
+}
+
+// The other cases give no root, and offer the hosts to the person: those that the text
+// excludes last and marked.
+func TestUnclearTextOffersItsHosts(t *testing.T) {
+	for text, want := range map[string]string{
+		"Find bugs in {S}. Never test {D}.":              "+shop -docs",
+		"Do not test {D}, test {S} instead":              "+shop -docs",
+		"Do not test {D}, only {S}":                      "+shop -docs",
+		"Skip {D} and test {S}":                          "+shop -docs",
+		"ห้ามทดสอบ {D} ให้ทดสอบ {S}":                     "+shop -docs",
+		"ทดสอบ {S} ยกเว้น {D}":                           "+shop -docs",
+		"Target: {S} (out of scope: {D})":                "+shop -docs",
+		"不要测试 {D}，只测试 {S}":                               "+shop -docs",
+		"Test {S} and {D}":                               "+shop +docs",
+		"Test {S} and {D} are out of scope":              "-shop -docs",
+		"Target: {D}, mail.example.org are out of scope": "-docs -mail",
+		"เป้าหมาย: {D} งดทดสอบ\nเป้าหมาย: {S}\n{S} หยุดก่อน": "-docs -shop",
+		"{D} is out of scope":                       "-docs",
+		"Do not test {D}/login":                     "-docs",
+		"Target: {D}\nThis one is out of scope.":    "-docs",
+		"Scope:\n- {D} (removed from scope)\n- {S}": "+shop -docs",
+		"Find bugs. Callbacks go to a1.oast.pro, https://oast.live and soc@example.net": "",
+	} {
+		r := readText(taskText("", fill(text)), nil)
+		if root := r.root(nil); root != "" {
+			t.Errorf("%q: root %q", text, root)
+		}
+		var got []string
+		for _, f := range r.found() {
+			name, _, _ := strings.Cut(strings.TrimPrefix(f.Target, "https://"), ".")
+			got = append(got, map[bool]string{true: "-", false: "+"}[f.Excluded]+name)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q offers %q, want %q", text, got, want)
+		}
+	}
+}
+
 // A labelled target keeps its root, whatever rules and excluded hosts follow.
 func TestLabelledTargetKeepsItsRoot(t *testing.T) {
 	heads := []string{"เป้าหมาย: {S}", "เป้าหมาย {S}", "เป้าหมายคือ {S}", "เป้าหมายการทดสอบ: {S}", "ขอบเขต: {S}", "Target: {S}", "Target URL: {S}", "**Target:** {S}", "- Target: {S}", "The target is {S}",
@@ -55,7 +153,7 @@ func TestLabelledTargetKeepsItsRoot(t *testing.T) {
 	rules := []string{"ห้ามทำ DoS", "ห้าม brute force รหัสผ่าน", "ห้ามลบหรือแก้ไขข้อมูล", "ห้ามทำให้ระบบล่ม", "ห้ามทดสอบตอนกลางคืน", "ห้ามทดสอบระบบอื่นที่ไม่เกี่ยวข้อง", "ไม่ทำลายข้อมูล",
 		"Do not run DoS", "Never delete production data", "No social engineering", "Avoid crashing the server", "Do not test at night", "No testing between 9 and 17", "Do not leave the scope",
 		"DoS is out of scope", "Do not use the docs at {D}"}
-	joins := []string{"\n{1}", "\n\nข้อห้าม:\n- {1}\n- {2}", "\nRules:\n1. {1}\n2. {2}\n", "\n{1}\nห้ามทดสอบ:\n- {D}", "\n{1}\n\nOut of scope:\n{D}\nhttps://b.example.net", ". {1}. {2}.", " {1} {2}", "\n{1}\nหลีกเลี่ยง {D}"}
+	joins := []string{"\n{1}", "\n\nข้อห้าม:\n- {1}\n- {2}", "\nRules:\n1. {1}\n2. {2}\n", "\n{1}\nห้ามทดสอบ:\n- {D}", "\n{1}\n\nOut of scope:\n{D}\nhttps://b.example.net", "\n{1}\nหลีกเลี่ยง {D}"}
 	for _, head := range heads {
 		for i, rule := range rules {
 			for _, join := range joins {
@@ -92,30 +190,49 @@ func TestExcludedHostIsNoRoot(t *testing.T) {
 	}
 }
 
-// An exact allow rule names the root, unless the text excludes that host.
+// An exact allow rule chooses among the targets of the text and never outweighs it.
 func TestAllowRuleAndText(t *testing.T) {
-	for _, c := range []struct{ rule, text, want string }{
-		{shopURL, "Test {D}", shopURL},
-		{shopURL, "No DoS. Test {S}", shopURL},
-		{shopURL, "Target: {D}. No DoS.", shopURL},
-		{docsURL, "Target: {S}. Do not test {D}.", shopURL + ":443"},
-		{docsURL, "Do not test {D}.", ""},
-		{"https://no.example.com", "Test {S}", "https://no.example.com"},
+	const other = "https://no.example.com"
+	for _, c := range []struct {
+		text  string
+		rules []string
+		want  string
+	}{
+		{"Test our shop", []string{shopURL}, shopURL + ":443"}, // the text names no host
+		{"Test {S}", []string{shopURL}, shopURL + ":443"},
+		{"Test shop.example.com", []string{"https://www.shop.example.com"}, "https://www.shop.example.com:443"},
+		{"Target: {S}\nTarget: {D}", []string{docsURL}, docsURL + ":443"},
+		{"เป้าหมาย: {S} และ {D}", []string{docsURL}, docsURL + ":443"},
+		{"Target: {S}\nDo not test {D}", []string{docsURL, shopURL}, shopURL + ":443"},
+		// contradictions
+		{"Target: {S}\nDo not test {D}", []string{docsURL}, ""},
+		{"Do not test {D}.", []string{docsURL}, ""},
+		{"Test {S}", []string{other}, ""},
+		{"Do not test {D}, test {S} instead", []string{shopURL}, ""},
+		// the rule never moves the root to a host that the text only mentions or excludes
+		{"เป้าหมาย: {D} งดทดสอบ\n- {S}", []string{shopURL}, ""},
+		{"Target: {D} was removed from scope\n- {S}", []string{shopURL}, ""},
+		{"ทดสอบ {S} ระบบ out of scope\n- {D}/docs", []string{shopURL}, ""},
+		{"Target: {S}\nReference: {D}", []string{docsURL}, ""},
 	} {
-		if got := strings.Replace(rootText(fill(c.text), exactAllowTargets([]db.AssetInterceptRule{allowRule("exact_url", fill(c.rule))})...), "https://shop.example.com:443", shopURL+":443", 1); got != c.want {
-			t.Errorf("rule %s, text %q: %q, want %q", c.rule, c.text, got, c.want)
+		rules := make([]db.AssetInterceptRule, len(c.rules))
+		for i, r := range c.rules {
+			rules[i] = allowRule("exact_url", r)
+		}
+		if got := rootWith(fill(c.text), rules...); got != c.want {
+			t.Errorf("rules %v, text %q: %q, want %q", c.rules, c.text, got, c.want)
 		}
 	}
 }
 
 func TestRestrictedSigns(t *testing.T) {
-	for _, text := range []string{"don't", "DON’T", "no", "Out of scope", "ห้าม", "อย่า", "หลีกเลี่ยง", "ข้าม", "only this", "unauthorised", "เฉพาะ"} {
-		if !restricted("Test " + shopURL + " " + text) {
+	for _, text := range []string{"don't", "DON’T", "no", "Out of scope", "ห้าม", "อย่า", "หลีกเลี่ยง", "ข้าม", "unauthorised"} {
+		if !restricts(text) {
 			t.Errorf("%q is a sign", text)
 		}
 	}
 	for _, text := range []string{"Test " + shopURL + " อย่างละเอียด", "https://no.example.com/avoid", "Find notes on not.example.com quickly", "แสดงผลลงด้วย " + shopURL} {
-		if restricted(text) {
+		if restricts(maskHosts(text, hostMentions(text, nil))) {
 			t.Errorf("%q has no restriction", text)
 		}
 	}
@@ -128,7 +245,7 @@ func TestHarmlessWords(t *testing.T) {
 		"Test {S} without login": shopURL + ":443", "Test {S}/shop without valid credentials": shopURL + ":443", "Test {S} (no rate limit)": shopURL + ":443",
 		"Test {S}, no rate limiting": shopURL + ":443", "Test {S} with exceptional care": shopURL + ":443",
 		"Test {S} without login. {D} had its turn": "", "Test {S} without touching {D}": "", "Leave {D} without login": "", "Test all without login. Give {D} a miss": "",
-		"{D} without login is an exception": "", "All sites except {D} without login": "", "Not {D} without login": "", "{D} without a login page": "",
+		"{D} without login is an exception": "", "All sites except {D} without login": "", "Not {D} without login": "",
 	} {
 		if got := rootOf(fill(text)); got != want {
 			t.Errorf("%q: root %q, want %q", text, got, want)
