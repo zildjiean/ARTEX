@@ -28,7 +28,9 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
       (found) => {
         if (!ctl.signal.aborted) setSuggestions(found);
       },
-      () => {}, // the field works without them
+      () => {
+        // the field works without them
+      },
     );
     return () => ctl.abort();
   }, [taskId]);
