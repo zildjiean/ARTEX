@@ -461,11 +461,14 @@ func (f *agingFixture) beside(write func(i int) error) agingLastRun {
 
 // When people or evidence change something all the time the run gives up: after a few plans,
 // not as complete, and what was listed stays listed, so that the next run deletes it at once.
+// The change comes after every plan and not from a second goroutine: a batch may be deleted
+// when nothing changed since its plan, and on a busy machine a writer can pause for that long.
+// TestTrafficAgingBesideAWriter has such a writer.
 func TestTrafficAgingGivesUp(t *testing.T) {
 	message := `INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','go on' FROM tasks WHERE name='open'`
 	for name, c := range map[string]struct {
 		phase string
-		plans int // at most
+		plans int // the first, one for each change that is accepted
 	}{"before a deletion": {"delete", 6}, "while compressing": {"compress", 4}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -479,8 +482,14 @@ func TestTrafficAgingGivesUp(t *testing.T) {
 				f.s.aging.maxPlans = 3
 			}
 			listed := len(f.listed())
-			last := f.beside(func(int) error { _, err := f.pg.Exec(message); return err })
-			if last.Complete || last.Stopped != agingStopChanges || last.Deleted != 0 || f.s.aging.plans > c.plans {
+			f.s.aging.stepHook = func(s string) {
+				if s == "planned" {
+					f.exec(message)
+				}
+			}
+			last := f.run()
+			f.s.aging.stepHook = nil
+			if last.Complete || last.Stopped != agingStopChanges || last.Deleted != 0 || f.s.aging.plans != c.plans {
 				t.Fatalf("%d plans, %+v", f.s.aging.plans, last)
 			}
 			if c.phase == "compress" {
@@ -491,6 +500,116 @@ func TestTrafficAgingGivesUp(t *testing.T) {
 			}
 			if last = f.run(); !last.Complete || last.Deleted != 2000 || len(f.listed()) != 0 {
 				t.Fatalf("%+v", last)
+			}
+		})
+	}
+}
+
+// However fast or slow somebody writes: no batch goes that was checked after a message which
+// its plan does not know.
+func TestTrafficAgingBesideAWriter(t *testing.T) {
+	for name, pause := range map[string]time.Duration{"without a pause": 0, "20 ms": 20 * time.Millisecond, "150 ms": 150 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 200)
+			var begun, done atomic.Int64
+			var known, seen int64 // begun when the plan was ready, done when the check began
+			bad, checks := 0, 0
+			f.s.aging.stepHook = func(s string) {
+				switch s {
+				case "planned":
+					known = begun.Load()
+				case "checking":
+					seen = done.Load()
+				case "checked":
+					if checks++; seen > known {
+						bad++
+					}
+				}
+			}
+			last := f.beside(func(int) error {
+				begun.Add(1)
+				_, err := f.pg.Exec(`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','go on' FROM tasks WHERE name='open'`)
+				done.Add(1)
+				time.Sleep(pause)
+				return err
+			})
+			t.Logf("%d plans, %d batches, %d messages, %d deleted, stopped %q", f.s.aging.plans, checks, done.Load(), last.Deleted, last.Stopped)
+			if bad > 0 || last.Complete != (last.Deleted == 200) || !last.Complete && last.Stopped != agingStopChanges {
+				t.Fatalf("%d of %d batches after a message that the plan did not know, %+v", bad, checks, last)
+			}
+		})
+	}
+}
+
+// A busy recorder may keep a checked batch waiting. What a person writes meanwhile counts, and
+// so does new traffic of the host.
+func TestTrafficAgingWaitsForTheRecorder(t *testing.T) {
+	for name, c := range map[string]struct {
+		do      func(f *agingFixture)
+		deleted int64
+	}{
+		"nothing": {func(*agingFixture) {}, 160},
+		"a message names the host": {func(f *agingFixture) {
+			f.exec(`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','look at old.example.com again' FROM tasks WHERE name='open'`)
+		}, 32},
+		"another message": {func(f *agingFixture) {
+			f.exec(`INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user','go on' FROM tasks WHERE name='open'`)
+		}, 160},
+		"new traffic": {func(f *agingFixture) {
+			if _, err := f.tr.DB().Exec(`UPDATE exchanges SET ts=? WHERE id=(SELECT id FROM exchanges WHERE host='old.example.com' ORDER BY ts DESC,rowid DESC LIMIT 1)`, time.Now().Unix()); err != nil {
+				f.t.Error(err)
+			}
+		}, 32},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 160)
+			batch := 0
+			f.s.aging.stepHook = func(s string) {
+				if s != "checked" {
+					return
+				}
+				if batch++; batch == 2 {
+					// As if the lock came only now.
+					c.do(f)
+					time.Sleep(2 * agingFreshCheck)
+				}
+			}
+			if last := f.run(); last.Deleted != c.deleted || last.Error {
+				t.Fatalf("%d batches, %+v", batch, last)
+			}
+		})
+	}
+}
+
+// Two people write at once and the lower id is committed last: the plan knows the higher one.
+func TestTrafficAgingSeesALateCommit(t *testing.T) {
+	for name, write := range map[string]string{
+		"task": `INSERT INTO activity(exploration_id,worker,kind,detail) SELECT exploration_id,'user','user',$1::text FROM tasks WHERE name='open'`,
+		"chat": `INSERT INTO conversation_activities(conversation_id,worker,kind,detail) SELECT max(id),'user','user',$1::text FROM conversations`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := busyFixture(t, 160)
+			f.exec(`INSERT INTO conversations(agent_key,title) VALUES('assistant','x')`)
+			tx, err := f.pg.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck // no-op once committed
+			if _, err := tx.Exec(write, "look at old.example.com again"); err != nil {
+				t.Fatal(err)
+			}
+			f.exec(write, "go on")
+			at := f.after("delete", 2, func() {
+				if err := tx.Commit(); err != nil {
+					t.Error(err)
+				}
+			})
+			last := f.run()
+			if _, deleted := at(); deleted != 32 || last.Deleted != deleted {
+				t.Fatalf("%d deleted before the message, %+v", deleted, last)
 			}
 		})
 	}

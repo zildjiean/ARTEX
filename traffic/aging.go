@@ -242,7 +242,9 @@ type AgingOptions struct {
 	Allowed func(AgingTarget) bool
 	// Delete runs remove with the ids that must stay, while nothing can bind an
 	// exchange to a finding. It does not call remove when the target no longer holds.
-	Delete func(target AgingTarget, ids []string, remove func(keep map[string]bool) error) error
+	// remove may have to wait long for a busy recorder. It asks still, which may be nil,
+	// when it has the lock, and deletes nothing when that no longer agrees.
+	Delete func(target AgingTarget, ids []string, remove func(keep map[string]bool, still func() (bool, error)) error) error
 	// MinFree ends the run when the filesystem has fewer free bytes.
 	MinFree int64
 	// Grace is how long a replaced index stays readable for a request that chose it
@@ -1185,21 +1187,30 @@ ORDER BY e.ts,e.rowid LIMIT ?`, tg.Host, tg.UpTo, ts, rowid, limit)
 		}
 		var held, waited time.Duration
 		asked := false
-		if err := r.opt.Delete(tg, ids, func(keep map[string]bool) error {
-			asked = true
+		if err := r.opt.Delete(tg, ids, func(keep map[string]bool, still func() (bool, error)) error {
 			drop := make([]string, 0, len(ids))
 			for _, id := range ids {
 				if !keep[id] {
 					drop = append(drop, id)
 				}
 			}
-			r.res.KeptBound += int64(len(ids) - len(drop))
 			if len(drop) == 0 {
+				asked = true
+				r.res.KeptBound += int64(len(ids))
 				return nil
 			}
 			var err error
-			held, waited, err = r.hold(func() error { return r.deleteBatch(tg.Host, drop, ts, legacy) })
-			if err == nil {
+			held, waited, err = r.hold(func() error {
+				if still != nil {
+					if ok, err := still(); err != nil || !ok {
+						return err
+					}
+				}
+				asked = true
+				return r.deleteBatch(tg.Host, drop, ts, legacy)
+			})
+			if err == nil && asked {
+				r.res.KeptBound += int64(len(ids) - len(drop))
 				r.res.Deleted += int64(len(drop))
 			}
 			return err
