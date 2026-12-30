@@ -16,7 +16,7 @@ import (
 // the grant, so the request stays pending. The raw error stays in the log.
 const egressGrantErrorLabel = "The approval was not saved because the egress grant could not be written."
 
-const egressGrantReason = "target-gate approval"
+const egressGrantReason = db.TargetApprovalReason
 
 type egressScopeEntry struct {
 	kind  string
@@ -93,6 +93,10 @@ func (s *Server) grantPinnedTarget(tx *sql.Tx, taskID int64, target db.Intercept
 			continue
 		}
 		seen[key] = true
+		if err := db.MarkTargetApproval(tx, taskID, entry.value); err != nil {
+			log.Printf("egress grant %s %s: %v", entry.kind, entry.value, err)
+			return nil, err
+		}
 		if _, err := as.AddOperatorScope(taskID, entry.kind, entry.value, egressGrantReason); err != nil {
 			log.Printf("egress grant %s %s: %v", entry.kind, entry.value, err)
 			return nil, err

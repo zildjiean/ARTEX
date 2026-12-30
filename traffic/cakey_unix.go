@@ -199,6 +199,9 @@ func checkCATree(dir string) error {
 // noFollow is added to the flags of the CA files' O_EXCL create (createFile).
 const noFollow = syscall.O_NOFOLLOW
 
+// noBlock makes the open of a named pipe return at once.
+const noBlock = syscall.O_NONBLOCK
+
 // openCADir opens dir/_ca as a root: dir and _ca must each be a directory and not
 // a symlink, the one opened being the one checked.
 func openCADir(dir string) (*os.Root, error) {

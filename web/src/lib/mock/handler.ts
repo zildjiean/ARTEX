@@ -2455,6 +2455,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       exchanges: exchanges.slice(page * size, (page + 1) * size),
     };
   }
+  if (path === "/traffic/aging") return { available: false };
   if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
   if (path === "/traffic/stream") {
     const direction = (q.get("direction") ?? "").trim().toLowerCase();

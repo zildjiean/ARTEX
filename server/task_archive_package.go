@@ -811,7 +811,7 @@ func writeTaskArchivePackageWithBudget(path, payloadDir string, snapshot *pgdb.T
 		if taskArchiveBeforeOpenHook != nil {
 			taskArchiveBeforeOpenHook(relative)
 		}
-		input, err := root.Open(filepath.FromSlash(relative))
+		input, err := root.OpenFile(filepath.FromSlash(relative), os.O_RDONLY|openNoBlock, 0)
 		if err != nil {
 			return err
 		}
@@ -867,7 +867,7 @@ func writeTaskArchivePackageWithBudget(path, payloadDir string, snapshot *pgdb.T
 // before. Entries come from ReadDir on a handle opened in root, so their FileInfo is
 // read relative to that handle, never through a path that could leave the root.
 func walkTaskArchiveRoot(root *os.Root, dir string, fn fs.WalkDirFunc) error {
-	handle, err := root.Open(filepath.FromSlash(dir))
+	handle, err := root.OpenFile(filepath.FromSlash(dir), os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return fn(dir, nil, err)
 	}

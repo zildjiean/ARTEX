@@ -35,6 +35,7 @@ type writeQueue struct {
 // queue up, and the first of them commits for all: nobody waits for a batch to
 // fill, and each returns once its own rows are visible.
 func (t *Traffic) write(place func(), store func(*sql.Tx) error) (uint64, error) {
+	t.aging.recording()
 	r := &recording{place: place, store: store, turn: make(chan bool, 1)}
 	q := &t.writes
 	q.mu.Lock()

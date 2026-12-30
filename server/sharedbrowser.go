@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -672,16 +673,36 @@ func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	}
 }
 
+// readDevToolsPortFile reads the port file of a profile. The browser's user owns the
+// profile directory, so a link that leaves it is not followed.
+func readDevToolsPortFile(profileDir string) ([]byte, error) {
+	root, err := os.OpenRoot(profileDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile("DevToolsActivePort", os.O_RDONLY|openNoBlock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, errors.New("DevToolsActivePort is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, 4096))
+}
+
 // waitDevToolsPort waits for Chromium to write DevToolsActivePort: the port on the
 // first line, the browser websocket path on the second.
 func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan struct{}) (string, string, error) {
-	file := filepath.Join(profileDir, "DevToolsActivePort")
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if raw, err := os.ReadFile(file); err == nil {
+		if raw, err := readDevToolsPortFile(profileDir); err == nil {
 			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 			if len(lines) >= 2 {
 				return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), nil

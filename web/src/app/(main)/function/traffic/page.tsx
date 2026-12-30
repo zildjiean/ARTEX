@@ -61,6 +61,7 @@ import type { TrafficDetail, TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { AgingNote } from "./_components/aging-note";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
@@ -401,6 +402,13 @@ export default function TrafficPage() {
         until,
       }),
     onSuccess: (meta) => {
+      if (meta.damaged > 0) {
+        toast.warning(
+          t("{count} exchanges are damaged and were left out. Their ids are in the HAR file under _damaged.", {
+            count: meta.damaged,
+          }),
+        );
+      }
       if (meta.truncated) {
         toast.warning(
           t("Exported {exported} of {matched} matching exchanges (truncated: {reason})", {
@@ -912,6 +920,7 @@ export default function TrafficPage() {
               </Button>
             ) : null}
           </div>
+          <AgingNote note={traffic?.aging} searching={!!(applied.query || applied.body)} />
           {/* History table */}
           <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
             <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
@@ -1057,6 +1066,18 @@ export default function TrafficPage() {
                           className="border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400"
                         >
                           {t("Rewritten")}
+                        </Badge>
+                      ) : null}
+                      {detail?.packed ? (
+                        <Badge
+                          variant="outline"
+                          title={
+                            detail.searchable
+                              ? undefined
+                              : t("This request is compressed. Its text is not in the full-text search.")
+                          }
+                        >
+                          {t("Compressed")}
                         </Badge>
                       ) : null}
                       <span className="ms-auto text-xs text-muted-foreground tabular-nums">

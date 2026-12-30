@@ -151,7 +151,9 @@ func openRootRealDir(root *os.Root, relDir string, create bool, perm os.FileMode
 			_ = cur.Close()
 			return nil, fmt.Errorf("%w: %q", errRootPathNotDir, part)
 		}
-		next, err := cur.OpenRoot(part)
+		// "/.": the lookup then opens part with O_DIRECTORY, so a named pipe swapped in
+		// is refused instead of waited for.
+		next, err := cur.OpenRoot(part + "/.")
 		if err != nil {
 			_ = cur.Close()
 			return nil, err
@@ -199,87 +201,60 @@ func verifyRootRealDir(root *os.Root, relDir string) error {
 // use O_EXCL and are unlinked if post-open validation fails. A multiply-linked
 // file is refused because its pathname can be an alias for a protected inode
 // outside the visible workspace tree.
-func wsOpenWriteTarget(parentRoot *os.Root, name string) (*os.File, bool, error) {
+func wsOpenWriteTarget(parentRoot *os.Root, name string) (out *os.File, created bool, err error) {
 	if !validSingleSegment(name) {
 		return nil, false, errPathEscape
 	}
-	parentInfo, err := parentRoot.Stat(".")
+	err = wsRetryChanged(func() error {
+		out, created, err = wsOpenWriteTargetOnce(parentRoot, name)
+		return err
+	})
+	return out, created, err
+}
+
+func wsOpenWriteTargetOnce(parentRoot *os.Root, name string) (*os.File, bool, error) {
+	before, err := parentRoot.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		out, err := wsCreateTarget(parentRoot, name)
+		return out, err == nil, err
+	}
 	if err != nil {
 		return nil, false, err
 	}
-	if !parentInfo.IsDir() {
-		return nil, false, fmt.Errorf("parent is not a directory")
+	if err := wsCheckTarget(before); err != nil {
+		return nil, false, err
 	}
-
-	before, lstatErr := parentRoot.Lstat(name)
-	existed := lstatErr == nil
-	if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-		return nil, false, lstatErr
-	}
-	if existed {
-		if before.Mode()&os.ModeSymlink != 0 {
-			return nil, false, fmt.Errorf("refusing to write through a symlink")
-		}
-		if before.IsDir() {
-			return nil, false, errWorkspaceTargetIsDir
-		}
-		if !before.Mode().IsRegular() {
-			return nil, false, fmt.Errorf("refusing to write a non-regular file")
-		}
-		if wsFileHasMultipleLinks(before) {
-			return nil, false, errWorkspaceMultipleLinks
-		}
-	}
-
-	flags := os.O_WRONLY
-	if !existed {
-		flags |= os.O_CREATE | os.O_EXCL
-	}
-	out, err := parentRoot.OpenFile(name, flags, 0o644)
+	out, _, err := wsOpenExisting(parentRoot, name, os.O_WRONLY, before)
 	if err != nil {
 		return nil, false, err
 	}
-	var opened os.FileInfo
-	closeOnError := func(err error) (*os.File, bool, error) {
+	if err := out.Truncate(0); err != nil {
 		_ = out.Close()
-		if !existed {
-			if opened != nil {
-				if cur, curErr := parentRoot.Lstat(name); curErr == nil && os.SameFile(opened, cur) {
-					_ = parentRoot.Remove(name)
-				}
-			} else {
-				_ = parentRoot.Remove(name)
-			}
-		}
 		return nil, false, err
 	}
+	return out, false, nil
+}
 
-	opened, err = out.Stat()
+// wsCreateTarget creates name, which must not exist, and removes it again when the
+// new file does not pass the checks.
+func wsCreateTarget(parentRoot *os.Root, name string) (*os.File, error) {
+	out, err := parentRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("%w: %w", errWorkspaceTargetChanged, err)
+	}
 	if err != nil {
-		return closeOnError(err)
+		return nil, err
 	}
-	if !opened.Mode().IsRegular() {
-		return closeOnError(fmt.Errorf("refusing to write a non-regular file"))
+	fi, err := out.Stat()
+	if err == nil {
+		err = wsCheckTarget(fi)
 	}
-	if existed && !os.SameFile(before, opened) {
-		return closeOnError(errWorkspaceTargetChanged)
+	if err != nil {
+		_ = out.Close()
+		removeIfSameFile(parentRoot, name, fi)
+		return nil, err
 	}
-	if wsFileHasMultipleLinks(opened) {
-		return closeOnError(errWorkspaceMultipleLinks)
-	}
-	afterParent, err := parentRoot.Stat(".")
-	if err != nil || !os.SameFile(parentInfo, afterParent) {
-		if err != nil {
-			return closeOnError(err)
-		}
-		return closeOnError(errWorkspaceTargetChanged)
-	}
-	if existed {
-		if err := out.Truncate(0); err != nil {
-			return closeOnError(err)
-		}
-	}
-	return out, !existed, nil
+	return out, nil
 }
 
 func removeIfSameFile(parentRoot *os.Root, name string, expected os.FileInfo) {
@@ -639,61 +614,28 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer parentRoot.Close()
-	fi, err := parentRoot.Lstat(base)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, 404, "file does not exist")
-			return
-		}
-		writeErr(w, 500, safeFSErr(err))
+	// Stat and read from the same descriptor so a file swapped in after the
+	// path lookup cannot bypass maxWorkspaceRead.
+	file, fi, err := wsOpenForRead(parentRoot, base)
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
+		writeErr(w, 404, "file does not exist")
 		return
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
+	case errors.Is(err, errRootPathSymlink):
 		writeErr(w, 400, "invalid path")
 		return
-	}
-	if fi.IsDir() {
+	case errors.Is(err, errWorkspaceTargetIsDir):
 		writeErr(w, 400, "is a directory, cannot be read as a file")
 		return
-	}
-	if !fi.Mode().IsRegular() {
+	case errors.Is(err, errWorkspaceNotRegular):
 		writeErr(w, 400, "not a regular file")
 		return
-	}
-	expected := fi
-	if wsFileHasMultipleLinks(expected) {
-		writeErr(w, 400, "refusing a multiply-linked file")
-		return
-	}
-	file, err := parentRoot.Open(base)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, 404, "file does not exist")
-			return
-		}
-		writeErr(w, 500, safeFSErr(err))
+	default:
+		wsTargetErr(w, err)
 		return
 	}
 	defer file.Close()
-	// Stat and read from the same descriptor so a file swapped in after the
-	// path lookup cannot bypass maxWorkspaceRead.
-	fi, err = file.Stat()
-	if err != nil {
-		writeErr(w, 500, safeFSErr(err))
-		return
-	}
-	if !fi.Mode().IsRegular() {
-		writeErr(w, 400, "not a regular file")
-		return
-	}
-	if !os.SameFile(expected, fi) {
-		writeErr(w, 400, "workspace target changed during access")
-		return
-	}
-	if wsFileHasMultipleLinks(fi) {
-		writeErr(w, 400, "refusing a multiply-linked file")
-		return
-	}
 	if fi.Size() > maxWorkspaceRead {
 		writeJSON(w, 200, map[string]any{"path": s.wsRel(abs), "size": fi.Size(), "too_large": true, "binary": true})
 		return
@@ -729,11 +671,7 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := wsWriteInRoot(cp.realRoot, rel, []byte(req.Content)); err != nil {
-		if errors.Is(err, errWorkspaceTargetIsDir) {
-			writeErr(w, 400, "target is a directory")
-			return
-		}
-		writeErr(w, 500, safeFSErr(err))
+		wsTargetErr(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "path": s.wsRel(cp.realPath)})
@@ -866,51 +804,20 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer parentRoot.Close()
-	fi, err := parentRoot.Lstat(base)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, 404, "file does not exist")
-			return
-		}
-		writeErr(w, 500, safeFSErr(err))
-		return
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
+	file, fi, err := wsOpenForRead(parentRoot, base)
+	switch {
+	case err == nil:
+	case errors.Is(err, errRootPathSymlink):
 		writeErr(w, 400, "invalid path")
 		return
-	}
-	if !fi.Mode().IsRegular() {
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, errWorkspaceTargetIsDir), errors.Is(err, errWorkspaceNotRegular):
 		writeErr(w, 404, "file does not exist")
 		return
-	}
-	expected := fi
-	if wsFileHasMultipleLinks(expected) {
-		writeErr(w, 400, "refusing a multiply-linked file")
-		return
-	}
-	file, err := parentRoot.Open(base)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeErr(w, 404, "file does not exist")
-			return
-		}
-		writeErr(w, 500, safeFSErr(err))
+	default:
+		wsTargetErr(w, err)
 		return
 	}
 	defer file.Close()
-	fi, err = file.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		writeErr(w, 404, "file does not exist")
-		return
-	}
-	if !os.SameFile(expected, fi) {
-		writeErr(w, 400, "workspace target changed during access")
-		return
-	}
-	if wsFileHasMultipleLinks(fi) {
-		writeErr(w, 400, "refusing a multiply-linked file")
-		return
-	}
 	name := filepath.Base(cp.entryPath)
 	// RFC 5987 filename* keeps non-ASCII names intact; plain filename is the fallback.
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+sanitizeFilename(name)+"\"; filename*=UTF-8''"+url.PathEscape(name))
@@ -982,7 +889,7 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 			wsBeforeWriteHook()
 		}
 		if err := saveRootUpload(root, rel, hdr); err != nil {
-			writeErr(w, 500, safeFSErr(err))
+			wsTargetErr(w, err)
 			return
 		}
 		saved++

@@ -78,7 +78,7 @@ func openBbotOutputIn(base, dir, p string) (*os.File, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
 	}
-	f, err := w.Open(rel)
+	f, err := w.OpenFile(rel, os.O_RDONLY|openNoBlock, 0)
 	if err != nil {
 		return nil, err
 	}

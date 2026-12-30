@@ -61,6 +61,7 @@ type ObjectFlowReport struct {
 	Host             string                `json:"host"`
 	Scanned          int                   `json:"scanned"`
 	ScanTruncated    bool                  `json:"scan_truncated,omitempty"`
+	Damaged          int                   `json:"damaged,omitempty"` // left out because their stored content is damaged
 	ObservedActors   []string              `json:"observed_actors,omitempty"`
 	TrackedObjectIDs int                   `json:"tracked_object_ids"`
 	CandidateCount   int                   `json:"candidate_count"`
@@ -254,7 +255,7 @@ func (t *Traffic) objectFlow(ctx context.Context, host string, limit int, taskID
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
-LEFT JOIN exchange_bodies b ON b.id = e.id
+LEFT JOIN ` + lenientBodiesSQL + ` b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(pcBodyReadCap, whereArgs, pcScanLimit+1)...)
 	if err != nil {
@@ -272,6 +273,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 	var snaps []rowSnap
 	actorSet := map[string]bool{}
 	scanTruncated := false
+	damaged := 0
 	for rows.Next() {
 		if len(snaps) == pcScanLimit {
 			scanTruncated = true
@@ -281,6 +283,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		var tmpl string
 		if err := rows.Scan(&r.id, &r.method, &tmpl, &r.rawURL, &r.status, &r.ctype, &r.reqHead, &r.reqBody, &r.respHead, &r.respBody); err != nil {
 			return ObjectFlowReport{}, err
+		}
+		if isDamaged([]string{r.reqHead, r.respHead}, r.reqBody, r.respBody) {
+			damaged++
+			continue
 		}
 		r.method = canonicalMethod(r.method)
 		tmpl = strings.TrimSpace(tmpl)
@@ -502,6 +508,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		Host:             displayHost,
 		Scanned:          len(snaps),
 		ScanTruncated:    scanTruncated,
+		Damaged:          damaged,
 		ObservedActors:   allActors,
 		TrackedObjectIDs: len(producedByVal),
 		CandidateCount:   totalCandidates,

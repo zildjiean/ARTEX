@@ -87,3 +87,20 @@ func TestIndexRefusesLinks(t *testing.T) {
 		})
 	}
 }
+
+// An existing staging directory becomes owner-only at the start, also while the
+// recorder is off.
+func TestLockDownIndexNarrowsStaging(t *testing.T) {
+	dir := t.TempDir()
+	staging := filepath.Join(dir, "_delete_staging")
+	if err := os.Mkdir(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockDownIndex(dir); err != nil {
+		t.Fatal(err)
+	}
+	wantKeyMode(t, staging, 0o700)
+}

@@ -54,6 +54,9 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
 - "Delete picture" removes the file at once. With a deleted finding the rows go at once and the files with
   the next clean-up, after a day. A picture that no step names yet belongs to the task and goes with it. The
   finding page does not show such a picture.
+- Traffic retention by task never deletes a picture: pictures are not traffic. It keeps the recorded request that
+  a picture or a step names, also when it is not bound to the finding, and holds a host that only the address of a
+  picture of the finding names, like a host in the report.
 - A task archive takes rows and files along, and a restore checks the hash. Older archives restore without
   pictures.
 - The check of a person: `xfinit_finding_picture_checks`, one row per picture, with the copy in it. The time
