@@ -2868,6 +2868,7 @@ type targetCandidate struct {
 	url          bool
 	partial      bool // a URL with a path: excluding it does not exclude its host
 	incidental   bool // probably a file name, used only when nothing else is there
+	fragment     bool // the ASCII end of an internationalized name: never a target
 }
 
 // maskIPv4PrefixedHosts blanks host names that start with an IPv4 address, such
@@ -2920,11 +2921,13 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
 	all := findTargetCandidates(text, appScopes, androidTask)
-	if len(all) == 0 {
+	if !slices.ContainsFunc(all, func(c targetCandidate) bool { return !c.fragment }) {
 		return "", "", 0, false
 	}
-	pick := slices.IndexFunc(all, func(c targetCandidate) bool { return !c.incidental })
-	pick = max(pick, 0)
+	pick := slices.IndexFunc(all, func(c targetCandidate) bool { return !c.incidental && !c.fragment })
+	if pick < 0 {
+		pick = slices.IndexFunc(all, func(c targetCandidate) bool { return !c.fragment })
+	}
 	tokenStart, prevEnd, prevExcluded := 0, 0, false
 	for i, c := range all {
 		gap := text[min(prevEnd, c.start):c.start] // an IP may end inside the name after it
@@ -2933,7 +2936,7 @@ func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool
 		}
 		excluded := !c.partial && reExclusionEnd.MatchString(text[c.end:]) &&
 			(prevExcluded && reListJoin.MatchString(gap) || endsWithCue(reExclusion, gap))
-		if !excluded && !c.incidental && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
+		if !excluded && !c.incidental && !c.fragment && !c.passedOver(text, gap, text[tokenStart:c.start], all[i+1:]) {
 			pick = i
 			break
 		}
@@ -3026,10 +3029,13 @@ func findTargetCandidates(text string, appScopes map[string]bool, androidTask bo
 		p := portOr(submatch(text, m, 2), 80)
 		all = append(all, targetCandidate{start: m[0], end: m[1], scheme: schemeForPort(p), host: text[m[2]:m[3]], port: p})
 	}
-	for _, m := range findDomains(string(masked)) {
+	for _, m := range reDomain.FindAllSubmatchIndex(masked, -1) {
 		c := targetCandidate{start: m[0], end: m[1], scheme: "https", host: strings.ToLower(text[m[2]:m[3]]), port: 443}
 		if notWebHost(text, m[2], m[3], c.host, submatch(text, m, 2), appScopes, androidTask) {
 			continue
+		}
+		if start := nameStart(text, m[2], m[3]); start < m[2] {
+			c.start, c.fragment = start, true
 		}
 		if looksLikeFileName(c.host) {
 			if !reCountryDomain.MatchString(c.host) {

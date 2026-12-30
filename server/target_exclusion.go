@@ -91,7 +91,10 @@ var (
 	rePath     = regexp.MustCompile(`^/[^\s,;'"]*`)
 	// reNotUsed matches text that ends by telling not to use the URL after it. Not
 	// to use a page means not to use its host.
-	reNotUsed = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
+	// reNotUsedList is the same where nothing stands between the words and the URLs:
+	// "Do not use sqlmap on:" is about sqlmap.
+	reNotUsedList = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*ใช้)(?:\s+(?:the|these|following|hosts?|sites?|urls?|pages?|domains?))*\s*[:：]?\s*(?:(?:[*•–-]|\d{1,3}[.)])\s*)?$`)
+	reNotUsed     = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
 	// reOthers matches words that spare the addresses the text names itself: "the
 	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
 	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
@@ -110,6 +113,10 @@ func hostMentions(text string, hosts []string) []hostMention {
 		m := hostMention{start: c.start, end: c.end, partial: c.partial, candidate: &c, candidateEnd: c.end}
 		host, wildcard := strings.CutPrefix(c.host, "*.")
 		m.names, m.wildcard = []string{canonicalTargetHost(host)}, wildcard
+		if c.fragment { // it keeps its place in a list, but is not a target
+			m.names = []string{canonicalTargetHost(strings.ToLower(text[c.start:c.end])), m.names[0]}
+			m.candidate = nil
+		}
 		if c.url {
 			if u, err := url.Parse(text[c.start:c.end]); err == nil && hasPage(u) {
 				m.page = u
@@ -184,32 +191,46 @@ func hostMentions(text string, hosts []string) []hostMention {
 	return out
 }
 
-// proseScripts are written without spaces, or with endings on a foreign name, so
-// one of their letters next to a name does not belong to it: "ทดสอบexample.com".
-var proseScripts = []*unicode.RangeTable{unicode.Thai, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Lao, unicode.Khmer, unicode.Myanmar}
-
-func isProse(r rune) bool { return unicode.In(r, proseScripts...) }
-
-func isIDNLetter(r rune) bool {
-	return r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsMark(r))
+// nameStart returns where the name begins whose ASCII end is at text[start:end]:
+// at the "b" of "bücher.example" for "cher.example", else at start. A letter that is
+// not Latin, or an emoji, is often written right against a name that it does not
+// belong to: "ทดสอบexample.com", "ข้อ ก.example.com".
+func nameStart(text string, start, end int) int {
+	at := start
+	for at > 0 {
+		r, size := utf8.DecodeLastRuneInString(text[:at])
+		if !unicode.In(r, unicode.L, unicode.M, unicode.N) && r != '-' && r != '.' && r != '_' || size == 1 && r == utf8.RuneError {
+			break
+		}
+		at -= size
+	}
+	at += len(text[at:start]) - len(strings.TrimLeft(text[at:start], "-._"))
+	before := text[at:start]
+	label, isLabel := strings.CutSuffix(before, ".")
+	label = label[strings.LastIndexByte(label, '.')+1:]
+	switch {
+	case label == "":
+		return start
+	case strings.ContainsFunc(label, func(r rune) bool { return r >= utf8.RuneSelf && unicode.Is(unicode.Latin, r) }), hasAccent(label):
+		return at // "bücher.example", "bücher.shop.example"
+	case isLabel && utf8.RuneCountInString(label) > 2 && strings.Count(text[start:end], ".") == 1 && strings.ContainsFunc(label, isForeignLetter):
+		return at // "ธนาคาร.example", a label of its own below the last two
+	}
+	return start
 }
 
-// findDomains is reDomain without the names that are only the ASCII part of a
-// longer one: "cher.example" in "bücher.example".
-func findDomains(text string) [][]int {
-	return slices.DeleteFunc(reDomain.FindAllStringSubmatchIndex(text, -1), func(m []int) bool {
-		before, after := text[:m[2]], text[m[3]:]
-		label := strings.TrimRight(before[max(0, len(before)-8):], "-_")
-		if up, ok := strings.CutSuffix(label, "."); ok { // a label of its own, in any script
-			if r, _ := utf8.DecodeLastRuneInString(up); isIDNLetter(r) {
-				return true
-			}
-		} else if r, _ := utf8.DecodeLastRuneInString(label); isIDNLetter(r) && !isProse(r) {
+func isForeignLetter(r rune) bool { return r >= utf8.RuneSelf && unicode.IsLetter(r) }
+
+// hasAccent reports a Latin letter with a combining mark behind it: "u\u0308".
+func hasAccent(label string) bool {
+	latin := false
+	for _, r := range label {
+		if latin && unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Variation_Selector, r) {
 			return true
 		}
-		r, _ := utf8.DecodeRuneInString(strings.TrimPrefix(after, "."))
-		return isIDNLetter(r) && !isProse(r)
-	})
+		latin = unicode.Is(unicode.Latin, r)
+	}
+	return false
 }
 
 func namesFile(host string) bool {
