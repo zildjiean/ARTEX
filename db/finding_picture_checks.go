@@ -524,6 +524,18 @@ func (d *DB) ReportPictures(ctx context.Context, findingID int64, real bool) ([]
 	return masked, nil
 }
 
+// noteArchivedPicturesTx runs in the transaction of an archive, before the findings
+// go. It writes what the masked view says about each picture at that moment; a
+// picture that it does not show gets a row without a check.
+func noteArchivedPicturesTx(tx *sql.Tx, taskID int64) error {
+	_, err := tx.Exec(`INSERT INTO xfinit_archived_pictures(picture_id,finding_id,task_id,checked_at,copy_sha256)
+SELECT p.id,p.finding_id,f.task_id,CASE WHEN c.picture_id IS NOT NULL THEN p.checked_at END,c.copy_sha256
+FROM findings f JOIN xfinit_finding_pictures p ON p.finding_id=f.id
+LEFT JOIN xfinit_finding_picture_checks c ON c.picture_id=p.id AND `+reportPictureRule+`
+WHERE f.task_id=$1`, taskID)
+	return err
+}
+
 const pictureChecksArchiveTable = "xfinit_finding_picture_checks"
 
 // The bytes are written as base64, half the size of the hex text of a bytea.

@@ -41,7 +41,7 @@ func portalRole(t *testing.T, d *DB, suffix string, views ...string) string {
 	return role
 }
 
-var allReportViews = []string{reportStepsView, maskedReportPicturesView, realReportPicturesView}
+var allReportViews = []string{reportStepsView, maskedReportPicturesView, realReportPicturesView, archivedPicturesView}
 
 // reportFixture has one finding with a checked picture and four that no report
 // may show, and the steps that name two of them.
@@ -155,8 +155,8 @@ func TestReportViewsRights(t *testing.T) {
 	t.Parallel()
 	d := openScratchMigratedDB(t, "views_rights")
 	var open int
-	if err := d.QueryRow(`SELECT count(*) FROM pg_class WHERE relname = ANY($1) AND relkind='v' AND relacl IS NULL`, allReportViews).Scan(&open); err != nil || open != 3 {
-		t.Fatalf("%d views without a grant, want 3: %v", open, err)
+	if err := d.QueryRow(`SELECT count(*) FROM pg_class WHERE relname = ANY($1) AND relkind='v' AND relacl IS NULL`, allReportViews).Scan(&open); err != nil || open != 4 {
+		t.Fatalf("%d views without a grant, want 4: %v", open, err)
 	}
 	finding, checked := reportFixture(t, d)
 	nobody := portalRole(t, d, "nobody")
@@ -164,13 +164,13 @@ func TestReportViewsRights(t *testing.T) {
 		t.Fatalf("a new role reads %v", got)
 	}
 	role := portalRole(t, d, "rights", allReportViews...)
-	if got := readable(t, d, role); !slices.Equal(got, []string{maskedReportPicturesView, realReportPicturesView, reportStepsView}) {
+	if got := readable(t, d, role); !slices.Equal(got, []string{archivedPicturesView, maskedReportPicturesView, realReportPicturesView, reportStepsView}) {
 		t.Fatalf("the role of the portal reaches %v", got)
 	}
 	checkPortalReads(t, d, role, finding, checked)
 	for _, q := range []string{
-		`SELECT count(*)::text FROM xfinit_finding_pictures`, `SELECT count(*)::text FROM xfinit_finding_picture_checks`, `SELECT count(*)::text FROM xfinit_finding_steps`, `SELECT count(*)::text FROM settings`,
-		`DELETE FROM xfinit_report_steps RETURNING action`, `UPDATE xfinit_report_pictures_masked SET url='' RETURNING url`,
+		`SELECT count(*)::text FROM xfinit_finding_pictures`, `SELECT count(*)::text FROM xfinit_finding_picture_checks`, `SELECT count(*)::text FROM xfinit_finding_steps`, `SELECT count(*)::text FROM settings`, `SELECT count(*)::text FROM xfinit_archived_pictures`,
+		`DELETE FROM xfinit_report_steps RETURNING action`, `UPDATE xfinit_report_pictures_masked SET url='' RETURNING url`, `DELETE FROM xfinit_report_pictures_archived RETURNING sha256`,
 	} {
 		if got, err := asRole(t, d, role, q); err == nil {
 			t.Errorf("%s gave %q", q, got)
@@ -230,7 +230,7 @@ func TestReportViewsFollowTheSchema(t *testing.T) {
 	check := func() {
 		t.Helper()
 		checkPortalReads(t, d, role, finding, checked)
-		if got := readable(t, d, role); len(got) != 3 {
+		if got := readable(t, d, role); len(got) != 4 {
 			t.Fatal(got)
 		}
 		if _, ok, err := d.GetSetting(reportViewGrantsKey); ok || err != nil {
@@ -263,7 +263,7 @@ func TestReportViewsFollowTheSchema(t *testing.T) {
 	if err := restart(fstest.MapFS{"xfinit_probe_a.sql": change, "xfinit_probe_b.sql": {Data: []byte("-- depends-on: xfinit_probe_a\nSELECT 1/0;")}}); err == nil {
 		t.Fatal("the broken migration was accepted")
 	}
-	if got := oid(); got != "none,none,none" {
+	if got := oid(); got != "none,none,none,none" {
 		t.Fatal(got)
 	}
 	if err := restart(fstest.MapFS{"xfinit_probe_a.sql": change}); err != nil {
@@ -319,7 +319,7 @@ func TestReportViewsDumpAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkPortalReads(t, restored, role, finding, checked)
-		if got := readable(t, restored, role); len(got) != 3 {
+		if got := readable(t, restored, role); len(got) != 4 {
 			t.Error(got)
 		}
 		restored.Close()

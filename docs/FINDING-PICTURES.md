@@ -147,6 +147,8 @@ the original is there), with the steps from `FindingStep.Texts`.
   the database has them too; when it is played back, the next hourly run removes them.
 - An archive takes the check and the copy along. A copy that does not fit its hash comes back as Not checked.
 - Deleting the picture, the finding or the task deletes check and copy too.
+- While a task is archived, the database keeps per picture its number, the time of the check and the hash of the copy
+  (`xfinit_archived_pictures`), for the view of that name below. They go with the restore, or with the archive.
 
 ## For a report: the views
 
@@ -156,14 +158,17 @@ the original is there), with the steps from `FindingStep.Texts`.
 | Real values | the picture with frames and arrows but without boxes; the copy when the original is gone |
 | Either, picture not checked or not usable | nothing |
 
-The Report Portal reads the database with a read-only role of its own. For steps and pictures it reads three
+The Report Portal reads the database with a read-only role of its own. For steps and pictures it reads four
 views, never the tables. ARTEX creates the views at start and **gives nobody access**.
 
 **Grant, by the operator, once** (as the owner of the database, with the name of the portal's role):
 
 ```sql
-GRANT SELECT ON xfinit_report_steps, xfinit_report_pictures_masked, xfinit_report_pictures_real TO portal_reader;
+GRANT SELECT ON xfinit_report_steps, xfinit_report_pictures_masked, xfinit_report_pictures_real, xfinit_report_pictures_archived TO portal_reader;
 ```
+
+A role that got the first three before needs `GRANT SELECT ON xfinit_report_pictures_archived TO …` once more: ARTEX
+grants a new view to nobody.
 
 Leave out `xfinit_report_pictures_real` when the portal makes no reports with real values. To take it back:
 `REVOKE SELECT ON … FROM portal_reader;`. The role needs `CONNECT` on the database and `USAGE` on the schema,
@@ -202,6 +207,38 @@ columns are the same, except `hidden`:
 | `frames` | jsonb | the frames and arrows in the order drawn, each `{kind, x, y, w, h}` in pixels of the original, which has the size of both images; `[]` when there are none. An arrow goes from `x,y` to `x+w,y+h`, so `w` and `h` can be negative. Hide boxes are never in it |
 | `hidden` | text[] | **only in the masked view**: the phrases and words under the hide boxes, longest first; NULL when not known |
 
+**`xfinit_report_pictures_archived`**, for reports that the portal made before and keeps. An archive takes the
+pictures out of the other views, and with them the news that a picture was checked again or withdrawn. This view
+has one row for each picture that a finding of an archived task had, as it stood when the task was archived:
+
+| Column | Type | |
+|---|---|---|
+| `id`, `finding_id`, `task_id` | bigint | `id` is that of the other views |
+| `checked_at` | timestamptz | time of the check that counted then; NULL when no report could show the picture (not checked, not usable, or a damaged copy) |
+| `sha256` | text | of the masked copy, the `sha256` of the masked view; NULL together with `checked_at` |
+
+It has no image and no text. The row is written in the transaction that archives the task and goes in the one that
+restores it, so a picture is in the live tables or here, never in both.
+
+A stored picture is still good when `checked_at` is the one stored with it, first in the live view, and when the
+picture is not there, here. Each save of a check gives a new time. For a masked picture compare `sha256` too. The
+image with real values has another hash than the masked copy, so there `checked_at` decides, or the `sha256` of the
+masked view when the portal stored that as well. Store the time with its microseconds.
+
+| Live view | This view | The stored picture |
+|---|---|---|
+| row, same time and hash | (none) | may be shown |
+| row, another time or hash | (none) | is out of date: take the new one |
+| no row | row, same time and hash | may be shown |
+| no row | row, another time or hash, or NULL | must not be shown any more |
+| no row | **no row** | **must not be shown any more** |
+
+**No row in both** means that ARTEX no longer stands behind the picture: it is withdrawn or not checked while the task
+is live, or the picture, the finding, the task or the archive was deleted. Read both views in one statement, or in
+one transaction with `REPEATABLE READ`: between two single reads a task can go into the archive or come back, and
+the picture would be in neither. A view that is missing, or that the role may not read, gives an error. That is not "no
+row": try again later.
+
 How to read them:
 
 - Always with `WHERE finding_id = …` (or `= ANY(…)`): the view checks the hash of each image that it returns.
@@ -234,7 +271,8 @@ columns, no `SELECT *`. An error with the views is in the log and does not stop 
 `security_barrier` views: a function of the role cannot see the rows that they leave out.
 
 A dump has the views and the grants. Create the role before the restore when the server is a new one, or repeat
-the grant after it. Archive and restore of a task need nothing: the rows go with the archive and come back.
+the grant after it. Archive and restore of a task need nothing: the rows go with the archive and come back, and
+`xfinit_report_pictures_archived` stands in for them meanwhile.
 
 ## Two open problems of upstream
 

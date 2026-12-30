@@ -23,6 +23,7 @@ const (
 	reportStepsView          = "xfinit_report_steps"
 	maskedReportPicturesView = "xfinit_report_pictures_masked"
 	realReportPicturesView   = "xfinit_report_pictures_real"
+	archivedPicturesView     = "xfinit_report_pictures_archived"
 )
 
 type reportView struct{ name, query string }
@@ -40,6 +41,7 @@ LEFT JOIN LATERAL (SELECT q.request_no,q.request_status FROM (SELECT row_number(
   WHERE q.source_traffic_id=e.step->>'traffic_id' ORDER BY q.request_no LIMIT 1) r ON e.step->>'traffic_id'<>''`},
 	{maskedReportPicturesView, maskedReportPicturesQuery},
 	{realReportPicturesView, realReportPicturesQuery},
+	{archivedPicturesView, `SELECT picture_id AS id,finding_id,task_id,checked_at,copy_sha256 AS sha256 FROM xfinit_archived_pictures`},
 }
 
 // ddl has security_barrier: without it a role that may only read the view could
@@ -119,7 +121,7 @@ func refreshReportViews(ctx context.Context, conn *sql.Conn) {
 
 func refreshReportViewsTx(ctx context.Context, tx *sql.Tx) error {
 	var tables bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('xfinit_finding_steps') IS NOT NULL AND to_regclass('xfinit_finding_picture_checks') IS NOT NULL`).Scan(&tables); err != nil || !tables {
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('xfinit_finding_steps') IS NOT NULL AND to_regclass('xfinit_finding_picture_checks') IS NOT NULL AND to_regclass('xfinit_archived_pictures') IS NOT NULL`).Scan(&tables); err != nil || !tables {
 		return err
 	}
 	for _, v := range reportViews {

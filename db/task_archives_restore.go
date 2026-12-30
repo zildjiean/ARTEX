@@ -142,6 +142,9 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
+	if err := noteArchivedPicturesTx(tx, taskID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
 		return err
 	}
@@ -406,6 +409,9 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	}
 	if err := restoreFindingPicturesTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding pictures: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM xfinit_archived_pictures WHERE task_id=$1`, taskID); err != nil {
+		return nil, err
 	}
 	if err := restorePictureChecksTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore picture checks: %w", err)
