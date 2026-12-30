@@ -34,6 +34,7 @@ var agingSources = map[string]map[string]bool{
 		"manual": true,
 		"agent":  false, // a model, or the reader of the goal, took it from a text
 		"auto":   false, // follows from an asset, also from the one read from the task text
+		"turbo":  false, // Turbo approved the wish of an agent
 	},
 	"task_asset_links": {
 		"manual":  true,
@@ -236,7 +237,11 @@ func TestTrafficAgingEverySourceIsDecided(t *testing.T) {
 // a task, and what keeps a row of an agent apart from one of a person there.
 var agingScopeWriters = map[string]string{
 	"upsertTaskScopeResult":                 "never changes a row unless a person approves it, then source is manual",
-	"approveSameNetRows":                    "only from AddOperatorScope",
+	"promoteSingleHostIP":                   "manual only from AddOperatorScope, or when a person had approved the row or its twin",
+	"promoteSingleHostIPContext":            "as promoteSingleHostIP",
+	"upsertTurboTaskScopeTx":                "source turbo, or as it was",
+	"promoteTaskScopeForTurboTx":            "source turbo, or as it was",
+	"MarkTargetApproval":                    "only the reason, and such a row places nothing",
 	"insertTaskCompanies":                   "source agent when an agent starts the task",
 	"RetargetTask":                          "a person moves the task to another host",
 	"restoreTaskScopes":                     "as archived",
@@ -307,7 +312,7 @@ func TestTrafficAgingOnlyHandlersWriteDecisions(t *testing.T) {
 					switch x.Sel.Name {
 					case "AddOperatorScope", "RegisterTaskAssetScopes", "AttachAssetsToTask", "RetargetTask":
 						calls++
-						if !handler && name != "RetargetTask" {
+						if !handler && name != "RetargetTask" && name != "grantPinnedTarget" { // the last marks its rows
 							bad(x.Sel.Name + " outside a handler")
 						}
 					case "AddScope", "AddScopeInputs", "AddScopeInputsChecked", "UpdateScope", "UpdateScopeInputs", "UpdateScopeInputsChecked", "ReplaceScope", "CreateCompanyWithScope":
@@ -481,6 +486,28 @@ func TestTrafficAgingOnlyPeoplePlaceATask(t *testing.T) {
 		}, domain},
 		{"approved target of a request", nil, func(task int64) {
 			f.exec(`INSERT INTO target_pins(task_id,host,decided_by) VALUES($1,'downloads.example.org','admin')`, task)
+		}, domain},
+		{"approved target that opens the network", nil, func(task int64) {
+			tool(task, "add_task_scope", `{"kind":"ip","value":"192.0.2.8","reason":"x"}`)
+			tx, err := f.pg.Begin()
+			must(nil, err)
+			defer tx.Rollback()
+			must(s.grantPinnedTarget(tx, task, db.InterceptTarget{Outcome: "pinned", Host: "downloads.example.org", PinnedIPs: []string{"192.0.2.8", "192.0.2.9", "2001:db8::9"}}))
+			must(nil, tx.Commit())
+			if f.id(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='manual' AND kind='ip' AND approved_by_operator`, task) != 3 {
+				t.Fatal("the approval opened nothing, is the case still real?")
+			}
+		}, domain},
+		{"approved network in the form of IPv6", nil, func(task int64) {
+			tool(task, "add_task_scope", `{"kind":"cidr","value":"192.0.2.0/24","reason":"x"}`)
+			tx, err := f.pg.Begin()
+			must(nil, err)
+			defer tx.Rollback()
+			must(s.grantPinnedTarget(tx, task, db.InterceptTarget{Outcome: "pinned", Host: "::ffff:192.0.2.0/120"}))
+			must(nil, tx.Commit())
+			if f.id(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND source='manual' AND kind='cidr' AND host(net)='192.0.2.0'`, task) != 1 {
+				t.Fatal("the approval opened nothing, is the case still real?")
+			}
 		}, domain},
 		{"started by an agent with a company", nil, nil, addOperator("company", "Known")},
 	} {

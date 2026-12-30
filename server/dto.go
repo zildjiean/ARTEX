@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -41,7 +44,7 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
-	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // task list only: goal is an excerpt, the task detail has all of it
+	GoalTruncated       bool               `json:"goal_truncated,omitempty"` // only with GET /api/tasks?goal=excerpt: goal is cut
 	GoalHash            string             `json:"goal_hash,omitempty"`      // with goal_truncated: identifies the full goal
 	Status              string             `json:"status"`                   // created | running | paused | done | failed
 	CreatedAt           string             `json:"created_at"`
@@ -67,11 +70,12 @@ type TaskDTO struct {
 	CompanyIDs          []int64            `json:"company_ids"`
 	CoverageEnabled     bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
 	TaskMode            string             `json:"task_mode"`
+	WorkerMemoryProfile string             `json:"worker_memory_profile"`
 	CoverageProfile     string             `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string           `json:"coverage_risk_classes,omitempty"`
 	PlanQuietMode       bool               `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
-	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off by default, editable mid-run
+	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 	// Why a paused task paused; task detail only, absent when the pause recorded no reason.
@@ -180,9 +184,10 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompanyIDs:          lifecycle.CompanyIDs,
 		CoverageEnabled:     t.CoverageEnabled,
 		TaskMode:            t.TaskMode,
+		WorkerMemoryProfile: t.WorkerMemoryProfile,
 		CoverageProfile:     t.CoverageProfile,
 		CoverageRiskClasses: t.CoverageRiskClasses,
-		PlanQuietMode:       t.PlanQuietMode,
+		PlanQuietMode:       lifecycle.PlanQuietMode,
 		TargetGate:          t.targetGate.Load(),
 		Turbo:               t.turbo.Load(),
 	}
@@ -206,7 +211,10 @@ type TrafficExchangeDTO struct {
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
-	Rewritten   bool   `json:"rewritten"`
+	// TaskID is the sandbox task the capture chain recorded the exchange for;
+	// empty for panel traffic.
+	TaskID    string `json:"task_id,omitempty"`
+	Rewritten bool   `json:"rewritten"`
 }
 
 func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
@@ -221,6 +229,7 @@ func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 			Status:      e.Status,
 			ContentType: e.ContentType,
 			RespLen:     e.RespLen,
+			TaskID:      e.TaskID,
 			Rewritten:   e.Rewritten,
 		})
 	}
@@ -273,21 +282,35 @@ type GoalDTO struct {
 	State     string `json:"state"`
 	Origin    string `json:"origin,omitempty"`
 	TS        string `json:"ts"`
+	// Operator waiver sign-off, present only on a waived goal: who settled it,
+	// when, and why. Without these the audit trail was invisible through the API.
+	WaivedByOperator bool   `json:"waived_by_operator,omitempty"`
+	WaiverReason     string `json:"waiver_reason,omitempty"`
+	WaivedBy         string `json:"waived_by,omitempty"`
+	WaivedAt         string `json:"waived_at,omitempty"`
 }
 
 func goalDTO(n *db.Node) GoalDTO {
 	var p struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text             string `json:"text"`
+		VulnClass        string `json:"vulnclass"`
+		WaivedByOperator bool   `json:"waived_by_operator"`
+		WaiverReason     string `json:"waiver_reason"`
+		WaivedBy         string `json:"waived_by"`
+		WaivedAt         string `json:"waived_at"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
 	return GoalDTO{
-		ID:        i64s(n.ID),
-		Text:      p.Text,
-		VulnClass: p.VulnClass,
-		State:     n.State,
-		Origin:    n.Origin,
-		TS:        rfc3339(n.CreatedAt),
+		ID:               i64s(n.ID),
+		Text:             p.Text,
+		VulnClass:        p.VulnClass,
+		State:            n.State,
+		Origin:           n.Origin,
+		TS:               rfc3339(n.CreatedAt),
+		WaivedByOperator: p.WaivedByOperator,
+		WaiverReason:     p.WaiverReason,
+		WaivedBy:         p.WaivedBy,
+		WaivedAt:         p.WaivedAt,
 	}
 }
 
@@ -371,16 +394,24 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID          string `json:"id"`
-	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
-	Severity    string `json:"severity"`       // critical | high | medium | low
-	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string `json:"summary"`
-	Evidence    string `json:"evidence"`
-	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ID        string `json:"id"`
+	FindingID string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
+	VulnClass string `json:"vulnclass"`
+	CWE       string `json:"cwe,omitempty"`
+	// CVSS v3.1 base vector and its derived score/rating; all absent when
+	// the finding has no vector. Score is a pointer so a scored 0.0 is
+	// distinguishable from unscored. Severity stays authoritative: a
+	// rating that disagrees with it is shown, never reconciled silently.
+	CVSSVector  string   `json:"cvss_vector,omitempty"`
+	CVSSScore   *float64 `json:"cvss_score,omitempty"`
+	CVSSRating  string   `json:"cvss_rating,omitempty"`
+	Name        string   `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity    string   `json:"severity"`     // critical | high | medium | low
+	Status      string   `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState string   `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary     string   `json:"summary"`
+	Evidence    string   `json:"evidence"`
+	Report      string   `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -433,26 +464,50 @@ func assetLabel(a *db.Asset) string {
 // findingPayload mirrors the JSON written by the worker's report_finding tool
 // (agent/tools.go addFinding): {vulnclass, severity, summary, evidence:{by,poc}}.
 type findingPayload struct {
-	VulnClass string          `json:"vulnclass"`
-	Name      string          `json:"name"`
-	Severity  string          `json:"severity"`
-	Summary   string          `json:"summary"`
-	Evidence  json.RawMessage `json:"evidence"`
+	VulnClass  string          `json:"vulnclass"`
+	CVSSVector string          `json:"cvss_vector"`
+	Name       string          `json:"name"`
+	Title      string          `json:"title"`
+	Severity   string          `json:"severity"`
+	Summary    string          `json:"summary"`
+	Evidence   json.RawMessage `json:"evidence"`
+}
+
+// applyCVSS fills the derived CVSS fields from a stored vector. An empty
+// or unparseable vector leaves all three absent, like an unknown CWE.
+func applyCVSS(d *FindingDTO, vector string) {
+	d.CVSSVector, d.CVSSScore, d.CVSSRating = "", nil, ""
+	if vector == "" {
+		return
+	}
+	v, err := cvss.Parse(vector)
+	if err != nil {
+		return
+	}
+	score := v.Score()
+	d.CVSSVector, d.CVSSScore, d.CVSSRating = v.String(), &score, v.Rating()
 }
 
 func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		name = strings.TrimSpace(p.Title)
+	}
+	name = db.ResolveFindingName(name, p.Summary, p.VulnClass)
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
-		Name:      p.Name,
-		Severity:  p.Severity,
+		CWE:       knowledge.CanonicalCWE(p.VulnClass),
+		Name:      name,
+		Severity:  db.NormalizeSeverity(p.Severity),
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
 		Evidence:  rawString(p.Evidence),
 		TS:        rfc3339(n.CreatedAt),
 	}
+	applyCVSS(&d, p.CVSSVector)
 	if n.SourceTaskID > 0 {
 		d.SourceTaskID = i64s(n.SourceTaskID)
 	}
@@ -481,6 +536,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
+			// The standalone row is authoritative for the vector; the node
+			// payload mirror can lag on rows created before it existed.
+			applyCVSS(&d, m.CVSSVector)
 		}
 		out = append(out, d)
 	}
@@ -518,8 +576,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
-		Name:        f.Name,
-		Severity:    f.Severity,
+		CWE:         knowledge.CanonicalCWE(f.VulnClass),
+		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
+		Severity:    db.NormalizeSeverity(f.Severity),
 		Status:      status,
 		ReportState: reportState,
 		Summary:     f.Summary,
@@ -527,6 +586,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Report:      f.Report,
 		TS:          rfc3339(f.CreatedAt),
 	}
+	applyCVSS(&d, f.CVSSVector)
 	d.Assets = findingAssetDTOs(f.AssetIDs, assets)
 	if f.TaskID != nil {
 		d.TaskID = i64s(*f.TaskID)
@@ -682,6 +742,9 @@ type LLMProfileDTO struct {
 	// request field name it uses (''=max_tokens | 'max_completion_tokens', only meaningful for the openai format).
 	MaxTokens      int    `json:"max_tokens"`
 	MaxTokensField string `json:"max_tokens_field"`
+	// LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+	RequestTimeoutSeconds int    `json:"request_timeout_seconds"`
+	ExtraBody             string `json:"extra_body"`
 	// Custom session header name: when non-empty, every request carries this HTTP header,
 	// its value = the current session/intent's session id. '' = do not send. For gateways that key prompt caching/sticky routing off a session-id header.
 	SessionHeaderKey string `json:"session_header_key"`
@@ -702,30 +765,32 @@ type LLMProfileDTO struct {
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 	return LLMProfileDTO{
-		ID:               i64s(p.ID),
-		Name:             p.Name,
-		Format:           p.Format,
-		BaseURL:          p.BaseURL,
-		Proxy:            maskedSecret(p.Proxy),
-		ProxySet:         p.Proxy != "",
-		Model:            p.Model,
-		APIKeyHint:       p.APIKeyHint,
-		RatePerSecond:    p.RatePerSecond,
-		RatePerMinute:    p.RatePerMinute,
-		ContextWindowK:   p.ContextWindowK,
-		ThinkingType:     p.ThinkingType,
-		ReasoningEffort:  p.ReasoningEffort,
-		IsDefault:        p.IsDefault,
-		Priority:         p.Priority,
-		PoolExclude:      p.PoolExclude,
-		Streaming:        p.Streaming,
-		MaxTokens:        p.MaxTokens,
-		MaxTokensField:   p.MaxTokensField,
-		SessionHeaderKey: p.SessionHeaderKey,
-		UserAgent:        p.UserAgent,
-		CustomHeadersSet: p.CustomHeaders != "",
-		Options:          p.Options,
-		Retry:            p.Retry,
+		ID:                    i64s(p.ID),
+		Name:                  p.Name,
+		Format:                p.Format,
+		BaseURL:               p.BaseURL,
+		Proxy:                 maskedSecret(p.Proxy),
+		ProxySet:              p.Proxy != "",
+		Model:                 p.Model,
+		APIKeyHint:            p.APIKeyHint,
+		RatePerSecond:         p.RatePerSecond,
+		RatePerMinute:         p.RatePerMinute,
+		ContextWindowK:        p.ContextWindowK,
+		ThinkingType:          p.ThinkingType,
+		ReasoningEffort:       p.ReasoningEffort,
+		IsDefault:             p.IsDefault,
+		Priority:              p.Priority,
+		PoolExclude:           p.PoolExclude,
+		Streaming:             p.Streaming,
+		MaxTokens:             p.MaxTokens,
+		MaxTokensField:        p.MaxTokensField,
+		RequestTimeoutSeconds: p.RequestTimeoutSeconds,
+		ExtraBody:             p.ExtraBody,
+		SessionHeaderKey:      p.SessionHeaderKey,
+		UserAgent:             p.UserAgent,
+		CustomHeadersSet:      p.CustomHeaders != "",
+		Options:               p.Options,
+		Retry:                 p.Retry,
 
 		PriceInputPerM:      p.PriceInputPerM,
 		PriceOutputPerM:     p.PriceOutputPerM,

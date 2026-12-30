@@ -1260,8 +1260,14 @@ ON CONFLICT(host) DO UPDATE SET deleted=deleted+excluded.deleted,
  deleted_to=max(deleted_to,excluded.deleted_to), deleted_at=excluded.deleted_at`, host, n, newest, time.Now().Unix())
 		return err
 	})
-	if err != nil || len(hashes) == 0 || legacy {
+	if err != nil {
 		return err
+	}
+	// As after every other deletion: nothing remembered may lead to these exchanges.
+	r.t.clearSignalCache()
+	r.t.invalidateCausalState()
+	if len(hashes) == 0 || legacy {
+		return nil
 	}
 	for _, h := range hashes {
 		var one int

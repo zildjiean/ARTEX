@@ -1,28 +1,10 @@
 package llmpolicy
 
-import (
-	"context"
-	"strings"
-)
-
-type stopOnRefusalKey struct{}
-
-// WithStopOnRefusal marks the calls under ctx as final once a provider refuses
-// them: the request is not sent again, and no other profile gets it. Without the
-// mark a refusal fails over (see IsContentPolicyRefusal).
-func WithStopOnRefusal(ctx context.Context) context.Context {
-	return context.WithValue(ctx, stopOnRefusalKey{}, true)
-}
-
-// StopsOnRefusal reports whether err is a provider refusal that ends a call made
-// under a WithStopOnRefusal context.
-func StopsOnRefusal(ctx context.Context, err error) bool {
-	return ctx.Value(stopOnRefusalKey{}) != nil && IsContentPolicyRefusal(err)
-}
+import "strings"
 
 // IsContentPolicyRefusal reports whether a 400 is a provider content/safety
-// refusal (which a different model may not share) rather than a malformed
-// request. Such a refusal is worth failing over to a non-refusing fallback.
+// refusal rather than a malformed request. The request is not sent to another
+// profile then, in any role: the refusal ends the call.
 //
 // It matches the specific error codes providers return when they decline a
 // prompt on content/safety grounds, not loose words. In particular it does NOT

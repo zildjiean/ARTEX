@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -15,28 +16,29 @@ import (
 )
 
 func TestExcerptGoal(t *testing.T) {
-	short := strings.Repeat("ก", goalExcerptRunes)
+	t.Parallel()
+	short := strings.Repeat("é", goalExcerptRunes)
 	dto := TaskDTO{Goal: short}
 	excerptGoal(&dto)
 	if dto.Goal != short || dto.GoalTruncated {
 		t.Fatalf("a goal of %d characters was cut", goalExcerptRunes)
 	}
-	dto = TaskDTO{Goal: short + "ข"}
+	dto = TaskDTO{Goal: short + "ü"}
 	excerptGoal(&dto)
 	if dto.Goal != short+"…" || !dto.GoalTruncated || !utf8.ValidString(dto.Goal) {
 		t.Fatalf("goal=%q truncated=%v", dto.Goal, dto.GoalTruncated)
 	}
 }
 
-// The list has an excerpt that says so; the detail, ?goal=full and the search
-// still see the whole goal, and an unchanged list is an empty 304.
-func TestTaskListGoalExcerptSearchAndETag(t *testing.T) {
+// The list keeps full goals unless the client asks for excerpts. The detail and
+// the search always see the whole goal.
+func TestTaskListGoalExcerptAndSearch(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
 	defer m.Close()
-	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "ΛΟΓΟΣ İstanbul. Last word: ZebraFinch, 100% & more"
+	goal := strings.Repeat("Check https://shop.example.com. ", 400) + "Last word: ZebraFinch, 100% & more ΛΟΓΟΣ İstanbul"
 	task, err := m.CreateTaskWithOptions("list excerpt", goal, db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -44,63 +46,53 @@ func TestTaskListGoalExcerptSearchAndETag(t *testing.T) {
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx}
-
-	list := func(query, held string) (*httptest.ResponseRecorder, TaskDTO) {
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, jwtKey: []byte("task-list-signing-key")}
+	h := s.Handler()
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, v any) string {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodGet, "/api/tasks"+query, nil)
-		if held != "" {
-			r.Header.Set("If-None-Match", held)
-		}
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		s.listTasks(rec, r)
+		h.ServeHTTP(rec, r)
+		body := rec.Body.String()
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", path, rec.Code, body)
+		}
+		if err := json.Unmarshal([]byte(body), v); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return body
+	}
+	list := func(query string) TaskDTO {
+		t.Helper()
 		var resp struct {
 			Tasks []TaskDTO `json:"tasks"`
 		}
-		if rec.Code == 200 {
-			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-				t.Fatal(err)
-			}
+		get("/api/tasks"+query, &resp)
+		i := slices.IndexFunc(resp.Tasks, func(dto TaskDTO) bool { return dto.ID == task.ID })
+		if i < 0 {
+			t.Fatalf("task missing from the list%s", query)
 		}
-		for _, dto := range resp.Tasks {
-			if dto.ID == task.ID {
-				return rec, dto
-			}
-		}
-		return rec, TaskDTO{}
+		return resp.Tasks[i]
 	}
 
-	first, dto := list("", "")
-	if !dto.GoalTruncated || !strings.HasSuffix(dto.Goal, "…") || utf8.RuneCountInString(dto.Goal) != goalExcerptRunes+1 {
-		t.Fatalf("list goal: %d characters, truncated=%v", utf8.RuneCountInString(dto.Goal), dto.GoalTruncated)
+	if dto := list(""); dto.Goal != goal || dto.GoalTruncated {
+		t.Fatalf("default list: %d bytes, truncated=%v", len(dto.Goal), dto.GoalTruncated)
 	}
-	if _, dto = list("?goal=full", ""); dto.Goal != goal || dto.GoalTruncated {
-		t.Fatalf("goal=full: %d bytes, truncated=%v", len(dto.Goal), dto.GoalTruncated)
+	if body := get("/api/tasks", &struct{}{}); strings.Contains(body, "goal_truncated") {
+		t.Fatal("the default list has a new field")
 	}
-	r := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID, nil)
-	r.SetPathValue("id", task.ID)
-	rec := httptest.NewRecorder()
-	s.getTask(rec, r)
-	dto = TaskDTO{}
-	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil || dto.Goal != goal || dto.GoalTruncated {
-		t.Fatalf("detail: %d bytes, truncated=%v, err=%v", len(dto.Goal), dto.GoalTruncated, err)
+	if dto := list("?goal=excerpt"); !dto.GoalTruncated || !strings.HasSuffix(dto.Goal, "…") ||
+		utf8.RuneCountInString(dto.Goal) != goalExcerptRunes+1 {
+		t.Fatalf("excerpt: %d characters, truncated=%v", utf8.RuneCountInString(dto.Goal), dto.GoalTruncated)
 	}
-
-	etag := first.Header().Get("ETag")
-	if etag == "" || first.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("headers: %v", first.Header())
-	}
-	for _, held := range []string{etag, strings.TrimPrefix(etag, "W/"), `"other", ` + etag} {
-		if rec, _ = list("", held); rec.Code != 304 || rec.Body.Len() != 0 {
-			t.Fatalf("If-None-Match %s: status=%d, %d bytes", held, rec.Code, rec.Body.Len())
-		}
-	}
-	name := "renamed"
-	if _, err := m.UpdateTaskMetadata(task.ID, db.TaskPatch{Name: &name}); err != nil {
-		t.Fatal(err)
-	}
-	if rec, dto = list("", etag); rec.Code != 200 || dto.Name != name || rec.Header().Get("ETag") == etag {
-		t.Fatalf("after a change: status=%d name=%q", rec.Code, dto.Name)
+	var detail TaskDTO
+	if get("/api/tasks/"+task.ID, &detail); detail.Goal != goal || detail.GoalTruncated {
+		t.Fatalf("detail: %d bytes, truncated=%v", len(detail.Goal), detail.GoalTruncated)
 	}
 
 	for q, want := range map[string]bool{
@@ -117,16 +109,159 @@ func TestTaskListGoalExcerptSearchAndETag(t *testing.T) {
 		"…":                     false, // the excerpt's mark is not part of the goal
 		"":                      false,
 	} {
-		rec := httptest.NewRecorder()
-		s.searchTaskGoals(rec, httptest.NewRequest(http.MethodGet, "/api/tasks/search?q="+url.QueryEscape(q), nil))
 		var resp struct {
 			IDs []string `json:"ids"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.IDs == nil {
-			t.Fatalf("search %q: %s, %v", q, rec.Body, err)
+		if get("/api/tasks/search?q="+url.QueryEscape(q), &resp); resp.IDs == nil {
+			t.Fatalf("search %q: ids is null", q)
 		}
 		if got := slices.Contains(resp.IDs, task.ID); got != want {
 			t.Errorf("search %q: found=%v, want %v", q, got, want)
 		}
+	}
+}
+
+// A retarget can change only text the excerpt lacks. The list then has to say
+// so, and the list, the search and the detail must read the goal safely during a
+// retarget (run with -race).
+func TestTaskListGoalHashAndConcurrentRetarget(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	const oldHost, newHost = "old.example.test", "new.example.test"
+	goal := strings.Repeat("Check the shop. ", 100) + "Then https://" + oldHost + "/admin"
+	task, err := m.CreateTaskWithOptions("tail retarget", goal, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	get := func(h http.HandlerFunc, path string, v any) {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		if err := json.Unmarshal(rec.Body.Bytes(), v); rec.Code != 200 || err != nil {
+			t.Errorf("%s: %d, %v", path, rec.Code, err)
+		}
+	}
+	type row struct {
+		ID   string `json:"id"`
+		Goal string `json:"goal"`
+		Hash string `json:"goal_hash"`
+	}
+	list := func(query string) row {
+		var resp struct {
+			Tasks []row `json:"tasks"`
+		}
+		get(s.listTasks, "/api/tasks"+query, &resp)
+		i := slices.IndexFunc(resp.Tasks, func(r row) bool { return r.ID == task.ID })
+		if i < 0 {
+			t.Errorf("task missing from the list%s", query)
+			return row{}
+		}
+		return resp.Tasks[i]
+	}
+	found := func(q string) bool {
+		var resp struct {
+			IDs []string `json:"ids"`
+		}
+		get(s.searchTaskGoals, "/api/tasks/search?q="+q, &resp)
+		return slices.Contains(resp.IDs, task.ID)
+	}
+	retarget := func(from, to string) {
+		if _, _, err := s.RetargetTask(ctx, task.ID, from, "https://"+to); err != nil {
+			t.Errorf("retarget: %v", err)
+		}
+	}
+
+	before := list("?goal=excerpt")
+	if before.Hash == "" || list("?goal=excerpt").Hash != before.Hash {
+		t.Fatalf("goal_hash %q is missing or not stable", before.Hash)
+	}
+	if full := list(""); full.Hash != "" {
+		t.Fatal("the default list has a new field")
+	}
+	retarget(oldHost, newHost)
+	after := list("?goal=excerpt")
+	if after.Goal != before.Goal || after.Hash == before.Hash {
+		t.Fatalf("after a change of the tail: same excerpt=%v, same hash=%v", after.Goal == before.Goal, after.Hash == before.Hash)
+	}
+	if found(oldHost) || !found(newHost) {
+		t.Fatal("the search does not follow the retarget")
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for _, read := range []func(){
+		func() { list("?goal=excerpt") },
+		func() { found(newHost) },
+		func() { get(s.getTask, "/api/tasks/"+task.ID, &row{}) },
+	} {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					read()
+				}
+			}
+		})
+	}
+	for range 5 {
+		retarget(newHost, oldHost)
+		retarget(oldHost, newHost)
+	}
+	close(stop)
+	wg.Wait()
+}
+
+// An unchanged list is an empty 304, a changed one a new answer.
+func TestTaskListETag(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	task, err := m.CreateTaskWithOptions("list etag", "Check https://shop.example.com", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx}
+	list := func(held string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/api/tasks?goal=excerpt", nil)
+		if held != "" {
+			r.Header.Set("If-None-Match", held)
+		}
+		rec := httptest.NewRecorder()
+		s.listTasks(rec, r)
+		return rec
+	}
+	first := list("")
+	etag := first.Header().Get("ETag")
+	if first.Code != 200 || etag == "" || first.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("status %d, headers: %v", first.Code, first.Header())
+	}
+	for _, held := range []string{etag, strings.TrimPrefix(etag, "W/"), `"other", ` + etag} {
+		if rec := list(held); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+			t.Fatalf("If-None-Match %s: status=%d, %d bytes", held, rec.Code, rec.Body.Len())
+		}
+	}
+	name := "renamed"
+	if _, err := m.UpdateTaskMetadata(task.ID, db.TaskPatch{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := list(etag); rec.Code != 200 || !strings.Contains(rec.Body.String(), name) || rec.Header().Get("ETag") == etag {
+		t.Fatalf("after a change: status=%d", rec.Code)
 	}
 }

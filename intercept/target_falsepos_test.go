@@ -2,7 +2,7 @@ package intercept
 
 import (
 	"context"
-	"errors"
+	"net"
 	"testing"
 	"time"
 )
@@ -39,7 +39,7 @@ func TestTurboUnresolvableNameIsClosedBySystem(t *testing.T) {
 	scope, _, _ := turboScope(t, d, ic, time.Minute, true)
 	ctx := WithTargetScope(context.Background(), scope)
 	res.mu.Lock()
-	res.errs["gone.example.com"] = errors.New("no such host")
+	res.errs["gone.example.com"] = &net.DNSError{Err: "no such host", Name: "gone.example.com", IsNotFound: true}
 	res.mu.Unlock()
 	input := fetchInput("https://gone.example.com/")
 	reqs, out := ic.CheckTargets(ctx, scope, "WebFetch", input)
@@ -86,9 +86,9 @@ func TestTurboDecidesEveryRequestOfACallAfterOneIsClosed(t *testing.T) {
 			scope, _, _ := turboScope(t, d, ic, time.Minute, true)
 			ctx := WithTargetScope(context.Background(), scope)
 			res.mu.Lock()
-			res.errs["gone1.example.com"] = errors.New("no such host")
+			res.errs["gone1.example.com"] = &net.DNSError{Err: "no such host", Name: "gone1.example.com", IsNotFound: true}
 			if tc.secondAddr == "" {
-				res.errs[tc.second] = errors.New("no such host")
+				res.errs[tc.second] = &net.DNSError{Err: "no such host", Name: tc.second, IsNotFound: true}
 			} else {
 				res.answers[tc.second] = []string{tc.secondAddr}
 			}

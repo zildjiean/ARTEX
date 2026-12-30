@@ -19,6 +19,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 			SetFindingTrafficBindingEnabled(func() bool { return bindingOn })
 			all := []actool.CoreTool{
 				dummyTool("Bash"),
+				dummyTool("py_exec"),
 				dummyTool("WebFetch"),
 				dummyTool("WebSearch"),
 				dummyTool("web_search"),
@@ -41,6 +42,9 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 					t.Errorf("reporter must not receive %q (bindingOn=%v)", forbidden, bindingOn)
 				}
 			}
+			if gotReporter["py_exec"] {
+				t.Errorf("reporter must not receive py_exec (bindingOn=%v)", bindingOn)
+			}
 			if !gotReporter["get_finding_traffic"] || !gotReporter["update_finding_report"] {
 				t.Errorf("reporter lost evidence/reporting tools: %+v", gotReporter)
 			}
@@ -50,7 +54,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 			for _, tl := range workerTools {
 				gotWorker[tl.Name()] = true
 			}
-			for _, keep := range []string{"Bash", "WebFetch", "shell_open"} {
+			for _, keep := range []string{"Bash", "py_exec", "WebFetch", "shell_open"} {
 				if !gotWorker[keep] {
 					t.Errorf("worker should keep %q (bindingOn=%v)", keep, bindingOn)
 				}
@@ -64,7 +68,7 @@ func TestAssembleChatToolsBlocksWebFetchForReporter(t *testing.T) {
 	t.Cleanup(func() { SetSandboxExecutor(prevSandbox) })
 	SetSandboxExecutor(nil) // ARTEX_SANDBOX=off: chat.go adds WebFetch for normal chat agents
 
-	repTools, _, cleanupRep := assembleChatTools(t.Context(), "reporter", t.TempDir(), "", "")
+	repTools, _, cleanupRep := assembleChatTools(t.Context(), "reporter", t.TempDir(), "", "", false)
 	defer cleanupRep()
 	for _, tl := range repTools {
 		if isReporterForbiddenTool("reporter", tl.Name()) {
@@ -72,7 +76,7 @@ func TestAssembleChatToolsBlocksWebFetchForReporter(t *testing.T) {
 		}
 	}
 
-	penTools, _, cleanupPen := assembleChatTools(t.Context(), "pentest", t.TempDir(), "", "")
+	penTools, _, cleanupPen := assembleChatTools(t.Context(), "pentest", t.TempDir(), "", "", false)
 	defer cleanupPen()
 	hasWebFetch := false
 	for _, tl := range penTools {

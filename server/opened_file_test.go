@@ -390,3 +390,16 @@ func TestFileRoutesServeNameEndingInDeleted(t *testing.T) {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestWriteNamesReason(t *testing.T) {
+	dir := t.TempDir()
+	mustFifo(t, filepath.Join(dir, "pipe"))
+	mustWriteFile(t, filepath.Join(dir, "file"), "x")
+	s := newTestWorkspaceServer(dir)
+	for path, want := range map[string]string{"pipe": "not a regular file", "file/x": "not a directory"} {
+		rec := doJSONReq(t, http.MethodPost, "/api/workspace/write", map[string]string{"path": path, "content": "x"}, s.wsWrite)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}

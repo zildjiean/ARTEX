@@ -1,6 +1,6 @@
 // Unapproved task scope rows: the worker's egress stays closed until an operator
 // promotes each one through POST /api/tasks/{id}/scope.
-import type { AssetInterceptRule, TaskScopeRow } from "@/lib/types";
+import type { AssetInterceptRule, TaskEgressGrant, TaskScopeRow } from "@/lib/types";
 
 export type ScopeApproval = {
   key: string;
@@ -13,149 +13,23 @@ export type ScopeApproval = {
   coveredBy?: string;
 };
 
-// Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
-// target; approving an icp or keyword row would hide the banner without opening egress.
-export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
-  switch (row.kind) {
-    case "company":
-      return (row.company_id ?? 0) > 0 ? { kind: row.kind, value: String(row.company_id) } : null;
-    case "root_domain":
-    case "subdomain":
-      return row.domain ? { kind: row.kind, value: row.domain } : null;
-    case "ip":
-    case "cidr":
-      return row.net ? { kind: row.kind, value: row.net } : null;
-    default:
-      // icp and keyword rows never open egress, so approving them would only hide the banner.
-      return null;
-  }
+// hostMask returns the bare address of a single-host CIDR: IPv4 /32 or IPv6 /128.
+// A bare suffix check would also strip an IPv6 /32 network down to one address.
+// The prefix length is numeric so equivalent spellings such as /032 and /0128
+// (accepted by net.ParseCIDR) take the same path.
+function hostMask(net: string): string | null {
+  const match = /^(.+)\/(\d+)$/.exec(net.trim());
+  if (!match) return null;
+  const bits = Number(match[2]);
+  const addr = match[1];
+  // A valid address never contains whitespace. Reject it here instead of
+  // letting canonicalHost trim an internal boundary such as "203.0.113.7 /32"
+  // into an address the server would otherwise reject.
+  if (/\s/.test(addr)) return null;
+  if (bits === 32 && addr.includes(".") && !addr.includes(":")) return addr;
+  if (bits === 128 && addr.includes(":")) return addr;
+  return null;
 }
-
-// Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
-// an approved row inherited from a source task grants nothing, so it must not mask a pending
-// own row. A key approved here still clears identical inherited rows from the list, and so
-// does an approved ip/cidr or domain row whose egress already admits the target
-// (approvedRowCovering): approving it again would open nothing new.
-export function pendingScopeApprovals(
-  rows: TaskScopeRow[],
-  taskId: string,
-  allowRules: AssetInterceptRule[] = [],
-): ScopeApproval[] {
-  const ownTaskID = Number(taskId);
-  const approved = new Set<string>();
-  const approvedTargets: { kind: TaskScopeRow["kind"]; value: string }[] = [];
-  for (const row of rows) {
-    if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
-    const target = scopeApprovalTarget(row);
-    if (!target) continue;
-    approved.add(`${target.kind}:${target.value}`);
-    approvedTargets.push(target);
-  }
-  const seen = new Set<string>();
-  const pending: ScopeApproval[] = [];
-  for (const row of rows) {
-    if (row.approved_by_operator === true) continue;
-    const target = scopeApprovalTarget(row);
-    if (!target) continue;
-    const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || seen.has(key)) continue;
-    if (approvedRowCovering(target, approvedTargets)) continue;
-    seen.add(key);
-    pending.push({
-      key,
-      kind: target.kind,
-      value: target.value,
-      label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
-      inherited: row.task_id !== ownTaskID,
-      coveredBy: allowRuleCovering(target, allowRules),
-    });
-  }
-  return pending;
-}
-
-// The worker's egress allowlist also takes every enabled task allow rule
-// (server/sandbox.go taskSandboxRunInfo): exact_domain and domain_suffix as a
-// domain, which the proxy matches with its subdomains (sandbox/policy.go
-// domainAllowed), and exact_ip and cidr as an address range. allowRuleCovering
-// returns the pattern of the first such rule that already admits the target, so
-// the banner does not ask for an approval that would open nothing new.
-export function allowRuleCovering(
-  target: { kind: TaskScopeRow["kind"]; value: string },
-  rules: AssetInterceptRule[],
-): string | undefined {
-  for (const rule of rules) {
-    if (!rule.enabled || rule.action !== "allow") continue;
-    const pattern = rule.pattern.trim().toLowerCase();
-    if (!pattern) continue;
-    switch (target.kind) {
-      case "root_domain":
-      case "subdomain": {
-        if (rule.kind !== "exact_domain" && rule.kind !== "domain_suffix") break;
-        const domain = pattern.replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
-        const host = target.value.trim().toLowerCase().replace(/\.$/, "");
-        if (domain && (host === domain || host.endsWith(`.${domain}`))) return rule.pattern;
-        break;
-      }
-      case "ip":
-      case "cidr":
-        if (rule.kind !== "exact_ip" && rule.kind !== "cidr") break;
-        if (cidrContains(pattern, target.value.trim().toLowerCase())) return rule.pattern;
-        break;
-      default:
-        break;
-    }
-  }
-  return undefined;
-}
-
-// approvedRowCovering reports whether an approved own scope row already opens egress
-// for target. The worker's allowlist reads approved ip and cidr rows alike as an
-// address range, and approved root_domain and subdomain rows as a domain the proxy
-// matches with its subdomains (db/task_scope_egress.go, sandbox/policy.go
-// domainAllowed). So an unapproved ip row 203.0.113.7/32 is covered by an approved
-// cidr row with the same net, and api.example.com by an approved example.com row.
-// A wider ip/cidr grant counts only when the sandbox enforces it as written: a
-// grant overlapping a range a backend refuses (private, loopback, documentation,
-// NAT64, mapped) hides only rows with exactly its net.
-export function approvedRowCovering(
-  target: { kind: TaskScopeRow["kind"]; value: string },
-  approved: { kind: TaskScopeRow["kind"]; value: string }[],
-): boolean {
-  for (const row of approved) {
-    switch (target.kind) {
-      case "root_domain":
-      case "subdomain": {
-        if (row.kind !== "root_domain" && row.kind !== "subdomain") break;
-        const domain = row.value.trim().toLowerCase().replace(/\.$/, "");
-        const host = target.value.trim().toLowerCase().replace(/\.$/, "");
-        if (domain && (host === domain || host.endsWith(`.${domain}`))) return true;
-        break;
-      }
-      case "ip":
-      case "cidr": {
-        if (row.kind !== "ip" && row.kind !== "cidr") break;
-        const pending = parseScopeNetwork(target.value);
-        const grant = parseScopeNetwork(row.value);
-        if (pending === null || grant === null) break;
-        // The same net: approving the row again opens nothing new, whatever the
-        // sandbox does with it.
-        if (sameNetwork(grant, pending)) return true;
-        // A wider grant hides the row only where the sandbox enforces it as
-        // written (enforceableGrant, as upstream's scopeGrantCovers).
-        const enforceable = enforceableGrant(row.value);
-        if (enforceable !== null && networkContains(enforceable, pending)) return true;
-        break;
-      }
-      default:
-        break;
-    }
-  }
-  return false;
-}
-
-// Address parsing below is ported from upstream BaaRai/ARTEX (63a281f5, a7464a3a)
-// so the banner reads IPv4 and IPv6 the way the server and the proxy do, and an
-// unparsable value never hides a row (fail closed).
 
 // canonicalIPv4 returns the dotted form of a valid IPv4 address. Go's
 // net.ParseIP rejects leading zeros, so they are rejected here too rather than
@@ -208,6 +82,163 @@ function parseIPv6(addr: string): number[] | null {
 
 // formatIPv6 writes the lowercase form PostgreSQL returns for a cidr: the
 // longest run of zeros is compressed (RFC 5952) and an IPv4-mapped address is
+// printed with a dotted tail (::ffff:a.b.c.d).
+function formatIPv6(groups: number[]): string {
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    const hi = groups[6];
+    const lo = groups[7];
+    return `::ffff:${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+  }
+  const hex = groups.map((group) => group.toString(16));
+  let bestStart = -1;
+  let bestLength = 0;
+  for (let i = 0; i < hex.length; ) {
+    if (hex[i] !== "0") {
+      i++;
+      continue;
+    }
+    let end = i;
+    while (end < hex.length && hex[end] === "0") end++;
+    if (end - i > bestLength) {
+      bestStart = i;
+      bestLength = end - i;
+    }
+    i = end;
+  }
+  if (bestLength < 2) return hex.join(":");
+  const left = hex.slice(0, bestStart).join(":");
+  const right = hex.slice(bestStart + bestLength).join(":");
+  if (left && right) return `${left}::${right}`;
+  return left ? `${left}::` : `::${right}`;
+}
+
+// canonicalHost returns the canonical text of an IPv4 or IPv6 address, or null
+// when it is not valid. PostgreSQL stores a cidr in this form, so comparing
+// canonical text makes equivalent spellings (2001:0db8::1 and 2001:db8::1) the
+// same host instead of two grants.
+function canonicalHost(addr: string): string | null {
+  const v = addr.trim();
+  if (!v.includes(":")) return canonicalIPv4(v);
+  const groups = parseIPv6(v);
+  return groups ? formatIPv6(groups) : null;
+}
+
+// isIPv4Mapped reports whether an IPv6 address is in ::ffff:0:0/96. Go's
+// net.IP.To4() is true for these, so db/task_scope.go's ipToHostCIDR appends
+// /32 to the IPv6 spelling and PostgreSQL rejects the result as a host-bits
+// CIDR. Keep the /128 spelling for these hosts.
+function isIPv4Mapped(addr: string): boolean {
+  const groups = parseIPv6(addr);
+  if (!groups) return false;
+  return groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
+}
+
+// hostTarget canonicalizes a single-host scope value. IPv4 /32 and ordinary
+// IPv6 /128 approve as a bare ip, which promotes the agent's ip row. An
+// IPv4-mapped IPv6 /128 keeps its cidr spelling because the server would build
+// an invalid /32 from the bare address.
+function hostTarget(net: string): { kind: TaskScopeRow["kind"]; value: string } | null {
+  const bare = hostMask(net);
+  if (!bare) return null;
+  // Do not strip the mask from text that is not a valid address of the matching
+  // family. Otherwise a malformed value such as 203.0.113.7:8080/128 becomes a
+  // bare host that the server accepts after discarding the port, creating a
+  // grant the direct API would have rejected.
+  const host = canonicalHost(bare);
+  if (!host) return null;
+  if (isIPv4Mapped(host)) return { kind: "cidr", value: `${host}/128` };
+  return { kind: "ip", value: host };
+}
+
+// Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
+// target; approving an icp or keyword row would hide the banner without opening egress.
+export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
+  switch (row.kind) {
+    case "company":
+      return (row.company_id ?? 0) > 0 ? { kind: row.kind, value: String(row.company_id) } : null;
+    case "root_domain":
+    case "subdomain":
+      return row.domain ? { kind: row.kind, value: row.domain } : null;
+    case "ip":
+      // An ip row stores a host network (a.b.c.d/32, v6/128). Approve it in the
+      // canonical form so an ip/cidr twin is not granted twice.
+      return row.net ? (hostTarget(row.net) ?? { kind: row.kind, value: row.net }) : null;
+    case "cidr":
+      // A host cidr and the matching ip row are the same grant; a wider network
+      // keeps its cidr spelling.
+      return row.net ? (hostTarget(row.net) ?? { kind: row.kind, value: row.net }) : null;
+    default:
+      // icp and keyword rows never open egress, so approving them would only hide the banner.
+      return null;
+  }
+}
+
+// scopeAddTarget applies the same host canonicalization to a scope value typed in
+// Overview, so a manual add and a banner approval update one row instead of two.
+// A bare IPv4-mapped IPv6 address is left as typed: storing it as a mapped /128
+// grant would not match the gate's unmapped IPv4 target (a pre-existing gap in
+// intercept/scopeGrantCover), so it keeps failing the way it did before.
+export function scopeAddTarget(
+  kind: TaskScopeRow["kind"],
+  value: string,
+  rows: TaskScopeRow[] = [],
+  taskId?: string,
+): { kind: TaskScopeRow["kind"]; value: string } {
+  if (kind !== "ip" && kind !== "cidr") return { kind, value };
+  const v = value.trim();
+  const target = valueHostTarget(v);
+  if (!target) return { kind, value: v };
+  if (target.kind === "ip") {
+    // The server conflict key includes kind, so writing the canonical ip next to
+    // an approved cidr /32 would create a second grant. Reuse that approved row.
+    const existing = equivalentApprovedHostRow(rows, taskId, `ip:${target.value}`);
+    const form = existing ? scopeRowTarget(existing) : null;
+    if (form) return form;
+  }
+  return target;
+}
+
+// valueHostTarget is the canonical target of a scope value typed by hand. A bare
+// address is treated as its host prefix; a wider network returns null.
+function valueHostTarget(value: string): { kind: TaskScopeRow["kind"]; value: string } | null {
+  if (value.includes("/")) return hostTarget(value);
+  if (value.includes(":")) return isIPv4Mapped(value) ? null : hostTarget(`${value}/128`);
+  return value.includes(".") ? hostTarget(`${value}/32`) : null;
+}
+
+// scopeRowTarget returns the POST form that updates an existing row in place.
+// The server derives the stored kind from the mask, so the form must keep the
+// row's kind: an ip row takes a bare address, a cidr row the net with its mask.
+function scopeRowTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
+  const net = (row.net ?? "").trim();
+  if (!net) return null;
+  if (row.kind === "cidr") return { kind: "cidr", value: net };
+  if (row.kind === "ip") return { kind: "ip", value: hostMask(net) ?? net };
+  return null;
+}
+
+// equivalentApprovedHostRow finds an approved, unexpanded own-task grant for the
+// same host, so a manual add updates that row instead of creating an ip/cidr twin.
+// A pending or expanded row is not a grant: reusing one from stale Overview state
+// (for example after the banner approved the host as a bare ip) would promote it
+// next to the new grant and create a second one.
+function equivalentApprovedHostRow(rows: TaskScopeRow[], taskId: string | undefined, key: string): TaskScopeRow | null {
+  for (const row of rows) {
+    if (taskId !== undefined && String(row.task_id) !== taskId) continue;
+    if (row.kind !== "ip" && row.kind !== "cidr") continue;
+    if (row.approved_by_operator !== true || row.expanded === true) continue;
+    const host = hostTarget((row.net ?? "").trim());
+    if (host !== null && `${host.kind}:${host.value}` === key) return row;
+  }
+  return null;
+}
 
 type ScopeNetwork = { family: 4 | 6; bytes: number[]; bits: number; mapped: boolean };
 
@@ -283,6 +314,7 @@ const defaultDeniedPrefixes = [
   "168.63.129.16/32",
   "169.254.0.0/16",
   "172.16.0.0/12",
+  "192.0.0.192/32",
   "192.168.0.0/16",
   "224.0.0.0/4",
   "240.0.0.0/4",
@@ -311,6 +343,118 @@ function enforceableGrant(value: string): ScopeNetwork | null {
   const grant = parseScopeNetwork(value);
   if (grant === null || grant.mapped) return null;
   return coverageUnsafePrefixes.some((denied) => networkOverlaps(grant, denied)) ? null : grant;
+}
+
+// Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR
+// containment for ip/cidr grants; when enforcement differs, the row stays pending.
+// Domains are the matter of approvedDomainCovering.
+function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolean {
+  if (pending.kind !== "ip" && pending.kind !== "cidr") return false;
+  const pendingNet = parseScopeNetwork(pending.net ?? "");
+  return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
+}
+
+// Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
+// or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
+// reports it); an approved row inherited from a source task grants nothing, so it must not
+// mask a pending own row. A key approved here still clears identical inherited rows.
+export function pendingScopeApprovals(
+  rows: TaskScopeRow[],
+  taskId: string,
+  egress: TaskEgressGrant[] = [],
+  allowRules: AssetInterceptRule[] = [],
+): ScopeApproval[] {
+  const ownTaskID = Number(taskId);
+  const approved = new Set<string>();
+  const approvedTargets: { kind: TaskScopeRow["kind"]; value: string }[] = [];
+  const grants: ScopeNetwork[] = [];
+  for (const row of rows) {
+    if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
+    const target = scopeApprovalTarget(row);
+    if (!target) continue;
+    approved.add(`${target.kind}:${target.value}`);
+    approvedTargets.push(target);
+    if (row.kind !== "ip" && row.kind !== "cidr") continue;
+    const grant = enforceableGrant(row.net ?? "");
+    if (grant !== null) grants.push(grant);
+  }
+  for (const entry of egress) {
+    if (entry.kind !== "cidr") continue;
+    const grant = enforceableGrant(entry.value);
+    if (grant !== null) grants.push(grant);
+  }
+  const seen = new Set<string>();
+  const pending: ScopeApproval[] = [];
+  for (const row of rows) {
+    if (row.approved_by_operator === true) continue;
+    const target = scopeApprovalTarget(row);
+    if (!target) continue;
+    const key = `${target.kind}:${target.value}`;
+    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    if (approvedDomainCovering(target, approvedTargets)) continue;
+    seen.add(key);
+    pending.push({
+      key,
+      kind: target.kind,
+      value: target.value,
+      label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
+      inherited: row.task_id !== ownTaskID,
+      coveredBy: allowRuleCovering(target, allowRules),
+    });
+  }
+  return pending;
+}
+
+// The worker's egress allowlist also takes every enabled task allow rule
+// (server/sandbox.go taskSandboxRunInfo): exact_domain and domain_suffix as a
+// domain, which the proxy matches with its subdomains (sandbox/policy.go
+// domainAllowed), and exact_ip and cidr as an address range. allowRuleCovering
+// returns the pattern of the first such rule that already admits the target, so
+// the banner does not ask for an approval that would open nothing new.
+export function allowRuleCovering(
+  target: { kind: TaskScopeRow["kind"]; value: string },
+  rules: AssetInterceptRule[],
+): string | undefined {
+  for (const rule of rules) {
+    if (!rule.enabled || rule.action !== "allow") continue;
+    const pattern = rule.pattern.trim().toLowerCase();
+    if (!pattern) continue;
+    switch (target.kind) {
+      case "root_domain":
+      case "subdomain": {
+        if (rule.kind !== "exact_domain" && rule.kind !== "domain_suffix") break;
+        const domain = pattern.replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
+        const host = target.value.trim().toLowerCase().replace(/\.$/, "");
+        if (domain && (host === domain || host.endsWith(`.${domain}`))) return rule.pattern;
+        break;
+      }
+      case "ip":
+      case "cidr":
+        if (rule.kind !== "exact_ip" && rule.kind !== "cidr") break;
+        if (cidrContains(pattern, target.value.trim().toLowerCase())) return rule.pattern;
+        break;
+      default:
+        break;
+    }
+  }
+  return undefined;
+}
+
+// approvedDomainCovering reports whether an approved own root_domain or subdomain row
+// already opens egress for target: the proxy matches a domain with its subdomains
+// (sandbox/policy.go domainAllowed), so example.com covers api.example.com.
+export function approvedDomainCovering(
+  target: { kind: TaskScopeRow["kind"]; value: string },
+  approved: { kind: TaskScopeRow["kind"]; value: string }[],
+): boolean {
+  const isDomain = (kind: TaskScopeRow["kind"]) => kind === "root_domain" || kind === "subdomain";
+  const name = (value: string) => value.trim().toLowerCase().replace(/\.$/, "");
+  if (!isDomain(target.kind)) return false;
+  const host = name(target.value);
+  return approved.some((row) => {
+    const domain = isDomain(row.kind) ? name(row.value) : "";
+    return domain !== "" && (host === domain || host.endsWith(`.${domain}`));
+  });
 }
 
 function sameNetwork(a: ScopeNetwork, b: ScopeNetwork): boolean {

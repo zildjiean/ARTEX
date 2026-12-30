@@ -30,13 +30,15 @@ type fakeKubeAPI struct {
 	// container of every exec, parallel to execs
 	execContainers []string
 	nextIP         int
+	svcCreated     string            // creationTimestamp of new Services; default: second nextIP
 	podMode        map[string]string // pod name -> "ready" (default) | "pull-error" | "pending"
 
 	// execFn answers an exec; default echoes argv to stdout with exit 0. denyFn
 	// answers the isolation deny probes; default reports them blocked.
 	execFn, denyFn func(pod string, argv []string) (stdout, stderr string, exit int)
 	// failPing makes pod list return 403.
-	failPing atomic.Bool
+	failPing    atomic.Bool
+	partialPods atomic.Bool
 
 	rv           int            // resourceVersion / uid counter
 	podLinger    int            // GETs a deleted pod stays visible (terminating)
@@ -92,6 +94,10 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && name == "":
 		if kind == "pods" && f.failPing.Load() {
 			http.Error(w, `{"reason":"Forbidden"}`, http.StatusForbidden)
+			return
+		}
+		if kind == "pods" && f.partialPods.Load() {
+			writeJSON(w, map[string]any{"metadata": map[string]string{"continue": "next"}, "items": []any{}})
 			return
 		}
 		sel := r.URL.Query().Get("labelSelector")
@@ -207,6 +213,11 @@ func (f *fakeKubeAPI) finalize(kind, name string, o map[string]any) {
 	case "services":
 		f.nextIP++
 		o["spec"].(map[string]any)["clusterIP"] = fmt.Sprintf("10.43.0.%d", f.nextIP)
+		created := fmt.Sprintf("2026-12-21T10:00:%02dZ", f.nextIP)
+		if f.svcCreated != "" {
+			created = f.svcCreated
+		}
+		o["metadata"].(map[string]any)["creationTimestamp"] = created
 	case "pods":
 		switch f.podMode[name[:max(0, len(name)-7)]] { // keyed by name without the generation
 		case "pull-error":

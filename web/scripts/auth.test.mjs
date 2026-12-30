@@ -53,6 +53,7 @@ const transpile = (file) =>
 const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
+  "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -61,7 +62,27 @@ const sources = {
 function browser(respond, protocol = "https:") {
   const storage = new Map([["artex_token", "synthetic-session"]]);
   const window = { location: { protocol, href: "/tasks" } };
-  const document = { cookie: "artex_token=1" };
+  const downloads = [];
+  const revokedObjectURLs = [];
+  const document = {
+    cookie: "artex_token=1",
+    body: {
+      appendChild(link) {
+        downloads.push(link);
+      },
+    },
+    createElement(tag) {
+      assert.equal(tag, "a");
+      return {
+        click() {
+          this.clicked = true;
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+    },
+  };
   const requests = [];
   const sseCalls = [];
   const loaded = {};
@@ -77,6 +98,14 @@ function browser(respond, protocol = "https:") {
         document,
         FormData,
         URLSearchParams,
+        URL: class extends URL {
+          static createObjectURL() {
+            return "blob:fixture";
+          }
+          static revokeObjectURL(url) {
+            revokedObjectURLs.push(url);
+          }
+        },
         localStorage: {
           getItem: (k) => storage.get(k) ?? null,
           setItem: (k, v) => storage.set(k, v),
@@ -123,6 +152,8 @@ function browser(respond, protocol = "https:") {
     window,
     document,
     requests,
+    downloads,
+    revokedObjectURLs,
   };
 }
 
@@ -136,6 +167,30 @@ test("clearSession drops the token and the cookie and goes to /login", () => {
     assert.ok(b.document.cookie.includes("SameSite=Lax"));
     assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
     assert.equal(b.window.location.href, "/login");
+  }
+});
+
+test("HAR export keeps the active company and other traffic filters", async () => {
+  for (const company of [42, null, undefined]) {
+    const b = browser(() => ({ status: 200, body: "fixture HAR" }));
+    await b.api.trafficExportHAR({
+      company,
+      host: "api.example.test",
+      method: "GET",
+      since: "2026-06-01T08:00:00Z",
+      until: "2026-06-01T09:00:00Z",
+    });
+    const url = new URL(b.requests[0].url, "https://console.test");
+    assert.equal(url.pathname, "/api/traffic/export/har");
+    assert.equal(url.searchParams.get("company"), company == null ? null : String(company));
+    assert.equal(url.searchParams.get("host"), "api.example.test");
+    assert.equal(url.searchParams.get("method"), "GET");
+    assert.equal(url.searchParams.get("since"), "2026-06-01T08:00:00Z");
+    assert.equal(url.searchParams.get("until"), "2026-06-01T09:00:00Z");
+    assert.equal(b.downloads[0].download, "artex-traffic.har");
+    assert.equal(b.downloads[0].clicked, true);
+    assert.equal(b.downloads[0].removed, true);
+    assert.deepEqual(b.revokedObjectURLs, ["blob:fixture"]);
   }
 });
 
@@ -210,7 +265,7 @@ const callers = {
 for (const [name, call] of Object.entries(callers)) {
   test(`${name}: a 401 clears the session and redirects to /login`, async () => {
     const b = browser(() => ({ status: 401, body: '{"error":"token is invalid or expired"}' }));
-    await assert.rejects(call(b), /^Error: Unauthorized$/);
+    await assert.rejects(call(b), { name: "ApiError", status: 401, message: "Unauthorized" });
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
     assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
@@ -233,6 +288,17 @@ for (const [name, call] of Object.entries(callers)) {
     assert.equal(b.window.location.href, "/tasks");
   });
 }
+
+test("a late 401 from a worker profile check leaves a newer login intact", async () => {
+  const b = browser(() => ({ status: 401 }));
+  const pending = b.api.workerMemoryProfiles();
+  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  b.auth.setToken("new-session");
+  await assert.rejects(pending, { name: "ApiError", status: 401, message: "Unauthorized" });
+  assert.equal(b.storage.get("artex_token"), "new-session");
+  assert.ok(b.document.cookie.startsWith("artex_token=1;"));
+  assert.equal(b.window.location.href, "/tasks");
+});
 
 test("a 403 without a JSON body keeps the status-based message http() used", async () => {
   const b = browser(() => ({ status: 403, body: "" }));
@@ -363,4 +429,13 @@ test("no other source file calls the network directly", () => {
     if (direct(file, readFileSync(new URL(file, src), "utf8"))) offenders.push(file);
   }
   assert.deepEqual(offenders, []);
+});
+
+test("the side menu asks for the number of pending approvals, not for their contents", async () => {
+  const { api, requests } = browser(() => ({ status: 200, body: '{"count":3}' }));
+  assert.equal(await api.interceptPendingCount(), 3);
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/api/intercept/pending/count"],
+  );
 });

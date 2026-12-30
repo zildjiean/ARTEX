@@ -21,9 +21,10 @@ const (
 
 var agingStepNames = [agingSteps]string{"compress", "index", "drop", "delete", "shrink"}
 
-// agingGuess is assumed until a speed was measured: what one CPU of a test machine did
-// beside a recorder. Requests per second, bytes for drop and shrink.
-var agingGuess = [agingSteps]float64{150, 12, 16 << 20, 80, 16 << 20}
+// agingGuess is assumed until a speed was measured. Requests per second, bytes for drop
+// and shrink. A test machine compressed 330 to 840 exchanges of 7 KB per second and indexed
+// 115; these are about half of that, so that a first estimate is rather too long.
+var agingGuess = [agingSteps]float64{250, 60, 16 << 20, 80, 16 << 20}
 
 // agingMeasure is how long a step must run before its speed counts.
 var agingMeasure = 20 * time.Second

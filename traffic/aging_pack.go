@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
@@ -42,6 +43,25 @@ const BodiesSQL = `(SELECT id,
  CASE WHEN packed IS NULL THEN resp_body ELSE artex_unpack(packed,3) END AS resp_body,
  resp_blob,
  packed IS NOT NULL AS is_packed FROM exchange_bodies)`
+
+// lenientBodiesSQL is BodiesSQL for a query over many rows: a damaged row does not end it,
+// but has damagedMark in each part that cannot be read. The reader leaves such a row out,
+// see isDamaged, and counts it in its report.
+var lenientBodiesSQL = strings.ReplaceAll(BodiesSQL, "artex_unpack(", "artex_unpack_lenient(")
+
+// damagedMark is random, so that no recorded content can pass itself off as damaged.
+var damagedMark = "damaged " + rand.Text()
+
+// isDamaged reports whether one of these parts of a row stands for damaged content.
+func isDamaged(heads []string, bodies ...[]byte) bool {
+	return slices.Contains(heads, damagedMark) ||
+		slices.ContainsFunc(bodies, func(b []byte) bool { return string(b) == damagedMark })
+}
+
+// storedBodiesSQL is for a reader of many rows that has to go on past a damaged one: in
+// BodiesSQL such a row ends the whole query. It reads the column packed too and calls
+// unpackRow itself.
+const storedBodiesSQL = `exchange_bodies`
 
 // What the plain columns of a packed row say. Both are valid heads, so an older
 // reader parses them without an error.
@@ -294,42 +314,51 @@ func unpackRow(p []byte) (r bodyRow, err error) {
 // 1 request body, 2 response head, 3 response body. A damaged row is an SQL error,
 // never wrong content.
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("artex_unpack", 2,
-		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			p, ok := args[0].([]byte)
-			part, okPart := args[1].(int64)
-			if !ok || !okPart {
-				return nil, errPacked
+	sqlite.MustRegisterDeterministicScalarFunction("artex_unpack", 2, unpackPart)
+	sqlite.MustRegisterDeterministicScalarFunction("artex_unpack_lenient", 2,
+		func(c *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			v, err := unpackPart(c, args)
+			if errors.Is(err, errPacked) {
+				return damagedMark, nil
 			}
-			r, err := parsePacked(p)
-			if err != nil {
-				return nil, err
-			}
-			switch part {
-			case 0, 2:
-				req, resp, err := r.openHeads()
-				if err != nil {
-					return nil, err
-				}
-				if part == 0 {
-					return req, nil
-				}
-				return resp, nil
-			case 1, 3:
-				req, resp, err := r.openBodies()
-				if err != nil {
-					return nil, err
-				}
-				if part == 3 {
-					req = resp
-				}
-				if req == nil {
-					return nil, nil
-				}
-				return req, nil
-			}
-			return nil, errPacked
+			return v, err
 		})
+}
+
+func unpackPart(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	p, ok := args[0].([]byte)
+	part, okPart := args[1].(int64)
+	if !ok || !okPart {
+		return nil, errPacked
+	}
+	r, err := parsePacked(p)
+	if err != nil {
+		return nil, err
+	}
+	switch part {
+	case 0, 2:
+		req, resp, err := r.openHeads()
+		if err != nil {
+			return nil, err
+		}
+		if part == 0 {
+			return req, nil
+		}
+		return resp, nil
+	case 1, 3:
+		req, resp, err := r.openBodies()
+		if err != nil {
+			return nil, err
+		}
+		if part == 3 {
+			req = resp
+		}
+		if req == nil {
+			return nil, nil
+		}
+		return req, nil
+	}
+	return nil, errPacked
 }
 
 type sqlQuerier interface {

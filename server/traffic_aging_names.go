@@ -42,12 +42,27 @@ func normalAgingHost(s string) string {
 	}
 	s = db.CanonicalInterceptDomain(s)
 	if !isASCII(s) || strings.Contains(s, "_") {
-		s = db.BlockDomain(s) // one label that IDNA refuses must not keep the others from mapping
+		s = asciiLabels(s) // one label that IDNA refuses must not keep the others from mapping
 	}
 	if ip, ok := db.CanonicalInterceptIP(s); ok {
 		return ip // fullwidth digits
 	}
 	return s
+}
+
+// asciiLabels maps a name to ASCII label by label: a label the IDNA profile refuses does
+// not keep the others from reaching punycode, as it does in db.CanonicalInterceptDomain.
+func asciiLabels(s string) string {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(s), "."), ".")
+	for i, l := range labels {
+		// ToASCII also returns what it could map of a refused label. For a refused
+		// "xn--" label that is another name, so it stays as written.
+		a, err := idna.Lookup.ToASCII(l)
+		if a != "" && (err == nil || !strings.HasPrefix(l, "xn--")) {
+			labels[i] = a
+		}
+	}
+	return strings.Join(labels, ".")
 }
 
 func isASCII(s string) bool {
@@ -653,8 +668,9 @@ var (
 
 // agingReadings are the ways to read a text, folded. JSON is decoded. In the rest a
 // backslash can begin an escape (the end of a line before "as01") or belong to a share
-// (\\nas01): nobody can tell, so both. The first reading is always the plain one, in which
-// escapes are only resolved by their pattern.
+// (\\nas01): nobody can tell, so both, and also both in one text ("a\nnas01\data"). The first
+// reading is always the plain one, in which escapes are only resolved by their pattern. Every
+// reading only adds names, so none of them can make a host deletable.
 func agingReadings(s string) []string {
 	out := []string{foldNames(s)}
 	if !strings.Contains(s, `\`) {
@@ -671,6 +687,7 @@ func agingReadings(s string) []string {
 	}
 	if strings.Contains(s, `\`) {
 		add(foldNames(agingSlashes.ReplaceAllString(s, " ")))
+		add(foldNames(agingSlashes.ReplaceAllString(agingControl.ReplaceAllString(s, " "), " ")))
 	}
 	return out
 }

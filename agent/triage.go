@@ -18,7 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/llmpool"
+	"github.com/Autumn-27/artex/llmpolicy"
 )
 
 // Triage through a decision model (the llama.cpp /v1/systemone contract).
@@ -302,10 +302,7 @@ func triageFirstLine(b []byte) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return cutRunes(s, 200)
 }
 
 // --- wiring into report_finding ---
@@ -368,7 +365,7 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 		Name: in.Name, VulnClass: in.VulnClass, Severity: in.Severity, Summary: in.Summary,
 	}, existing)
 	if err != nil {
-		slog.Warn("[triage] client error (fail open)", "task_id", t.taskID, "err", llmpool.LogReason(err))
+		slog.Warn("[triage] client error (fail open)", "task_id", t.taskID, "err", llmpolicy.LogReason(err))
 		return DuplicateAnswer{}, false
 	}
 	// Carry the node id of the matched finding alongside its findings-table id:
@@ -395,15 +392,18 @@ func withNodeID(ans DuplicateAnswer, existing []TriageCandidate) DuplicateAnswer
 	return ans
 }
 
-// triageCandidates reduces finding nodes to question candidates: nodes without a
-// finding row are skipped, the rest ranked by relevance to the candidate (see
-// triageRelevant) and capped. Findings inherited from a directly related task are
-// kept — the agent sees them in list_findings too — and marked so the model knows
-// they are not this task's own.
+// triageCandidates reduces finding nodes to question candidates: dismissed
+// findings (false_positive, duplicate, ignored — the statuses the deterministic
+// fingerprint path skips, #269) are excluded so the model cannot match a new
+// finding against one the operator already rejected; nodes without a finding row
+// are skipped, the rest ranked by relevance to the candidate (see triageRelevant)
+// and capped. Findings inherited from a directly related task are kept — the
+// agent sees them in list_findings too — and marked so the model knows they are
+// not this task's own.
 func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandidate {
 	usable := make([]*db.Node, 0, len(nodes))
 	for _, n := range nodes {
-		if n != nil && n.FindingID > 0 {
+		if n != nil && n.FindingID > 0 && !findingTriageBlocksGoal(findingPayloadStatus(n)) {
 			usable = append(usable, n)
 		}
 	}

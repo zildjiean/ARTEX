@@ -32,6 +32,7 @@ export type TaskArchivesPanelState = {
   answered: string;
   /** The last request that failed, and why; an answer clears it. */
   failed: { request: string; error: string };
+  overview: { id: number; taskID: number } | null;
 };
 
 export type TaskArchivesPanelAction =
@@ -42,7 +43,9 @@ export type TaskArchivesPanelAction =
   | { type: "archivesFailed"; request: string; error: string }
   | { type: "queryChanged"; query: string }
   | { type: "stateFilterChanged"; state: string }
-  | { type: "archiveSelectionToggled"; id: number; checked: boolean };
+  | { type: "archiveSelectionToggled"; id: number; checked: boolean }
+  | { type: "overviewOpened"; id: number; taskID: number }
+  | { type: "overviewClosed" };
 
 export const initialTaskArchivesPanelState: TaskArchivesPanelState = {
   filters: { query: "", state: "all" },
@@ -51,6 +54,7 @@ export const initialTaskArchivesPanelState: TaskArchivesPanelState = {
   selected: new Set(),
   answered: "",
   failed: { request: "", error: "" },
+  overview: null,
 };
 
 /** Identifies what the panel asks for now: search, state filter and page. */
@@ -112,5 +116,9 @@ export function taskArchivesPanelReducer(
       };
     case "archiveSelectionToggled":
       return withSelection(state, { type: "selection/changed", ids: [action.id], selected: action.checked });
+    case "overviewOpened":
+      return { ...state, overview: { id: action.id, taskID: action.taskID } };
+    case "overviewClosed":
+      return setSlice(state, "overview", null);
   }
 }

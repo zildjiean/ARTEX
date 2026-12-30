@@ -28,6 +28,8 @@ type wsEntryWatch struct {
 // was removed.
 const deletedSuffix = " (deleted)"
 
+var inotifyInit = unix.InotifyInit1 // replaced in a test
+
 // wsWatchEntry starts to watch the entry name of the pinned directory dir. The path
 // of a file called "x (deleted)" is also the path of a removed file "x", which a
 // rename can make of it, so for such a name the directory reports its changes.
@@ -41,7 +43,7 @@ func wsWatchEntry(dir *os.Root, name string) (*wsEntryWatch, error) {
 		return nil, err
 	}
 	defer parent.Close()
-	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	fd, err := inotifyInit(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
 	if err != nil {
 		return nil, fmt.Errorf("watch the directory: %w", err)
 	}
@@ -59,7 +61,7 @@ func wsWatchEntry(dir *os.Root, name string) (*wsEntryWatch, error) {
 }
 
 func (w *wsEntryWatch) close() {
-	if w.events >= 0 {
+	if w != nil && w.events >= 0 {
 		_ = unix.Close(w.events)
 	}
 }

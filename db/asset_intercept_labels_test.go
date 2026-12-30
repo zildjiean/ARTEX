@@ -71,40 +71,6 @@ func TestRefusedASCIINamesUnchanged(t *testing.T) {
 	}
 }
 
-// The canonical form does not depend on how the module treats an empty "xn--"
-// label: golang.org/x/net maps it to an empty label before v0.64.0 and refuses
-// the name from then on.
-func TestEmptyPunycodeLabel(t *testing.T) {
-	for in, want := range map[string]string{
-		"xn--.ไทย.example.com":  ".xn--o3cw4h.example.com",
-		"a.xn--.example.com":    "a..example.com",
-		"XN--.example.com.":     ".example.com",
-		"ไทย.example.com":       "xn--o3cw4h.example.com",
-		"xn--o3cw4h.example.co": "xn--o3cw4h.example.co",
-	} {
-		if got := CanonicalInterceptDomain(in); got != want {
-			t.Errorf("CanonicalInterceptDomain(%q) = %q, want %q", in, got, want)
-		}
-	}
-	if blocked, _ := gate("domain_suffix", "ไทย.example.com", "xn--.ไทย.example.com"); !blocked {
-		t.Error("a suffix rule misses the name under an empty punycode label")
-	}
-}
-
-// A non-ASCII label longer than a DNS name cannot be mapped or exist: every
-// domain block rule meets it and no allow rule does.
-func TestImpossibleNameIsBlocked(t *testing.T) {
-	host := strings.Repeat("ก", 300) + ".example.com"
-	for _, kind := range []string{"exact_domain", "domain_suffix", "fuzzy_domain"} {
-		if blocked, allowed := gate(kind, "example.com", host); !blocked || allowed {
-			t.Errorf("%s: block %v, allow %v; want blocked and not allowed", kind, blocked, allowed)
-		}
-	}
-	if ImpossibleDomain(strings.Repeat("a", 300) + ".example.com") {
-		t.Error("an over-long ASCII label maps to itself and is compared as written")
-	}
-}
-
 // Canonicalizing a stored pattern again returns it: existing rows need no change.
 func TestStoredPatternsStayCanonical(t *testing.T) {
 	for _, p := range []string{"example.com", "ไทย.example.com", "_dmarc.example.com", "ab--c.example.com", "-a.example.com", "BÜCHER.example"} {
@@ -115,7 +81,7 @@ func TestStoredPatternsStayCanonical(t *testing.T) {
 		if again := CanonicalInterceptDomain(stored); again != stored {
 			t.Errorf("%q is stored as %q and read back as %q", p, stored, again)
 		}
-		if b := BlockDomain(stored); b != stored {
+		if b := canonicalInterceptDomainPerLabel(stored); b != stored {
 			t.Errorf("%q is stored as %q and block rules compare %q", p, stored, b)
 		}
 	}

@@ -107,6 +107,10 @@ func wsTargetErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errWorkspaceTargetIsDir):
 		writeErr(w, 400, "target is a directory")
+	case errors.Is(err, errRootPathNotDir):
+		writeErr(w, 400, "a part of the path is not a directory")
+	case errors.Is(err, errWorkspaceNotRegular):
+		writeErr(w, 400, "not a regular file")
 	case errors.Is(err, errWorkspaceMultipleLinks):
 		writeErr(w, 400, "refusing a multiply-linked file")
 	case errors.Is(err, errWorkspaceTargetChanged):

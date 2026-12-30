@@ -119,6 +119,24 @@ const (
 	agingEnd  = `GREATEST(COALESCE(t.completed_at,t.updated_at),t.deleted_at,r.restarted_at)`
 )
 
+// TargetApprovalReason begins the reason of every scope row that came with the approval of a
+// target request.
+const TargetApprovalReason = "target-gate approval"
+
+// MarkTargetApproval marks the row of an address that is not yet a decision of a person,
+// before the approval of a target request turns it into a manual one. Without the mark such a
+// row would place the task, although the agent chose the address.
+func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
+	// The same form as AddOperatorScope stores: an IPv4 network can be written as IPv6.
+	scope, err := ParseScopeLine(value)
+	if err != nil || scope.Net == "" {
+		return nil // a name, which agingPlaced does not count as exact_host, or no scope at all
+	}
+	_, err = tx.Exec(`UPDATE task_scope SET reason=concat_ws(': ',$3::text,NULLIF(reason,''))
+ WHERE task_id=$1 AND net=$2::cidr AND source<>'manual' AND COALESCE(reason,'') NOT LIKE $3||'%'`, taskID, scope.Net, TargetApprovalReason)
+	return err
+}
+
 // agingPlaced is true for a task when a person said which hosts it is about, and a column
 // proves that it was a person. Everything else places nothing and only adds holds: rows of
 // agents, imports and the product itself, a source value that nobody has decided on, and
@@ -126,7 +144,8 @@ const (
 // every writer; TestTrafficAgingOnlyPeoplePlaceATask runs them.
 //
 //   - a scope row with source manual that names a domain or a network. approved_by_operator is
-//     no proof here: a task that an agent starts inherits it.
+//     no proof here: a task that an agent starts inherits it. A row that came with the approval
+//     of a target request does not count, see MarkTargetApproval, and neither does exact_host.
 //   - a scope row with source manual for a company that has a domain or a network that a
 //     person entered (company_scope_operator). approved_by_operator is no proof here either:
 //     migration 0025 and an older edit dialog set it for rows of agents. Assets of the company
@@ -137,7 +156,7 @@ const (
 // companies, once also from assets of agents. An allow rule and an approved target answer
 // whether a host may be reached, not what the task is about, and do not say who wrote them
 // or that an agent chose the host.
-const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
+const agingPlaced = `(EXISTS (SELECT 1 FROM task_scope s WHERE s.task_id=t.id AND s.source='manual' AND COALESCE(s.reason,'') NOT LIKE '` + TargetApprovalReason + `%' AND (s.kind IN ('root_domain','subdomain','ip','cidr')
         OR s.kind='company' AND EXISTS (SELECT 1 FROM company_scope c JOIN company_scope_operator o ON o.scope_id=c.id
             WHERE c.company_id=s.company_id AND c.kind IN ('domain','ip','cidr'))))
     OR EXISTS (SELECT 1 FROM task_asset_links l JOIN assets a ON a.id=l.asset_id
@@ -247,7 +266,7 @@ var agingMark = `SELECT concat_ws('/',
  (SELECT sum(hashtext(n.id||n.payload::text)) FROM tasks t JOIN exploration_nodes n ON n.exploration_id=t.exploration_id AND n.kind IN ('goal','hint') AND COALESCE(n.origin,'human')='human'),
  (SELECT sum(hashtext(concat_ws(E'\n',id,description,goal))) FROM explorations),
  (` + agingArchiving + `),
- ` + agingRows("task_constraints WHERE COALESCE(origin,'human')='human' OR updated_at>created_at") + `,` + agingRows("target_pins WHERE decided_by<>'turbo'") + `,` + agingRows("task_intercept_rules") + `,
+ ` + agingRows("task_constraints WHERE COALESCE(origin,'human')='human'") + `,` + agingRows("target_pins WHERE decided_by<>'turbo'") + `,` + agingRows("task_intercept_rules") + `,
  ` + agingRows("task_scope WHERE source='manual'") + `,` + agingRows("task_scope_egress") + `,` + agingRows("company_scope_operator") + `,` + agingRows("settings WHERE key='"+agingAssetsKey+"'") + `,` + agingRows("task_relations") + `,
  ` + agingRows("task_asset_links WHERE source='manual'") + `,` + agingRows("task_credentials WHERE source='user'") + `,` + agingRows("intercept_pending WHERE status='allowed' AND decided_by IN ('human','')") + `,
  ` + agingRows("findings") + `,` + agingRows("finding_retests") + `,` + agingRows("finding_traffic_bindings") + `,` + agingRows("traffic_evidence_snapshots") + `,

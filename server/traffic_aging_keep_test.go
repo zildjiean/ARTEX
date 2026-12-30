@@ -235,6 +235,16 @@ func TestTrafficAgingChangesBetweenBatches(t *testing.T) {
 				f.t.Error(err)
 			}
 		}, false},
+		"constraint of an agent, edited": {"delete", func(f *agingFixture, _, _ int64) {
+			exp := f.pg.Exploration(f.id(`SELECT exploration_id FROM tasks WHERE name='open'`))
+			id, err := exp.AddConstraint("allow", "x", "goals")
+			if err == nil {
+				err = exp.UpdateConstraint(id, "allow", "only old.example.com")
+			}
+			if err != nil {
+				f.t.Error(err)
+			}
+		}, false},
 		"approved call of an agent": {"delete", func(f *agingFixture, _, _ int64) {
 			if _, err := f.pg.CreateDecidedIntercept(0, 0, fmt.Sprint(f.id(`SELECT id FROM tasks WHERE name='open'`)), "worker", "bash", []byte(`{"command":"curl https://old.example.com/"}`), "allowed", "x"); err != nil {
 				f.t.Error(err)

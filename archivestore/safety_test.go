@@ -30,8 +30,10 @@ func archiveSource(t *testing.T, data []byte) (string, string) {
 }
 
 func TestS3VerificationFailureCleansUploadedVersion(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"wrong-kms", "checksum", "cancelled", "delete-denied"} {
 		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
 			data := []byte("private archive")
 			source, checksum := archiveSource(t, data)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -105,8 +107,10 @@ func TestS3VerificationFailureCleansUploadedVersion(t *testing.T) {
 }
 
 func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
+	t.Parallel()
 	for _, denyAbort := range []bool{false, true} {
 		t.Run(strconv.FormatBool(denyAbort), func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var aborted atomic.Bool
@@ -139,7 +143,7 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 			if !errors.Is(err, context.Canceled) || !aborted.Load() {
 				t.Fatalf("cancelled upload not aborted: %v", err)
 			}
-			if denyAbort && !strings.Contains(err.Error(), "abort archive multipart upload") {
+			if denyAbort && !strings.Contains(err.Error(), "AbortMultipartUpload") {
 				t.Fatalf("cleanup failure lost: %v", err)
 			}
 			if got, readErr := os.ReadFile(source); readErr != nil || !bytes.Equal(got, data) {
@@ -150,11 +154,13 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 }
 
 func TestS3SignedRequestsNeverFollowRedirects(t *testing.T) {
-	var reached atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Add(1); w.WriteHeader(204) }))
-	defer target.Close()
+	t.Parallel()
 	for _, status := range []int{301, 302, 303, 307, 308} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			var reached atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Add(1); w.WriteHeader(204) }))
+			defer target.Close()
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") == "" || r.Header.Get("X-Amz-Security-Token") != "fixture-session" {
 					t.Error("fixture request must be signed with session credentials")
@@ -207,8 +213,10 @@ func TestS3CustomCABundleForBothCredentialModes(t *testing.T) {
 }
 
 func TestS3RangeRetriesHaveOneWireAttemptEach(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{403, 429, 503} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
 			var gets atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gets.Add(1)

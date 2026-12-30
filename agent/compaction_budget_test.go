@@ -263,9 +263,9 @@ func TestMinorCompactionThinkingUsesUpOutput(t *testing.T) {
 		asked         []int
 		stored        bool
 	}{
-		{"no cap, enough", 0, 4000, []int{4096}, true},
-		{"no cap, enough after the retry", 0, 6000, []int{4096, 8192}, true},
-		{"no cap, never enough", 0, 20000, []int{4096, 8192}, false},
+		{"no cap, enough", 0, 8000, []int{8192}, true},
+		{"no cap, enough after the retry", 0, 12000, []int{8192, 16384}, true},
+		{"no cap, never enough", 0, 40000, []int{8192, 16384}, false},
 		{"small cap", 1000, 4000, []int{1500}, false},
 		{"larger cap, enough", 8000, 6000, []int{8000}, true},
 		{"larger cap, not enough", 8000, 9000, []int{8000}, false},

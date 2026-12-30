@@ -18,4 +18,5 @@ test("the worker chat box takes a reply for running, paused and reopenable sessi
   assert.equal(acceptsWorkerReply({ status: "done" }), false);
   assert.equal(acceptsWorkerReply({ status: "paused", inherited: true }), false);
   assert.equal(acceptsWorkerReply({ status: "blocked", reopenable: true, inherited: true }), false);
+  assert.equal(acceptsWorkerReply({ status: "running", synthetic: true }), false);
 });
