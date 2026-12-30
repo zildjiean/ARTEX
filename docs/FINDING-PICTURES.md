@@ -61,6 +61,7 @@ different methods, or none, give "Not linked to traffic". It is never guessed.
   clean-up sees a step that names a request, or has deleted the request before the step was stored.
 - A step that is stored after its request was deleted, or that has a wrong ID, is stored too. The step says "There is no such
   recorded request", the agent reads the number of the step, and the view gives no request number.
+  A request that is bound to the finding is evidence, also when the live traffic has lost it: then nobody is warned.
 - A picture can come after its request was deleted. It is stored, and the finding says "The recorded request of this
   picture was deleted"; the agent reads that it has to send the request again before it can bind it.
 - A task archive takes the request that a picture or a step names along by its id, also of a host that does not
@@ -92,12 +93,13 @@ it back, and "Save as checked" stays off until the new list is there; when the l
 try again. Everything below is help for this reading, not a replacement. The list hides what this picture hides: a word
 that only another picture hides can be read in it.
 
-**What the server enforces.** The answer with the texts has a `digest`: the SHA-256 of exactly this list, the hide boxes
-and the picture. `PUT …/check` with `state: "checked"` must send it back as `texts_digest`. The server makes the list
-again from what is saved, and answers 409 and saves nothing with `code`
+**What the server enforces.** The answer with the texts has a `digest`: the SHA-256 of exactly this list, the hide boxes,
+the picture and the number of the signed-in user. `PUT …/check` with `state: "checked"` must send it back as
+`texts_digest`. The server makes the list again from what is saved, and answers 409 and saves nothing with `code`
 - `texts_not_confirmed` when the digest is missing,
-- `texts_changed` when the list, a hide box or the picture is another one: someone changed a step or the summary, or
-  the title that is sent is not the title that was read. The window then loads the list again and asks to read it again.
+- `texts_changed` when the list, a hide box, the picture or the user is another one: someone changed a step or the
+  summary, the title that is sent is not the title that was read, or somebody else loaded the list. The window then loads
+  the list again and asks to read it again.
 
 The texts are compared once more in the transaction that saves the check. A draft and "Not usable for a report" need no
 digest, because they put nothing into a report.

@@ -252,13 +252,45 @@ func TestTheServerNeedsTheTextsThatWereRead(t *testing.T) {
 	want("only the copy", g.save(5, "checked", boxOverAll, "Orders", g.digestOf(boxOverAll, "Orders")), "200")
 }
 
+// QA D1: a list that somebody else has read confirms nothing.
+func TestTheTextsThatSomebodyElseRead(t *testing.T) {
+	g := pictureOf(t, "Account of Jane", []db.PictureWord{{Text: "Jane", X: 2, Y: 2, W: 26, H: 6, Group: 1}})
+	u, err := g.s.m.pg.CreateUser(db.NewUser{Username: fmt.Sprintf("reader-%d", time.Now().UnixNano())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = g.s.m.pg.Exec(`DELETE FROM users WHERE id=$1`, u.ID) })
+	token, err := g.s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), u, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := g
+	second.req = func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		g.s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	first := g.digestOf(boxOverAll, "Orders")
+	if got := second.save(0, "checked", boxOverAll, "Orders", first); got != "409 texts_changed" {
+		t.Error("the list of the first person:", got)
+	}
+	if got := second.save(0, "checked", boxOverAll, "Orders", second.digestOf(boxOverAll, "Orders")); got != "200" {
+		t.Error("the own list:", got)
+	}
+	if got := g.save(1, "checked", boxOverAll, "Orders", first); got != "200" {
+		t.Error("the first person with the own list:", got)
+	}
+}
+
 // A text can change after the digest was compared and before the check is stored.
 func TestATextThatChangesDuringTheSave(t *testing.T) {
 	g := pictureOf(t, "Account of Jane", []db.PictureWord{{Text: "Jane", X: 2, Y: 2, W: 26, H: 6, Group: 1}})
 	edits := []db.PictureEdit{{Kind: db.EditHide, X: 2, Y: 2, W: 26, H: 6}}
 	review := db.PictureReview{State: db.PictureChecked, Edits: edits, Title: "Orders"}
 	var err error
-	if review.ReadTexts, err = g.s.confirmedTexts(t.Context(), g.f.FindingID, g.id, review, g.digestOf(boxOverAll, "Orders")); err != nil {
+	if review.ReadTexts, err = g.s.confirmedTexts(t.Context(), artexUser(t, g.s).ID, g.f.FindingID, g.id, review, g.digestOf(boxOverAll, "Orders")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.s.m.pg.Exec(`UPDATE findings SET summary='Account of Janes' WHERE id=$1`, g.f.FindingID); err != nil {
@@ -344,6 +376,21 @@ func TestAStepWhoseRequestIsGone(t *testing.T) {
 	if _, err := s.m.pg.Exec(`DELETE FROM xfinit_finding_steps WHERE finding_id=$1`, f.FindingID); err != nil {
 		t.Fatal(err)
 	}
+	if got := agent.SaveFindingSteps(t.Context(), s.m.pg, f.FindingID, raw, s.requestExists); !strings.HasPrefix(got, "2 saved (step 2: no such recorded request") {
+		t.Error(got)
+	}
+	// A bound request is evidence, also when the live traffic has lost it.
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "bound", nil)
+	if w := req("POST", fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID), `{"traffic_refs":[{"traffic_id":"bound"}]}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if _, err := s.m.traffic.DB().Exec(`DELETE FROM exchanges WHERE id='bound'`); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := s.requestExists(t.Context(), "bound"); err != nil || there {
+		t.Fatal("the live request is still there", err)
+	}
+	raw = json.RawMessage(`[{"action":"a","traffic_id":"bound"},{"action":"b","traffic_id":"gone"}]`)
 	if got := agent.SaveFindingSteps(t.Context(), s.m.pg, f.FindingID, raw, s.requestExists); !strings.HasPrefix(got, "2 saved (step 2: no such recorded request") {
 		t.Error(got)
 	}

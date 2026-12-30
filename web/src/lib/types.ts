@@ -2209,7 +2209,7 @@ export interface PictureReview {
   url: string;
   title: string;
   role: string;
-  /** Of the list of texts that the person has read; needed for "checked" with a hide box. */
+  /** Of the list of texts that the person has read; needed for "checked". */
   texts_digest: string;
 }
 /** The saved state that someone else made meanwhile. */

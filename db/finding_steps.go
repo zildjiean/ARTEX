@@ -219,6 +219,17 @@ func (s *ExplorationStore) SaveAgentFindingSteps(ctx context.Context, findingID 
 	return s.db.SaveAgentFindingSteps(ctx, findingID, steps)
 }
 
+// RequestIsBound reports that the recorded request is bound to the finding as evidence.
+func (d *DB) RequestIsBound(ctx context.Context, findingID int64, trafficID string) (bound bool, err error) {
+	err = d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id
+WHERE b.finding_id=$1 AND s.source_traffic_id=$2)`, findingID, trafficID).Scan(&bound)
+	return bound, err
+}
+
+func (s *ExplorationStore) RequestIsBound(ctx context.Context, findingID int64, trafficID string) (bool, error) {
+	return s.db.RequestIsBound(ctx, findingID, trafficID)
+}
+
 var errKeepFindingSteps = errors.New("keep the present steps")
 
 // SaveOperatorFindingSteps stores a person's edit of the given version. steps
