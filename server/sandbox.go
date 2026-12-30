@@ -427,8 +427,9 @@ func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, t
 			}
 			// Like a block rule, a stored one may be older than the checks. One that
 			// cannot be read is left out: it opens nothing and closes nothing else.
-			req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
-			if err := normalizeInterceptRule(&req, db.StoredRuleDomain); err != nil {
+			// The egress-guard export reports it.
+			req, err := readStoredAllowRule(r)
+			if err != nil {
 				log.Printf("[sandbox] task %s: allow rule %d opens nothing: %v", taskID, r.ID, err)
 				continue
 			}

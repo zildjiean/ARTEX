@@ -173,6 +173,14 @@ func validateStoredBlockRule(req *assetInterceptRuleReq) error {
 	return validateBlockRule(req, db.StoredRuleDomain)
 }
 
+// readStoredAllowRule is validateStoredBlockRule for an allow rule. A whole TLD is readable:
+// a rule that is on from before the checks keeps its meaning.
+func readStoredAllowRule(r db.AssetInterceptRule) (assetInterceptRuleReq, error) {
+	req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
+	err := normalizeInterceptRule(&req, db.StoredRuleDomain)
+	return req, err
+}
+
 func ruleByID(rules []db.AssetInterceptRule, id int64) (db.AssetInterceptRule, bool) {
 	i := slices.IndexFunc(rules, func(r db.AssetInterceptRule) bool { return r.ID == id })
 	if i < 0 {
