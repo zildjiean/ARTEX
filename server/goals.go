@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +36,11 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent, skipGoals
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, rootText(seedText, s.allowRuleTargets(t)...))
+	root := rootText(seedText, s.allowRuleTargets(t)...)
+	if s.blockedRoot(t, root) {
+		root = ""
+	}
+	s.seed(t, root)
 	if startFingerprint(seedText) {
 		s.fingerprintTaskAsync(t, seedText)
 	}
@@ -973,6 +979,33 @@ func (s *Server) otherProfileAdvice(rt *taskLLMRuntime) string {
 		return "choose another LLM profile for the Goal Decomposer on the Agent page"
 	}
 	return "choose another LLM profile for the task"
+}
+
+// blockedRoot reports whether a block rule, global or of the task, covers the root.
+// Rules that cannot be read count as a hit: no root is the safe answer.
+func (s *Server) blockedRoot(t *Task, root string) bool {
+	_, host, _, ok := parseTarget(root)
+	if !ok || t == nil || s.m == nil || s.m.pg == nil {
+		return false
+	}
+	taskID, err := parseTaskID(t.ID)
+	if err != nil {
+		return false
+	}
+	global, err := s.m.pg.ListAssetInterceptRules()
+	if err != nil {
+		return true
+	}
+	block, _, err := s.m.pg.Assets().TaskInterceptRulesSplit(taskID)
+	if err != nil {
+		return true
+	}
+	domains, ips := []string{host}, []string(nil)
+	if net.ParseIP(host) != nil {
+		domains, ips = nil, domains
+	}
+	_, _, hit := db.MatchAssetInterceptRules(slices.Concat(global, block), domains, ips, []string{root})
+	return hit
 }
 
 // allowRuleTargets returns the targets that the operator's enabled task allow

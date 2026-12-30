@@ -67,7 +67,6 @@ func TestMixedTextKeepsItsRoot(t *testing.T) {
 		"Target: shop.example.com: exclude docs.example.org",
 		"เป้าหมาย: docs.example.org ถือว่า out of scope\nTarget: shop.example.com",
 		"ทดสอบ https://shop.example.com ให้ out-of-scope docs.example.org; target https://shop.example.com",
-		"https://shop.example.com and docs.example.org - exclude\nTarget: shop.example.com",
 	} {
 		if got := tableRoot(text); got != "shop.example.com" {
 			t.Errorf("%q: root %q", text, got)
@@ -145,7 +144,7 @@ func bothEnds(text string, check func(string)) {
 // not take the target's place, and never give it to one of those hosts.
 func TestListBelowTargetIsExcluded(t *testing.T) {
 	for _, target := range []string{
-		"เป้าหมาย: ", "เป้าหมาย: https://", "Target: ", "Scope:\n- https://", "Scope:\n- ", "ขอบเขต: ", "ทดสอบ https://", "Test ", "URL: ",
+		"เป้าหมาย: ", "เป้าหมาย: https://", "Target: ", "ขอบเขต: ", "ทดสอบ https://", "Test ", "URL: ",
 	} {
 		// Without a label only a rule gives the root, once the text restricts anything.
 		want := "shop.example.com"
@@ -236,5 +235,112 @@ func TestExcludedHostHandsOverTheRoot(t *testing.T) {
 	text := "Test the portal. Do not use sqlmap on:\n- https://shop.example.com/admin"
 	if got := tableRoot(text, "shop.example.com"); got != "shop.example.com" {
 		t.Errorf("%q: root %q", text, got)
+	}
+}
+
+// asGoal runs a check on a text by itself and as the goal of a task without a
+// description, with either kind of line end.
+func asGoal(text string, check func(string)) {
+	bothEnds(text, check)
+	bothEnds(text, func(text string) { check(taskText("", text)) })
+}
+
+// noExcludedRoot checks that the root is empty or the target, with every rule.
+func noExcludedRoot(t *testing.T, text string) {
+	t.Helper()
+	asGoal(text, func(text string) {
+		for _, rules := range [][]string{nil, {"shop.example.com"}, {"docs.example.org"}, {"docs.example.org", "shop.example.com"}} {
+			if got := tableRoot(text, rules...); got != "" && got != "shop.example.com" {
+				t.Errorf("%q with rules for %v: root %q", text, rules, got)
+			}
+		}
+	})
+}
+
+// An excluded internationalized name does not make the excluded host on the next
+// line the root.
+func TestInternationalNameLeavesTheNextHostExcluded(t *testing.T) {
+	for _, name := range []string{"bücher.example", "www.bücher.example", "münchen.example.org", "ธนาคาร.example.net", "www.grün.example", "https://bücher.example"} {
+		for _, first := range []string{"{N} is out of scope", "{N} (out of scope)", "{N} ถือว่า out of scope", "exclude {N}", "Out of scope: {N}"} {
+			for _, second := range []string{"docs.example.org and mail.example.org are out of scope", "docs.example.org และ mail.example.org ถือว่า out of scope", "docs.example.org is excluded too"} {
+				for _, target := range []string{"Target: ", "เป้าหมาย: https://", "Scope:\n- ", "Test https://"} {
+					noExcludedRoot(t, strings.ReplaceAll(first, "{N}", name)+"\n"+second+"\n"+target+"shop.example.com")
+				}
+			}
+		}
+		asGoal(name+" is out of scope\ndocs.example.org belongs to a vendor\nTarget: shop.example.com", func(text string) {
+			if got := tableRoot(text); got != "shop.example.com" {
+				t.Errorf("%q: root %q", text, got)
+			}
+		})
+	}
+}
+
+// "Test shop.example.com - out of scope" with a list below has two readings. The
+// list is not the target in either of them.
+func TestExclusionWithListBelowNeverGivesTheList(t *testing.T) {
+	for _, before := range []string{"", "mail.example.org is out of scope\n"} {
+		for _, target := range []string{"Test https://", "ทดสอบ https://", "URL: ", "https://", "Target: ", "เป้าหมาย: ", "Scope: "} {
+			for _, sign := range []string{" ถือว่า out of scope", " ไม่อยู่ใน scope", " ให้ exclude", " = out of scope", " - out of scope", ": out of scope", " is out of scope", " (out of scope)", " : skip", " ไม่ใช่ target", " ให้ละเว้น"} {
+				for _, list := range []string{"\n- docs.example.org", "\ndocs.example.org", "\n1. docs.example.org\n2. 10.9.9.9", "\n\n- docs.example.org"} {
+					if target == "https://" && list == "\ndocs.example.org" {
+						continue // two lines of one list
+					}
+					noExcludedRoot(t, before+target+"shop.example.com"+sign+list)
+				}
+			}
+		}
+	}
+}
+
+// The last guard does not read sentences: a host that a line, a list or a heading
+// excludes is not the root, and an allow rule does not change that.
+func TestExcludedHostIsNeverTheRoot(t *testing.T) {
+	for _, text := range []string{
+		"Scope:\n- docs.example.org ที่ out of scope\n- shop.example.com",
+		"Scope:\n- docs.example.org, mail.example.org ไม่อยู่ใน scope\n- shop.example.com",
+		"Scope:\ndocs.example.org / mail.example.org must not be tested\nshop.example.com",
+		"Target: docs.example.org, mail.example.org are out of scope\n- shop.example.com",
+		"In scope:\n* docs.example.org (ถือว่า out of scope)\n* shop.example.com",
+		"เป้าหมาย: docs.example.org ไม่ใช่ target ให้ทดสอบ shop.example.com แทน",
+		"Scope:\n- docs.example.org (ระบบเก่า) ถือว่า out of scope\n- shop.example.com",
+		"Target: docs.example.org mail.example.org are out of scope\n- shop.example.com",
+		"เป้าหมาย: https://docs.example.org ไม่เกี่ยว\n- shop.example.com",
+		"Target: docs.example.org ไม่ใช่ target\nTarget: shop.example.com",
+		"Scope:\n- docs.example.org ห้ามเทส\n- shop.example.com",
+		"**Do not use:**\n- docs.example.org\n\nTarget: shop.example.com",
+		"[Do not use]\n- docs.example.org\n\nTarget: shop.example.com",
+		"Do not use these reference pages:\n- https://docs.example.org\n\nTarget: shop.example.com",
+		"ห้ามใช้เว็บต่อไปนี้:\n- https://docs.example.org/a\n\nTarget: shop.example.com",
+	} {
+		noExcludedRoot(t, text)
+	}
+}
+
+// What the guard must not cost: plain goals keep their root.
+func TestGuardKeepsPlainTargets(t *testing.T) {
+	for _, text := range []string{
+		"Scope:\n- shop.example.com\n- docs.example.org (out of scope)",
+		"Target: shop.example.com\n\nOut of scope:\n- docs.example.org",
+		"Out of scope:\n- docs.example.org\n\nTarget: shop.example.com",
+		"Scope:\n- shop.example.com - do not test /admin\n- app.example.com",
+		"Do not test docs.example.org but test shop.example.com",
+		"Target: shop.example.com, payment is out of scope",
+		"Target: shop.example.com - no denial of service",
+	} {
+		asGoal(text, func(text string) {
+			if got := tableRoot(text, "shop.example.com"); got != "shop.example.com" {
+				t.Errorf("%q: root %q", text, got)
+			}
+		})
+	}
+}
+
+// The end of a name in Latin letters is not cut in front of an umlaut.
+func TestNameIsNotCutInFront(t *testing.T) {
+	for _, name := range []string{"www.grün.example", "shop.fräulein.example", "www.träume.example"} {
+		if got := tableRoot("Test " + name); got != "" {
+			t.Errorf("%q: root %q", name, got)
+		}
 	}
 }

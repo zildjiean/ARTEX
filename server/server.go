@@ -2769,7 +2769,7 @@ func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portSt
 	if strings.HasPrefix(after, "/.") {
 		return true
 	}
-	beforeLower := strings.ToLower(before)
+	beforeLower := strings.ToLower(before[max(0, len(before)-len("android:")):])
 	if strings.HasSuffix(beforeLower, "android:") || strings.HasSuffix(beforeLower, "package:") {
 		return true
 	}
@@ -2992,7 +2992,7 @@ func endsWithCue(re *regexp.Regexp, before string) bool {
 // a websocket scheme, as in "dev/staging.example.com" (see passedOver for the paths).
 func notWebHost(text string, start, end int, host, portStr string, appScopes map[string]bool, androidTask bool) bool {
 	before := text[:start]
-	if i := strings.LastIndex(before, "://"); i >= 0 && i+3 == start && !reWebSocketScheme.MatchString(before[:i]) {
+	if scheme, ok := strings.CutSuffix(before, "://"); ok && !reWebSocketScheme.MatchString(scheme[max(0, len(scheme)-4):]) {
 		return true
 	}
 	if head := strings.TrimRight(before, "/"); head != before {
@@ -3036,6 +3036,9 @@ func findTargetCandidates(text string, appScopes map[string]bool, androidTask bo
 		}
 		if start := nameStart(text, m[2], m[3]); start < m[2] {
 			c.start, c.fragment = start, true
+		}
+		if end := nameEnd(text, m[3]); end > m[3] {
+			c.end, c.fragment = end, true
 		}
 		if looksLikeFileName(c.host) {
 			if !reCountryDomain.MatchString(c.host) {

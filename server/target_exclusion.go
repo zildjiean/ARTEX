@@ -93,7 +93,7 @@ var (
 	// to use a page means not to use its host.
 	// reNotUsedList is the same where nothing stands between the words and the URLs:
 	// "Do not use sqlmap on:" is about sqlmap.
-	reNotUsedList = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*ใช้)(?:\s+(?:the|these|following|hosts?|sites?|urls?|pages?|domains?))*\s*[:：]?\s*(?:(?:[*•–-]|\d{1,3}[.)])\s*)?$`)
+	reNotUsedList = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้)\s*ใช้)(?:\s*(?:\b(?:the|these|following|reference|hosts?|sites?|urls?|pages?|domains?)\b|เว็บไซต์|เว็บ|โดเมน|โฮสต์|ต่อไปนี้|เหล่านี้))*\s*[:：]?\s*(?:(?:[*•–-]|\d{1,3}[.)])\s*)?$`)
 	reNotUsed     = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
 	// reOthers matches words that spare the addresses the text names itself: "the
 	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
@@ -137,7 +137,7 @@ func hostMentions(text string, hosts []string) []hostMention {
 		}
 		m := hostMention{start: loc[0], end: loc[0] + len(token), names: []string{canonicalTargetHost(addr.String())}}
 		m.extendNetwork(text)
-		m.end += len(reIPv6End.FindString(text[m.end:]))
+		m.end += len(reIPv6End.FindString(firstBytes(text[m.end:])))
 		all = append(all, m)
 	}
 	if len(hosts) > 0 {
@@ -146,7 +146,7 @@ func hostMentions(text string, hosts []string) []hostMention {
 			token := text[loc[0]:loc[1]]
 			for _, name := range []string{token, strings.TrimLeftFunc(token, thai)} { // Thai has no space before a name
 				if host := canonicalTargetHost(name); name != "" && slices.Contains(hosts, host) {
-					end := loc[1] + len(rePort.FindString(text[loc[1]:]))
+					end := loc[1] + len(rePort.FindString(firstBytes(text[loc[1]:])))
 					all = append(all, hostMention{start: loc[1] - len(name), end: end, names: []string{host}})
 					break
 				}
@@ -180,7 +180,9 @@ func hostMentions(text string, hosts []string) []hostMention {
 		}
 		suffix := ""
 		if i+1 == len(merged) || merged[i+1].start != m.end+1 || namesFile(merged[i+1].names[0]) {
-			suffix = trimURLTail(rePath.FindString(text[m.end:]))
+			if strings.HasPrefix(text[m.end:], "/") {
+				suffix = trimURLTail(rePath.FindString(text[m.end:]))
+			}
 		}
 		m.end += len(suffix)
 		if u, err := url.Parse(suffix); err == nil && hasPage(u) {
@@ -191,13 +193,17 @@ func hostMentions(text string, hosts []string) []hostMention {
 	return out
 }
 
+// maxNameLen bounds the walk back to the start of a name: a DNS name has at most 253
+// letters, of up to four bytes.
+const maxNameLen = 253 * utf8.UTFMax
+
 // nameStart returns where the name begins whose ASCII end is at text[start:end]:
 // at the "b" of "bücher.example" for "cher.example", else at start. A letter that is
 // not Latin, or an emoji, is often written right against a name that it does not
 // belong to: "ทดสอบexample.com", "ข้อ ก.example.com".
 func nameStart(text string, start, end int) int {
 	at := start
-	for at > 0 {
+	for at > 0 && start-at < maxNameLen {
 		r, size := utf8.DecodeLastRuneInString(text[:at])
 		if !unicode.In(r, unicode.L, unicode.M, unicode.N) && r != '-' && r != '.' && r != '_' || size == 1 && r == utf8.RuneError {
 			break
@@ -217,6 +223,22 @@ func nameStart(text string, start, end int) int {
 		return at // "ธนาคาร.example", a label of its own below the last two
 	}
 	return start
+}
+
+// nameEnd returns where the name ends whose ASCII start ends at text[end]: behind
+// "www.grün.example" for "www.gr", else end. Other letters than Latin ones are
+// often written right behind a name: "example.comด้วย".
+func nameEnd(text string, end int) int {
+	at := end
+	for at < len(text) && at-end < maxNameLen {
+		r, size := utf8.DecodeRuneInString(text[at:])
+		if at == end && !(r >= utf8.RuneSelf && (unicode.Is(unicode.Latin, r) || unicode.Is(unicode.Mn, r) && r < 0x0370)) ||
+			!unicode.In(r, unicode.L, unicode.M, unicode.N) && r != '-' && r != '.' {
+			break
+		}
+		at += size
+	}
+	return end + len(strings.TrimRight(text[end:at], "-."))
 }
 
 func isForeignLetter(r rune) bool { return r >= utf8.RuneSelf && unicode.IsLetter(r) }
@@ -245,7 +267,7 @@ func (m *hostMention) extendNetwork(text string) {
 		return
 	}
 	rest := text[m.end:]
-	if bits := reNetBits.FindString(rest); bits != "" && !strings.HasPrefix(rest[len(bits):], "/") {
+	if bits := reNetBits.FindString(firstBytes(rest)); bits != "" && !strings.HasPrefix(rest[len(bits):], "/") {
 		if p, err := netip.ParsePrefix(m.names[0] + bits); err == nil {
 			last := p.Masked().Addr().AsSlice()
 			for i := p.Bits(); i < len(last)*8; i++ {
@@ -257,7 +279,7 @@ func (m *hostMention) extendNetwork(text string) {
 		}
 		return
 	}
-	if r := reRangeEnd.FindStringSubmatch(rest); r != nil && first.Is4() {
+	if r := reRangeEnd.FindStringSubmatch(firstBytes(rest)); r != nil && first.Is4() {
 		end := cmp.Or(r[1], m.names[0][:strings.LastIndexByte(m.names[0], '.')+1]+r[2])
 		if last, err := netip.ParseAddr(end); err == nil && first.Compare(last) <= 0 {
 			m.first, m.last = first, last
@@ -266,11 +288,16 @@ func (m *hostMention) extendNetwork(text string) {
 	}
 }
 
+// firstBytes returns the start of text. A pattern that is tied to the start takes time
+// for the whole text, which would be done again for every host.
+func firstBytes(text string) string { return text[:min(200, len(text))] }
+
 // exclusions are the hosts, networks and pages that a text excludes.
 type exclusions struct {
 	names, parents map[string]bool // parents stand for all hosts below them
 	spoken         map[string]bool // hosts that the text names without excluding them
 	named          map[string]bool // those that a label or a verb names as the target
+	guarded        map[string]bool // those that guardExcluded found
 	pages          map[string][]excludedPage
 	nets           []excludedNet
 }
@@ -286,7 +313,7 @@ type excludedNet struct {
 }
 
 func newExclusions() *exclusions {
-	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, named: map[string]bool{}, pages: map[string][]excludedPage{}}
+	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, named: map[string]bool{}, guarded: map[string]bool{}, pages: map[string][]excludedPage{}}
 }
 
 // host reports whether the text excludes a host that it names itself.

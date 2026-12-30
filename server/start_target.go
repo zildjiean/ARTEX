@@ -46,11 +46,11 @@ func rootText(text string, rules ...ruleTarget) string {
 	}
 	target, excluded := labelledTarget(text, hosts)
 	for _, r := range rules {
-		if !excluded.rule(r) {
+		if !excluded.rule(r) && !excluded.guarded[r.host] {
 			return r.seed
 		}
 	}
-	if target == nil {
+	if target == nil || excluded.guarded[canonicalTargetHost(target.host)] {
 		return ""
 	}
 	return target.scheme + "://" + net.JoinHostPort(target.host, strconv.Itoa(target.port))
@@ -137,6 +137,9 @@ func partOfThaiWord(text string, i int, sign string) bool {
 	return unicode.Is(unicode.Mn, next) || sign == "อย่า" && next == 'ง' || sign == "งด" && strings.HasSuffix(text[:i], "แส")
 }
 
+const excludedEnd = `(?:\b(?:exclude[ds]?|out[ -]of[ -]scope|oos|off[ -]limits|not\s+in\s+scope|skip(?:ped)?)|(?:ไม่(?:ได้)?(?:อยู่|รวม)ใน|นอก|ไม่ใช่)\s*(?:scope|target|สโคป|ขอบเขต|เป้าหมาย)|ไม่เกี่ยว|ยกเว้น|ละเว้น|ข้าม(?:ไป)?(?:ได้)?(?:เลย)?|` +
+	`(?:\b(?:do\s+)?not\s+(?:to\s+)?(?:be\s+)?|\bdon['’]?t\s+|\bnever\s+|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้)[ \t]*)(?:test(?:ed)?|scan(?:ned)?|touch(?:ed)?|ทดสอบ|เทสต์|เทส|สแกน|แตะต้อง|แตะ|ยุ่ง))[\s.)\]*_|:]*$`
+
 const (
 	labelWords = `(?:targets?|scope|เป้าหมาย|ขอบเขต)`
 	labelRest  = `[\s:：=–>*_|"'()\[\]<` + "`" + `•-]|\d{1,3}[.)]\s|` +
@@ -208,8 +211,21 @@ var (
 	reAreBelow = regexp.MustCompile(`(?i)^[ \t]*\r?\n[ \t]*(?:(?:are|were)\s+(?:(?:both|all)\s+)?(?:excluded|out\s+of\s+scope|off[\s-]limits)\b|(?:ทั้งหมด)?อยู่นอก)`)
 	// reLabelBehind matches a label that speaks of the host in front of it.
 	reLabelBehind = regexp.MustCompile(`(?i)(?:\b(?:in|within)\s+scope|\b(?:is|are)\s[^.;:]*\b(?:targets?|scope)|(?:ใน|เป็น|คือ)(?:ขอบเขต|เป้าหมาย))[\s.,)*|]*$`)
-	reLineEnd     = regexp.MustCompile(`^/?[ \t.]*(?:\r?\n|$)`)
-	reBullet      = regexp.MustCompile(`^\s*(?:[*•–-]|\d{1,3}[.)])`)
+	// reItem is reBullet without markup such as "**Target:**", and with table rows.
+	reItem    = regexp.MustCompile(`^\s*(?:[•–|-]|\*[^*]|\d{1,3}[.)]\s)`)
+	reButTurn = regexp.MustCompile(`(?i)\bbut\b|แล้ว|แต่`)
+	// reIsExcluded matches a line that goes on behind a host with nothing but its
+	// exclusion. "shop.example.com, payment is out of scope" has a subject of its own.
+	reIsExcluded = regexp.MustCompile(`(?i)^[^\p{L}\p{M}\p{N}\n]*(?:(?:is|are|was|must|should|to|be|ถือว่า|ถือเป็น|นับเป็น|เป็น|อยู่|ให้|ขอ|ต้อง|ถูก|โดน|จะ|นี้|นั้น|ที่|ซึ่ง|(?:ชื่อ)?โดเมน|โฮสต์|เว็บไซต์|เว็บ|ระบบ(?:เก่า)?)[^\p{L}\p{M}\p{N}\n]*)*` + excludedEnd)
+	// reEndsExcluded matches a line that ends that way, whatever its subject is.
+	reEndsExcluded = regexp.MustCompile(`(?i)` + excludedEnd)
+	// rePartEnd ends what a line says about the host in front of it.
+	rePartEnd   = regexp.MustCompile(`[;!?,)]|\.\s|(?:ให้|แล้ว)(?:ทดสอบ|เทส)`)
+	reLabelWord = regexp.MustCompile(`(?i)` + labelWords + `|ต้องทดสอบ`)
+	reNote      = regexp.MustCompile(`^[ \t]*(?:\([^()\n]*\)|,)`)
+	reOnlyOne   = regexp.MustCompile(`(?i)^[^\p{L}\n(\[]*(?:is|was|has)\b`)
+	reLineEnd   = regexp.MustCompile(`^/?[ \t.]*(?:\r?\n|$)`)
+	reBullet    = regexp.MustCompile(`^\s*(?:[*•–-]|\d{1,3}[.)])`)
 	// reScopeColon matches an exclusion with a colon behind a host. What follows is a
 	// list of its own, "Test shop.example.com (out of scope: docs.example.org)", or
 	// the reason why that host is excluded, "docs.example.org (out of scope: vendor)".
@@ -280,7 +296,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 		prevEnd = m.end
 		if above = strings.TrimSpace(above); above != "" {
 			title := above[strings.LastIndexByte(above, '\n')+1:]
-			heading, bullets, notUsed = hasSign(title, hardSigns), reBullet.MatchString(line), reNotUsedList.MatchString(title)
+			heading, bullets, notUsed = hasSign(title, hardSigns), reBullet.MatchString(line), reNotUsedList.MatchString(strings.Trim(title, " *_[]"))
 		} else if i > 0 && len(line) < len(gap) && !reBullet.MatchString(line) &&
 			(namesTarget(line) || bullets && strings.Count(gap, "\n") > 1) || strings.Contains(gap, goalMark) {
 			heading = false // a request, a blank line below bullets, or the goal ends the lines below a heading
@@ -292,7 +308,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 		below := heading && len(line) < len(gap)
 		r.out = hasSign(line[lastClause(line):], hardSigns) || below || listed
 		r.notUsed = reNotUsedList.MatchString(r.gap) || below && notUsed || listed && read[i-1].notUsed
-		rest := text[m.end:min(m.end+200, len(text))]
+		rest := firstBytes(text[m.end:])
 		r.above = reAreBelow.MatchString(rest)
 		if loc := reExcludedAfter.FindStringIndex(rest); loc != nil {
 			r.after = true
@@ -302,7 +318,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 				next := mentions[i+1]
 				between := strings.TrimSuffix(text[min(m.end+len(colon), next.start):next.start], "*.")
 				named := namesTarget(line[lastClause(line):]) || reLabel.MatchString(line)
-				r.after = !(named && reListed.MatchString(between) && reNameEnds.MatchString(text[next.end:]))
+				r.after = !(named && reListed.MatchString(between) && reNameEnds.MatchString(firstBytes(text[next.end:])))
 			}
 		} else {
 			next := len(text)
@@ -321,9 +337,9 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 			if i > 0 {
 				own = ownLabel(before)
 			}
-			// A host that is tied to an exclusion hands its label only to an explicit one:
-			// the "scope" of "out of scope" does not make the next host the target.
-			if r.tied && (reLabel.MatchString(own) || !r.out && reWeakLabel.MatchString(own)) {
+			// Behind a host that is tied to an exclusion only an explicit label names the
+			// target: the "scope" of "out of scope" does not.
+			if r.tied {
 				strictFrom = min(strictFrom, i)
 			}
 			if !r.after && reHost.MatchString(c.host) && (reLabel.MatchString(own) || !r.out && reWeakLabel.MatchString(own)) {
@@ -335,6 +351,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 				labelled = append(labelled, label{*c, i, false})
 			}
 		}
+		candidateEnd = max(candidateEnd, m.candidateEnd)
 		r.labels = r.labels || namesTarget(line[lastClause(line):])
 		r.colon, r.many = reColonBefore.MatchString(line), reManyNames.MatchString(line[lastClause(line):])
 		last = r.out || r.after
@@ -356,7 +373,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 		if next.tied && lastAt[mentions[i].names[0]] > i+1 {
 			continue // "a.example.com and b.example.com - exclude; target a.example.com"
 		}
-		behind, and := text[mentions[i+1].end:], reConjunction.MatchString(next.gap)
+		behind, and := firstBytes(text[mentions[i+1].end:]), reConjunction.MatchString(next.gap)
 		switch {
 		case !r.labels:
 			r.after = next.fromList || and || rePluralAfter.MatchString(behind)
@@ -374,6 +391,7 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 	}
 
 	excluded = newExclusions()
+	guardExcluded(text, mentions, excluded.guarded)
 	for i, m := range mentions {
 		r := read[i]
 		if r.labels && !r.out && !r.after {
@@ -409,6 +427,164 @@ func labelledTarget(text string, hosts []string) (target *targetCandidate, exclu
 		target = &labelled[i].targetCandidate
 	}
 	return target, excluded
+}
+
+// guardExcluded is the last guard of the root. It does not follow sentences, only
+// where a host stands. A host is guarded when an exclusion stands in front of it in
+// its part of the line, or is tied to it from behind, also through a list of names,
+// or when the line above its list excludes. A label right before the host, or above
+// its list, places it as a target; then only an exclusion that is tied to it counts.
+// "Target: a.example.com - out of scope" with a list below excludes the one or the
+// other, so both are guarded. A guarded host is never the root, whatever else the
+// text says about it.
+func guardExcluded(text string, mentions []hostMention, guarded map[string]bool) {
+	guard := func(names []string) {
+		for _, name := range names {
+			if strings.ContainsAny(name, ".:") { // a bare word is also part of other sentences
+				guarded[name] = true
+			}
+		}
+	}
+	type textLine struct {
+		form              byte // 'b' starts with a bullet, 'h' with a host, 0 is anything else
+		out, label, colon bool // it excludes or labels the list below it, it ends with a colon
+	}
+	var above, title textLine  // the line before, and the one above the list
+	var either, named []string // hosts of the line before that its exclusion or the list can mean
+	var orTitle []string       // either of the line above the list
+	var placed string          // the last host with a label or a verb of its own
+	var doubt []string         // such hosts of a line that goes on with excluded ones
+	blank, next := false, 0
+	for start := 0; start < len(text); {
+		end := len(text)
+		if i := strings.IndexByte(text[start:], '\n'); i >= 0 {
+			end = start + i + 1
+		}
+		first := next
+		for next < len(mentions) && mentions[next].start < end {
+			next++
+		}
+		here := mentions[first:next]
+		if strings.Contains(text[start:end], goalMark) { // the goal starts, below the description
+			above, title = textLine{}, textLine{}
+		}
+		if strings.TrimSpace(text[start:end]) == "" {
+			blank, start = true, end
+			continue
+		}
+		// parts are the texts around the hosts.
+		parts, at := make([]string, 0, len(here)+1), start
+		for _, m := range here {
+			parts = append(parts, text[min(at, m.start):m.start])
+			at = min(max(at, m.end), end)
+		}
+		parts = append(parts, text[at:end])
+		last := parts[len(here)]
+		line := textLine{colon: strings.HasSuffix(strings.TrimRight(last, " \t\r\n*_]"), ":")}
+		switch {
+		case len(here) == 0 && line.colon:
+		case reItem.MatchString(text[start:end]):
+			line.form = 'b'
+		case len(here) > 0 && !strings.ContainsFunc(parts[0], unicode.IsLetter):
+			line.form = 'h'
+		}
+		isTitle := line.form != 0 && line.form != above.form && (!blank || above.colon || line.form == 'b')
+		if isTitle {
+			title, orTitle = above, either
+		} else if line.form == 0 || line.form != above.form {
+			title = textLine{}
+		}
+		if !isTitle || len(here) == 0 {
+			guard(named) // it is no heading
+		}
+		either, named = nil, nil
+
+		// From the end of the line: is host k excluded from behind?
+		listed := title.label || reWeakLabel.MatchString(parts[0])
+		// tied means directly, behind also through the hosts that follow.
+		tied, behind := make([]bool, len(here)), make([]bool, len(here))
+		for k := len(here) - 1; k >= 0; k-- {
+			gap := parts[k+1]
+			tied[k] = excludes(gap, k+1 == len(here))
+			if note := reNote.FindString(gap); !tied[k] && !line.colon {
+				tied[k] = excludes(gap[len(note):], k+1 == len(here)) // "docs.example.org (the old site) is out of scope"
+			}
+			behind[k] = tied[k] || k+1 < len(here) && behind[k+1] && (listed && reListed.MatchString(gap) && !strings.Contains(gap, "(") || reListedBefore.MatchString(gap)) && !reOnlyOne.MatchString(parts[k+2])
+		}
+		out, label, direct := false, title.label, false
+		for k, m := range here {
+			before := parts[k]
+			if k == 0 {
+				before = before[len(reItem.FindString(before)):]
+			}
+			if i := lastClause(before); i > 0 {
+				before, out, label, direct = before[i:], false, false, false
+			}
+			if i := reButTurn.FindAllStringIndex(before, -1); i != nil {
+				before, out = before[i[len(i)-1][1]:], false // "do not test docs.example.org but test shop.example.com"
+			}
+			sign := hasSign(before, hardSigns)
+			if reLabel.MatchString("\n"+before) || reWeakLabel.MatchString(before) {
+				out, label, direct = false, !sign, true
+			} else if !out && !sign && namesTarget(before) {
+				label, direct = true, true
+			}
+			if out = out || sign; out {
+				label = false
+			}
+			if !out && !title.out && k == 0 && strings.HasPrefix(text[m.start:], "http") {
+				label, direct = true, true
+			}
+			gap := parts[k+1]
+			single := k == len(here)-1
+			switch {
+			case m.page != nil || strings.HasSuffix(before, "*."):
+			case label && single && tied[k] && (line.colon || reNamesExcluded.MatchString(strings.TrimRight(gap, " \t\r\n"))):
+				named = m.names // "the domains that are out of scope", if a list is below
+			case label && !tied[k] && direct && behind[k]:
+				doubt = append(doubt, m.names...)
+			case label && !tied[k] && !behind[k]:
+				if direct && len(m.names) > 0 && !slices.Contains(doubt, m.names[0]) {
+					placed = m.names[0]
+				}
+			case out || behind[k] || single && !line.colon && reEndsExcluded.MatchString(gap):
+				guard(m.names)
+			case title.out:
+				guard(m.names)
+				if !title.colon {
+					guard(orTitle)
+				}
+			}
+			if label && (single || behind[k]) {
+				line.out = line.out || behind[k] || hasSign(gap, hardSigns)
+				if behind[k] && named == nil {
+					either = append(either, m.names...)
+				}
+			}
+		}
+		if i := lastClause(last); len(here) == 0 || line.colon && (i > 0 || !line.out) {
+			if i > 0 {
+				either = nil
+			}
+			line.out = hasSign(last[i:], hardSigns) || len(here) > 0 && i == 0 && out
+			line.label = !line.out && reLabelWord.MatchString(last)
+		}
+		above, blank, start = line, false, end
+	}
+	guard(named)
+	if placed != "" && !slices.Contains(doubt, placed) {
+		guard(doubt) // the target stands elsewhere
+	}
+}
+
+// excludes reports whether gap, the text behind a host, says nothing about it but that
+// it is excluded. A next host on the line can be what the words are about, unless they
+// end before it.
+func excludes(gap string, last bool) bool {
+	if i := rePartEnd.FindStringIndex(gap); i != nil {
+		return reIsExcluded.MatchString(gap[:i[0]])
+	}
+	return last && reIsExcluded.MatchString(gap)
 }
 
 // excludedTied reports whether rest, the text behind a host, excludes that host with

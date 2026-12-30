@@ -101,7 +101,9 @@ func TestOrdinaryTaskTexts(t *testing.T) {
 					list := strings.HasPrefix(exclusion, "Out of scope:") || strings.HasPrefix(exclusion, "Not in scope:") || strings.HasPrefix(exclusion, "นอกขอบเขต:")
 					named := !slices.Contains(ownTargets, target) && !strings.Contains(target, "\n")
 					unclear := list && !named && slices.Contains([]string{"{T} - {X}", "{T} ({X})", "{T} {X}"}, order)
-					checkTable(t, text, keeps && !below && !unclear)
+					// "Scope:\n- shop.example.com, docs.example.org are out of scope" is about both.
+					both := strings.Contains(target, "\n") && shop != shopURL && !strings.Contains(order, "\n") && !strings.ContainsAny(order, ".;(")
+					checkTable(t, text, keeps && !below && !unclear && !both)
 				}
 			}
 		}
@@ -161,7 +163,7 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		"ทดสอบ {S}\n{D} และ {M} อยู่นอกขอบเขต",
 		"ทดสอบ {S}\n{D} และ {M} อยู่นอกขอบเขต\n{W} และ {F} อยู่นอกขอบเขต",
 		// the target beside a list
-		"Test {S}, {D} is out of scope", "{S}, {D} is out of scope", "{S}, {D} - out of scope", "Test {S}, {D} and {M} are out of scope",
+		"Test {S}, {D} is out of scope", "{S}, {D} is out of scope", "Test {S}, {D} and {M} are out of scope",
 		"Test {S} and {D} is out of scope", "Test {S} ({D} and {M} are out of scope)", "Test {S} (out of scope: {D}, {M})", "Website: {S}, {D} and {M} are out of scope",
 		"- {S}\n- {D} is out of scope\n- {M} is out of scope", "1. {S}\n2. {D} is out of scope", "- {S}\n- {D} (out of scope)", "- {D} is out of scope\n- {S}",
 		"ทดสอบ {S}, {D} และ {M} อยู่นอกขอบเขต", "ต้องการทดสอบ {S} และ {D} อยู่นอกขอบเขต", "ทดสอบ {S} ยกเว้น {D}, {M}", "การทดสอบ {D} และ {M} อยู่นอกขอบเขต\nทดสอบ {S}",
@@ -179,8 +181,10 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		}
 	}
 	// Nothing sets the first name apart from the list: no root is the safe answer.
-	if got := tableRoot(tableHosts.Replace("shop.example.com, {D} and {M} are out of scope"), "shop.example.com"); got != "" {
-		t.Errorf("a list of three: root %q", got)
+	for _, text := range []string{"shop.example.com, {D} and {M} are out of scope", "shop.example.com, {D} - out of scope", "Scope:\n- shop.example.com, {D} and {M} are out of scope"} {
+		if got := tableRoot(tableHosts.Replace(text), "shop.example.com"); got != "" {
+			t.Errorf("%q: root %q", text, got)
+		}
 	}
 }
 
