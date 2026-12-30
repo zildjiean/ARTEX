@@ -89,8 +89,25 @@ that looks like a token, e-mail address or number. The window warns when a hidde
 another text of the finding, and names them, because ARTEX does not change these texts. For a picture without
 known words, such as one added by hand, it cannot warn: the window says that the person has to look at them.
 
-One picture is made at a time, and the size is read before a file is decoded, so a hostile file cannot take the
-memory of the panel.
+**Where a hidden value counts** (`db/finding_text_fold.go`, one rule for the texts of the copy, the warnings and
+the hidden words below). Case, invisible characters, kinds of spaces, dashes and quotes, and the order of marks on
+a letter do not matter, and `%E0%B8%AA`, `\u0e2a` and `&#3626;` are read as the characters they stand for, up to
+three deep. A value of up to five characters counts only as a word of its own, not where a letter or digit is right
+beside it. That does not hold when the value or its neighbour is written in a script without spaces (Thai, Lao,
+Khmer, Burmese, Chinese, Japanese and some more, also Korean): there it always counts, even inside another word.
+Marks on the last letter belong to the value. Values of one or two characters count too, but from a longer phrase
+only a Chinese character, two letters of such a script, or two characters with a capital or a digit.
+
+The window also warns when
+- the text under a box is not fully known: the box cuts a word, lies on no known text or on a password, the text
+  of the page was too long, or it covers a long run without spaces, in which nothing says where the name is;
+- a hidden value stays inside a longer word of the address, title or account (`Ann` in `Annual`);
+- a value of up to three characters was hidden inside a text without spaces, perhaps in another word.
+
+While a task goes into an archive or comes back, a check is refused, like every other change.
+
+One picture is unpacked at a time, and its size and the number of its scans are read first
+(`evidence/picture_decode.go`), so a hostile file cannot take the memory of the panel or hold up the others.
 
 ## How long the original stays
 
@@ -98,7 +115,11 @@ The original goes 90 days after the check. Until then the finding shows the date
 one for evidence, every hour, and does one picture after the other: it reads the copy, checks its hash and that
 it is an image, notes the deletion, then removes the file. After an interruption it goes on with the next run.
 Without a good copy the original stays. After it the copy, the hashes and some hidden words (below) are left, and
-a person can still say that the copy is not usable.
+a person can still say that the copy is not usable. The address, title and account as the browser and the agent
+gave them go in the same step: the picture then has the texts of the copy, and its address no value of the query.
+
+What ARTEX recorded elsewhere is not part of the picture and stays: the request in the traffic, the answer of
+`capture_evidence` in the activity of the agent, and the texts of the finding and its steps.
 
 **Hidden words.** With the check ARTEX keeps the phrases and words that the page showed under the hide boxes
 (`hidden`), so that a masked report can hide them in the texts of the finding too. When the original goes, only
@@ -115,8 +136,10 @@ the original is there), with the steps from `FindingStep.Texts`.
 `TestEachTextOfAFindingIsListed` fails when a finding gets a text that is neither there nor marked as not printed.
 
 - Pictures that are not checked, or not usable, are not deleted by this. The finding shows how old they are.
-- An archived task is not touched by the clean-up: its originals stay in the archive until it is restored or
-  deleted. After a restore the next clean-up removes what is past its date.
+- An archived task is not touched by the clean-up: its originals, with address, title and account, stay in the
+  file of the archive until the archive is deleted. A restore after the date brings back only what the clean-up would
+  have left (`ExpireArchived`): no original, no words of the page, no recorded texts. A backup of
+  the database has them too; when it is played back, the next hourly run removes them.
 - An archive takes the check and the copy along. A copy that does not fit its hash comes back as Not checked.
 - Deleting the picture, the finding or the task deletes check and copy too.
 
@@ -184,9 +207,9 @@ How to read them:
 - **The texts of the steps are not masked**, in no view. A masked report has to mask them itself, with `hidden` of
   every picture of the finding.
 - `hidden` holds the real values. Use it only to replace them in the texts of the finding; never show, log or send
-  it. Longest first, without regard to case, also in the forms of an address (`Jane%20Sample`, `Jane+Sample`,
-  `jane-sample`, `jane_sample`, `janesample`); forms of up to 5 characters only as whole words (`HiddenForms` and
-  `HiddenAsWord` in `db/finding_hidden_values.go`).
+  it. Also in the forms of an address (`Jane%20Sample`, `Jane+Sample`, `jane-sample`, `jane_sample`,
+  `janesample`), and by the rule "Where a hidden value counts" above. It can have values of one or two characters:
+  use them all. **A reader that takes every short value only where no letter is beside it leaves Thai names readable.**
 - `hidden` is NULL for a picture added by hand and where the page could not be read. Nothing can be replaced then:
   the person who checked the picture was told to look at the texts of the finding. An empty list means that no known word is left.
 - After the original is gone, `hidden` has only the words that stand in the texts of the finding listed under
