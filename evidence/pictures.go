@@ -27,9 +27,6 @@ import (
 // minPictureFree is the free disk space below which no picture is taken.
 const minPictureFree = 10 << 30
 
-// maxPicturePixels bounds what a picture added by hand unpacks to.
-const maxPicturePixels = 25_000_000
-
 // ErrDiskLow is returned when the disk has too little space for pictures.
 var ErrDiskLow = errors.New("less than 10 GB are free on the disk, so no picture was saved")
 
@@ -236,17 +233,23 @@ func copyPictures(from, to *Store, pictures []db.FindingPicture) error {
 
 // CleanUpload reads a picture that a person adds and writes it anew, which drops
 // everything that is not picture: place, camera, comments, appended data.
-func CleanUpload(data []byte) ([]byte, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (format != "png" && format != "jpeg") {
+func CleanUpload(ctx context.Context, data []byte) ([]byte, error) {
+	// Before the turn, so that a file that is refused holds up nobody.
+	_, format, err := checkPicture(data)
+	if errors.Is(err, errPictureBroken) {
 		return nil, errors.New("only PNG and JPEG pictures can be added")
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 20000 || cfg.Height > 20000 || cfg.Width*cfg.Height > maxPicturePixels {
-		return nil, errors.New("the picture has too many pixels")
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, errors.New("the picture is damaged")
+		return nil, err
+	}
+	done, err := pictureTurn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	img, err := decodePicture(ctx, data)
+	if err != nil {
+		return nil, err
 	}
 	var out bytes.Buffer
 	if format == "png" {

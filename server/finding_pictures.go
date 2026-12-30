@@ -142,7 +142,10 @@ func (s *Server) addFindingPicture(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "the file is larger than 10 MB")
 		return
 	}
-	if data, err = evidence.CleanUpload(data); err != nil {
+	if data, err = evidence.CleanUpload(r.Context(), data); errors.Is(err, evidence.ErrPictureBusy) {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
