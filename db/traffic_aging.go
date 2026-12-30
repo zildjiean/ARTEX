@@ -111,7 +111,7 @@ const agingFindingAssets = `SELECT f.id AS finding_id, f.task_id, x.value::bigin
     CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(f.asset_ids)='array' THEN f.asset_ids ELSE '[]'::jsonb END) x(value)
     WHERE x.value ~ '^[0-9]{1,18}$'`
 
-// agingFindingExtra is what the structured steps of finding f say (fork, patch AI).
+// agingFindingExtra is what the structured steps of finding f say (fork, patch AM).
 const agingFindingExtra = `(SELECT string_agg(v#>>'{}',E'\n') FROM xfinit_finding_steps x, jsonb_path_query(x.steps,'$[*].*') v WHERE x.finding_id=f.id)`
 
 // agingEvidence are the ids of the exchanges that stay when the rest of their host is
