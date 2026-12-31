@@ -14,6 +14,18 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+// spawnedTaskID reads the number of the new task in an answer of spawn_task. The lines below
+// it say that the task waits for its target.
+func spawnedTaskID(t *testing.T, answer string) string {
+	t.Helper()
+	first, _, _ := strings.Cut(answer, "\n")
+	id, ok := strings.CutPrefix(first, "task created: ")
+	if _, err := strconv.ParseInt(id, 10, 64); !ok || err != nil {
+		t.Fatalf("no task number in the answer of spawn_task: %q", answer)
+	}
+	return id
+}
+
 // spawn calls spawn_task as an agent of parent, nil = in a chat without a task.
 func (p *waitPanel) spawn(t *testing.T, parent *Task, agent string, fields map[string]any) (*Task, string) {
 	t.Helper()
@@ -30,7 +42,7 @@ func (p *waitPanel) spawn(t *testing.T, parent *Task, agent string, fields map[s
 	if err != nil || res.IsError {
 		t.Fatalf("%v: %v %s", fields, err, res.Flatten())
 	}
-	id, _, _ := strings.Cut(strings.TrimPrefix(res.Flatten(), "task created: "), "\n")
+	id := spawnedTaskID(t, res.Flatten())
 	n, _ := strconv.ParseInt(id, 10, 64)
 	p.tasks = append(p.tasks, n)
 	task, ok := p.m.Task(id)

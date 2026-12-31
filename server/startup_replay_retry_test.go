@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -64,7 +65,12 @@ func newStartupReplayFixture(t *testing.T) (*Server, *Task, interface{ Rollback(
 	}
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM activity_outbox WHERE exploration_id=$1`, task.ExpID)
-		_, _ = m.pg.Exec(`DELETE FROM activities WHERE exploration_id=$1`, task.ExpID)
+		_, _ = m.pg.Exec(`DELETE FROM activity WHERE exploration_id=$1`, task.ExpID)
+		// Else the servers of later tests load the task and run its loops.
+		id, _ := strconv.ParseInt(task.ID, 10, 64)
+		if err := m.pg.DeleteTask(id); err != nil {
+			t.Errorf("delete the task: %v", err)
+		}
 	})
 	if err := task.Store.EnqueueActivity(pgdb.Activity{Kind: "text", Summary: "pending activity"}, "write failed"); err != nil {
 		t.Fatal(err)

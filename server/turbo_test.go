@@ -447,11 +447,7 @@ func TestConversationTurboHTTPAndSpawn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			childID, ok := strings.CutPrefix(res.Flatten(), "task created: ")
-			childID, _, _ = strings.Cut(childID, "\n") // the rest says that it waits
-			if !ok {
-				t.Fatalf("spawn_task result: %q", res.Flatten())
-			}
+			childID := spawnedTaskID(t, res.Flatten())
 			g.cleanupTask(t, childID)
 			child, found := g.m.Task(childID)
 			if !found || child.targetScope(0).Turbo() {

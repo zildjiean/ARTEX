@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -282,11 +281,7 @@ func TestCreateTaskGivesNoScopeFromTheGoal(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("spawn_task failed: res=%q err=%v", res.Flatten(), err)
 	}
-	spawnedID, ok := strings.CutPrefix(res.Flatten(), "task created: ")
-	if !ok || strings.TrimSpace(spawnedID) == "" {
-		t.Fatalf("could not parse spawned task id from %q", res.Flatten())
-	}
-	spawnedID = strings.TrimSpace(spawnedID)
+	spawnedID := spawnedTaskID(t, res.Flatten())
 	g.cleanupTask(t, spawnedID)
 	if got := listManual(spawnedID); len(got) != 0 {
 		t.Fatalf("LLM spawn_task must never seed manual operator scope, got %+v", got)
