@@ -27,7 +27,14 @@ import { formatBytes, formatDurationMs, formatShortDateTime } from "@/lib/format
 import type { TrafficAging, TrafficAgingConfig, TrafficAgingProgress, TrafficAgingRun } from "@/lib/types";
 
 import { TrafficAgingListedDialog } from "./traffic-aging-listed";
-import { BlockedNote, NoRoomNote, RefLinks, RoomAndTime, TrafficAgingReportDialog, workText } from "./traffic-aging-report";
+import {
+  BlockedNote,
+  NoRoomNote,
+  RefLinks,
+  RoomAndTime,
+  TrafficAgingReportDialog,
+  workText,
+} from "./traffic-aging-report";
 
 const phases: Record<string, string> = {
   compress: t("Compressing"),
@@ -87,8 +94,10 @@ function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: b
                   count: (run.held ?? 0).toLocaleString(),
                 })
               : enabled
-              ? t("stopped early: {reason}; it goes on in the next run", { reason: stops[run.stopped] ?? run.stopped })
-              : t("stopped early: {reason}", { reason: stops[run.stopped] ?? run.stopped })}
+                ? t("stopped early: {reason}; it goes on in the next run", {
+                    reason: stops[run.stopped] ?? run.stopped,
+                  })
+                : t("stopped early: {reason}", { reason: stops[run.stopped] ?? run.stopped })}
       </p>
       <p className="tabular-nums">
         {t("{packed} requests compressed, {deleted} deleted, file {before} → {after}", {

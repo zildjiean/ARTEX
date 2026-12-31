@@ -760,9 +760,10 @@ func readText(text string, rules []ruleTarget) *textReading {
 		if h := r.byName[m.names[0]]; h != nil && direct[i] {
 			h.direct = true
 		}
-		own := raw[strings.LastIndexByte(raw[:m.start], '\n')+1 : m.start]
+		own := raw[max(strings.LastIndexByte(raw[:m.start], '\n')+1, m.start-300):m.start] // a long line is not read again for each host
+		own = strings.ToValidUTF8(own, " ")
 		wild := m.wildcard || m.candidate == nil || strings.HasSuffix(own, "*.")
-		if labelled[i] && m.last.IsValid() || (wild || partOfName(text, m, names)) && reLabel.MatchString(strings.TrimSuffix(own, "*.")) {
+		if labelled[i] && m.last.IsValid() || !r.unreadTarget && (wild || partOfName(text, m, names)) && reLabel.MatchString(strings.TrimSuffix(own, "*.")) {
 			r.unreadTarget = true
 		}
 		if m.last.IsValid() || m.namesSuffix(raw) {
