@@ -16,6 +16,7 @@ import {
   TargetConfirm,
   TargetNotes,
   TargetSuggestions,
+  TargetTextNotes,
   targetIsReady,
   useTargetCheck,
 } from "../../_components/task-target-field";
@@ -75,6 +76,13 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           {typed === null && target !== "" && (
             <p className="text-xs">{t("The target of the text is filled in for you. Check it, then start.")}</p>
           )}
+          <p className="text-xs empty:hidden">
+            <TargetTextNotes
+              ofText={ofText}
+              filledIn={typed === null && target !== ""}
+              before={t("The text was not checked for its meaning. Read it before you start the task.")}
+            />
+          </p>
         </div>
       </div>
       <TargetSuggestions suggestions={ofText?.suggestions ?? []} picked={target} disabled={busy} onPick={choose} />

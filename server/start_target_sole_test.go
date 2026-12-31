@@ -8,58 +8,78 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-func soleOf(text string, rules ...db.AssetInterceptRule) string {
-	return readText(text, exactAllowTargets(rules)).sole(rules)
+// A text names only the confirmed host when nothing in it is, or may be, another one.
+func TestTextNamesOnlyTheConfirmedHost(t *testing.T) {
+	only := func(text string, port int) bool {
+		return readText(text, []ruleTarget{{host: "shop.example.com"}}).namesOnly("shop.example.com", port)
+	}
+	for _, text := range []string{"Look at the login again", "{S}", "Test {S}", "Target: {S}", "ช่วยทดสอบเว็บ {S} ให้หน่อย", "Test {S}/login?a=1 and shop.example.com/cart", "Test {S}, but no DoS", "Test http://shop.example.com:8080/a"} {
+		for _, text := range []string{fill(text), strings.ReplaceAll(fill(text), " ", "\r\n")} {
+			if !only(text, 0) {
+				t.Errorf("%q names another host", text)
+			}
+		}
+	}
+	others := []string{"{D}", "docs.example.org", "www.shop.example.com", "example.com", "10.0.0.7", "10.0.0.1 -- 10.0.0.9", "10.0.0.0/24", "10.0.0.xxx", "between 10.0.0.1 and 10.0.0.9", "ร้านค้า.ไทย", "localhost", "shop[.]example[.]com", "juiceshop:3000",
+		"a1.oast.pro", "any subdomain of example.com", "*.shop.example.com", "例子.example.net", "example.com.münchen.example", "ร้านค้า.shop.example.com", "2001:db8::7", "pay.internal"}
+	for _, extra := range others {
+		for _, form := range []string{"{X}", "Test {S} and {X}", "{X}\n\n\fTest {S}", "Test {S}\n\n\f{X}"} {
+			if text := fill(form, "{X}", fill(extra)); only(text, 0) {
+				t.Errorf("%q names only the shop", text)
+			}
+		}
+	}
+	for text, want := range map[string]bool{
+		"Test the shop": true, "Test shop.example.com": true, "Test shop.example.com/login": true, "Test shop.example.com:8443": true, "Test https://shop.example.com:8443/login": true,
+		"Test {S}": false, "Test {S}/login": false, "Test shop.example.com:9000": false, "Test http://shop.example.com:8080": false,
+		"Test https://shop.example.com:8443 and shop.example.com:9000": false,
+	} {
+		if only(fill(text), 8443) != want {
+			t.Errorf("%q on port 8443: %v", text, !want)
+		}
+	}
+	for text, want := range map[string]bool{"[2001:db8::7]:8443": true, "2001:db8::7": true, "[2001:db8::7]:9000": false, "2001:db8::8": false} {
+		if readText(text, []ruleTarget{{host: "2001:db8::7"}}).namesOnly("2001:db8::7", 8443) != want {
+			t.Errorf("%q: %v", text, !want)
+		}
+	}
 }
 
-// Without the form only a task that names one host and refuses nothing has a target.
-func TestOnlyHostWithoutARefusalIsTaken(t *testing.T) {
-	for _, text := range []string{"{S}", "Test {S}", "Target: {S}", "ช่วยทดสอบเว็บ {S} ให้หน่อย", "目标：{S}", "Test {S}/login?a=1 and {S}/cart", "shop.example.com\n\n\fFind bugs in {S}", "Find SQL injection in {S}. Report each finding with a proof."} {
-		for _, text := range []string{fill(text), strings.ReplaceAll(fill(text), "\n", "\r\n")} {
-			if got := soleOf(text); got != shopURL {
-				t.Errorf("%q: %q", text, got)
-			}
+// A later note may be about the host as soon as it names it, whatever it says.
+func TestNoteMayNameTheHost(t *testing.T) {
+	for text, want := range map[string]bool{
+		"The contract for shop.example.com has expired": true, "หมดสัญญา {S}/login แล้ว": true, "Leave www.shop.example.com": true, "Nothing below example.com": true, "*.example.com": true, "Only shop[.]example[.]com": true,
+		"No DoS": false, "Use docs.example.org": false, "pay.example.com is out of scope": false, "Stay below pay.shop.example.com": false, "10.0.0.0/24": false,
+	} {
+		if got := readText(fill(text), []ruleTarget{{host: "shop.example.com"}}).mayName("shop.example.com"); got != want {
+			t.Errorf("%q: %v", text, got)
 		}
 	}
-	if got := soleOf("shop.example.com\n\n\fTest http://shop.example.com:8080/a"); got != "http://shop.example.com:8080" {
-		t.Errorf("the URL says where the host listens: %q", got)
-	}
-	for _, text := range []string{"Test 例子.example.net", "Target: example.com.münchen.example", "Target: ร้านค้า.shop.example.com"} {
-		if got, fills := soleOf(text), readText(text, nil).shown(nil); got != "" || fills != "" {
-			t.Errorf("%q is read as a part of its name: %q, %q", text, got, fills)
+	for text, want := range map[string]bool{"10.0.0.0/24": true, "10.0.0.1-10.0.0.9": true, "10.0.0.6": false, "10.0.1.0/24": false, "10.0.0.xxx": true} {
+		if got := readText(text, []ruleTarget{{host: "10.0.0.5"}}).mayName("10.0.0.5"); got != want {
+			t.Errorf("%q: %v", text, got)
 		}
 	}
-	others := []string{"{D}", "docs.example.org", "www.shop.example.com", "10.0.0.7", "10.0.0.1 -- 10.0.0.9", "10.0.0.0/24", "10.0.0.xxx", "between 10.0.0.1 and 10.0.0.9", "ร้านค้า.ไทย", "localhost", "shop[.]example[.]com", "soc@example.org", "a1.oast.pro", "any subdomain of example.com",
-		"http://shop.example.com:8080", "report.pdf"}
-	refusals := []string{"No DoS.", "Do not test.", "This is cancelled.", "ห้ามลบข้อมูล", "Out of scope:", "Exclusions:\n- the shop", "The first target is out of scope.", "The shop is out of scope.", "禁止测试", "don't", "without login", "ยกเลิก", "❌"}
-	for _, extra := range append(others, refusals...) {
-		for _, form := range []string{"Target: {S}\n\n{X}", "{X}\n\nTarget: {S}", "Target: {S}\n\n\f{X}", "{X}\n\n\fTarget: {S}", "Test {S} {X}", "{X}\n\n\fShop\n\n\fTest {S}"} {
-			if text := fill(form, "{X}", fill(extra)); soleOf(text) != "" {
-				t.Errorf("%q: %q", text, soleOf(text))
-			}
-		}
+}
+
+// The form fills in where the only host listens.
+func TestURLOfTheOnlyHostIsFilledIn(t *testing.T) {
+	allow := func(kind, pattern string) []db.AssetInterceptRule {
+		return []db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: kind, Pattern: pattern}}
 	}
-	rule := func(action, kind, pattern, note string) db.AssetInterceptRule {
-		return db.AssetInterceptRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern, Note: note}
-	}
-	allow := rule("allow", "exact_domain", "shop.example.com", "")
 	for _, c := range []struct {
 		text  string
 		rules []db.AssetInterceptRule
 		want  string
 	}{
-		{"Test our shop", []db.AssetInterceptRule{allow}, shopURL},
-		{"Test {S}", []db.AssetInterceptRule{allow}, shopURL},
-		{"Test our shop", []db.AssetInterceptRule{allow, rule("allow", "exact_domain", "api.example.com", "")}, ""},
-		{"Test our shop, no DoS", []db.AssetInterceptRule{allow}, ""},
-		{"Test {S}", []db.AssetInterceptRule{rule("allow", "exact_domain", "shop.example.com", "out of scope since May")}, ""},
-		{"Test {S}", []db.AssetInterceptRule{rule("block", "exact_domain", "docs.example.org", "")}, ""},
-		{"Test {S}", []db.AssetInterceptRule{rule("allow", "domain_suffix", "example.com", "")}, ""},
-		{"Test {S}", []db.AssetInterceptRule{{Action: "block", Kind: "exact_domain", Pattern: "docs.example.org"}}, shopURL}, // switched off
-		{"Test our shop", nil, ""},
+		{"shop.example.com\n\n\fTest http://shop.example.com:8080/a", nil, "http://shop.example.com:8080"},
+		{"shop.example.com\n\n\fTest http://shop.example.com:8080/a", allow("exact_domain", "shop.example.com"), "http://shop.example.com:8080"},
+		{"Test shop.example.com", allow("exact_url", "http://shop.example.com:8080/"), "http://shop.example.com:8080"},
+		{"Test our shop", allow("exact_domain", "shop.example.com"), shopURL},
+		{"Test {S}", nil, shopURL},
 	} {
-		if got := soleOf(fill(c.text), c.rules...); got != c.want {
-			t.Errorf("%q with %v: %q, want %q", c.text, c.rules, got, c.want)
+		if p := (&Server{}).suggest(startInput{text: fill(c.text), allow: c.rules}); p.fill != c.want || !p.waits() {
+			t.Errorf("%q with %v: %+v", c.text, c.rules, p)
 		}
 	}
 }
@@ -119,7 +139,7 @@ func TestTextNotes(t *testing.T) {
 // The target that a rule adds to the list has the same marks as the hosts of the text.
 func TestHostOfARuleIsMarked(t *testing.T) {
 	allow := []db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: "exact_url", Pattern: "http://shop.example.com:8080/"}}
-	p := (&Server{}).readStart(startInput{text: fill("Target: {S}\nOut of scope: {D}"), allow: allow})
+	p := (&Server{}).suggest(startInput{text: fill("Target: {S}\nOut of scope: {D}"), allow: allow})
 	if p.fill != "http://shop.example.com:8080" || len(p.found) != 3 || slices.ContainsFunc(p.found, func(f foundHost) bool { return !f.Restricted }) {
 		t.Errorf("fills %q, %v", p.fill, p.found)
 	}

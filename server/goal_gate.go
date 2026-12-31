@@ -12,7 +12,8 @@ import (
 // The live failure this guards against: a benchmark task whose goal named no
 // target URL passed creation silently and the planner sent every worker to an
 // unrelated asset. A goal that is deliberately target-less (pure analysis over
-// provided material) can opt out with the literal marker [targetless].
+// provided material) can opt out with the literal marker [targetless]. The marker
+// starts nothing: the task waits for a person unless start_without_target is set.
 var (
 	goalMinLen = 80
 

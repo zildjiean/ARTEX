@@ -279,6 +279,7 @@ function TaskDetailInner() {
   }, [id]);
 
   const pollerRef = React.useRef<Poller | null>(null);
+  const heading = React.useRef<HTMLHeadingElement>(null);
   const load = React.useCallback(() => void pollerRef.current?.refresh(), []);
   React.useEffect(() => {
     const poller = startPolling({
@@ -432,7 +433,12 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            className="min-w-0 flex-1 truncate rounded-sm text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title={task.name || task.description}
+          >
             {task.name || task.description}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
@@ -523,7 +529,16 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         {/* The key differs from the one of the scope banner: with equal ones React keeps this in the page. */}
-        {awaitingTarget && <TargetWaitBanner key={`target-${id}`} taskId={id} onStarted={load} />}
+        {awaitingTarget && (
+          <TargetWaitBanner
+            key={`target-${id}`}
+            taskId={id}
+            onStarted={() => {
+              heading.current?.focus(); // the banner goes, and the focus with it
+              load();
+            }}
+          />
+        )}
         {paused && task.pause_reason && (
           <Alert variant="destructive">
             <CircleAlertIcon />

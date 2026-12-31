@@ -221,7 +221,7 @@ func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
 	}
 }
 
-const gateTestGoal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure and record one record as evidence for the report."
+const gateTestGoal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
 
 // The flag is set on the existing create path. Omitted means off, and a task
 // loaded from the database keeps what was stored.

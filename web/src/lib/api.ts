@@ -513,7 +513,7 @@ export const api = {
     target?: string; // chosen by the operator; goes before the text
     confirmTarget?: boolean;
     targetShown?: string; // the mark of what the form showed; without a target: the person saw that there is none
-    startWithoutTarget?: boolean; // omitted: a task without a readable target waits
+    startWithoutTarget?: boolean; // omitted: a task without a target waits
     useBrowser?: boolean; // omitted = off
   }) => {
     // A pre-profile panel would silently ignore an extra field on POST /tasks.

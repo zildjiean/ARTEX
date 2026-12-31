@@ -157,8 +157,10 @@ export function BlockedNote({ report }: { report: TrafficAgingReport }) {
         )}
         {!!unclear?.length && (
           <li>
-            {t("Work that names a host ARTEX cannot read. Settled when the name is corrected or removed")}:{" "}
-            <HolderLinks holders={unclear.slice(0, 20)} />
+            {t(
+              "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends",
+            )}
+            : <HolderLinks holders={unclear.slice(0, 20)} />
             {unclear.length > 20 && ` +${unclear.length - 20}`}
           </li>
         )}

@@ -1040,9 +1040,9 @@ function mockTargetPreview(b: Record<string, unknown>) {
     });
   }
   return {
-    target: target || (restricted ? "" : fill),
-    waits: !target && (fill === "" || lines.length > 0),
-    reason: hosts.length === 0 ? "no_target" : target || (fill && !restricted) ? "" : "unconfirmed",
+    target,
+    waits: !target,
+    reason: target ? "" : hosts.length === 0 ? "no_target" : "unconfirmed",
     suggestions: typed ? [] : hosts.map((host) => ({ target: host, restricted })),
     fill,
     lines,

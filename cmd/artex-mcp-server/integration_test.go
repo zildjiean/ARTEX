@@ -612,7 +612,7 @@ func TestMCPCreateTaskTurboDefaultAndScopeApprovalPG(t *testing.T) {
 		t.Fatalf("company %d not found in artex_list_companies: %s", companyID, listCompaniesOut)
 	}
 
-	const goal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure and record one record as evidence for the report."
+	const goal = "Probe the lab target at http://127.0.0.1:9/v1 for unauthenticated data exposure; record one record as evidence and stop."
 
 	// 2. Default artex_create_task with company_ids (turbo omitted) -> turbo=false, target_gate=true.
 	defaultResp := createTaskViaMCP(t, mcpSrv, pg, map[string]any{

@@ -11,9 +11,12 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import {
+  commonMark,
   confirmText,
   noTargetText,
   refusalText,
+  type SuggestionMark,
+  suggestionMark,
   type TargetAnswer,
   type TargetPreview,
   type TargetSuggestion,
@@ -90,6 +93,16 @@ export function targetIsReady(check: TargetCheck, confirmed: boolean): boolean {
 // REFUSAL_TEXT keeps the contrast of 4.5:1 on the amber boxes; text-destructive does not.
 const REFUSAL_TEXT = "text-red-800 dark:text-red-300";
 
+const MARKS: Record<Exclude<SuggestionMark, "">, string> = {
+  excluded: t("excluded in the text"),
+  restricted: t("the text has restrictions"),
+};
+
+const COMMON_MARKS: Record<Exclude<SuggestionMark, "">, string> = {
+  excluded: t("The text seems to exclude all of them."),
+  restricted: t("The text has restrictions, which may be about any of them."),
+};
+
 // TargetSuggestions offers the hosts that the text names. A click only fills the field.
 export function TargetSuggestions({
   suggestions,
@@ -104,36 +117,84 @@ export function TargetSuggestions({
 }) {
   const id = React.useId();
   if (suggestions.length === 0 || (suggestions.length === 1 && suggestions[0].target === picked)) return null;
+  const likely = suggestions.filter((suggestion) => !suggestion.lookup);
+  const lookups = suggestions.filter((suggestion) => suggestion.lookup);
+  const list = (hosts: TargetSuggestion[], label: string) => {
+    const common = commonMark(hosts);
+    return (
+      <>
+        {common && <p className={cn("text-xs", REFUSAL_TEXT)}>{COMMON_MARKS[common]}</p>}
+        <ul aria-labelledby={label} className="flex flex-wrap gap-1.5">
+          {hosts.map((suggestion) => {
+            const mark = common ? "" : suggestionMark(suggestion);
+            return (
+              <li key={suggestion.target} className="min-w-0 max-w-full">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-start text-foreground aria-pressed:border-foreground"
+                  aria-pressed={picked === suggestion.target}
+                  disabled={disabled}
+                  onClick={() => onPick(suggestion.target)}
+                >
+                  <code className="break-all font-mono text-xs">{suggestion.target}</code>
+                  {mark && <span className={cn("text-xs", REFUSAL_TEXT)}>{MARKS[mark]}</span>}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      </>
+    );
+  };
   return (
     <div className="grid gap-1.5">
-      <p id={id} className="font-medium text-xs">
-        {suggestions.length === 1
-          ? t("Is this the target?")
-          : t("Hosts in the text. Click the one that is the target.")}
-      </p>
-      <ul aria-labelledby={id} className="flex flex-wrap gap-1.5">
-        {suggestions.map(({ target, restricted, excluded }) => (
-          <li key={target} className="min-w-0 max-w-full">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-start text-foreground aria-pressed:border-foreground"
-              aria-pressed={picked === target}
-              disabled={disabled}
-              onClick={() => onPick(target)}
-            >
-              <code className="break-all font-mono text-xs">{target}</code>
-              {(excluded || restricted) && (
-                <span className={cn("text-xs", REFUSAL_TEXT)}>
-                  {excluded ? t("excluded in the text") : t("the text has restrictions")}
-                </span>
-              )}
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {likely.length > 0 && (
+        <>
+          <p id={id} className="font-medium text-xs">
+            {suggestions.length === 1
+              ? t("Is this the target?")
+              : t("Hosts in the text. Click the one that is the target.")}
+          </p>
+          {list(likely, id)}
+        </>
+      )}
+      {lookups.length > 0 && (
+        <details open={likely.length === 0 || undefined}>
+          <summary
+            id={`${id}-other`}
+            className="w-fit cursor-pointer rounded-sm font-medium text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("Other hosts in the text ({count})", { count: lookups.length })}
+          </summary>
+          <div className="mt-1.5 grid gap-1.5">{list(lookups, `${id}-other`)}</div>
+        </details>
+      )}
     </div>
+  );
+}
+
+// TargetTextNotes says what the reading of the text left open: a placeholder that nobody
+// filled in, and that a target from a label was taken as it stands there.
+export function TargetTextNotes({
+  ofText,
+  filledIn,
+  before,
+}: {
+  ofText: TargetPreview | null;
+  filledIn: boolean;
+  before: string;
+}) {
+  return (
+    <>
+      {ofText?.placeholder && (
+        <span className={cn("block break-words text-xs", REFUSAL_TEXT)}>
+          {t("The text still has the placeholder {placeholder}.", { placeholder: ofText.placeholder })}
+        </span>
+      )}
+      {filledIn && ofText?.from_label && <span className="block text-xs">{before}</span>}
+    </>
   );
 }
 
@@ -251,7 +312,12 @@ export function TaskTargetField({
   }
   const android = ofText?.reason === "android";
   const warns =
-    error !== "" || lines.length > 0 || reasons.length > 0 || problem !== null || (target === "" && !android);
+    error !== "" ||
+    !!ofText?.placeholder ||
+    lines.length > 0 ||
+    reasons.length > 0 ||
+    problem !== null ||
+    (target === "" && !android);
   let hint = t("Check it: creating the task confirms this target. A text can be read wrongly.");
   if (target === "" && android) hint = t("An Android task needs no web target. It starts without one.");
   else if (target === "" && startWithoutTarget) hint = t("The task starts without a target.");
@@ -282,6 +348,11 @@ export function TaskTargetField({
             <span className="block text-xs">{noTargetText(ofText)}</span>
           )}
           <span className="block text-xs">{hint}</span>
+          <TargetTextNotes
+            ofText={ofText}
+            filledIn={choice.target === null && target !== "" && !pending}
+            before={t("The text was not checked for its meaning. Read it before you create the task.")}
+          />
         </span>
       </div>
       <TargetSuggestions

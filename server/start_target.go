@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"net/netip"
 	"net/url"
 	"os"
@@ -10,8 +11,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/Autumn-27/artex/db"
 )
 
 // The server contacts nothing when a task starts: the agents read the whole text and make
@@ -22,8 +21,10 @@ import (
 //   - shown: the target that the form fills in, and that a person confirms;
 //   - found and warns: the hosts to pick from, with a mark or a second question;
 //   - notes: the lines that the person compares the target with;
-//   - sole: the target of a task that no form creates, only when nothing in the task
-//     names a second host or refuses anything.
+//   - namesOnly and mayName: what keeps the task of an agent from starting on the target
+//     that a person confirmed for the task of that agent (target_spawn.go).
+//
+// No reading starts a task.
 
 // startFingerprint reports whether the server may fetch the first URL of the
 // text at start (ARTEX_START_FINGERPRINT=on). Even then a text with any sign of
@@ -54,58 +55,78 @@ const (
 var newlines = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\u2060", "", "\ufeff", "", "\u00ad", "",
 	"\r\n", "\n", "\r", "\n", "\v", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n", "\u00a0", " ")
 
-// sole returns the target of a task that no person saw: the only host that its fields and
-// its rules name together, "" when anything else looks like a name or a range, or when any
-// field or note refuses anything. It does not weigh what a refusal is about.
-func (r *textReading) sole(rules []db.AssetInterceptRule) string {
-	if r.ranges || r.unread || restricts(r.raw) || reDotted.MatchString(r.raw) {
-		return ""
+// namesOnly reports that a text names no host but this one, on this port (0 = any), and holds
+// nothing else that looks like a name or a range.
+func (r *textReading) namesOnly(host string, port int) bool {
+	if r.ranges || r.unread || reDotted.MatchString(r.raw) {
+		return false
 	}
-	name := ""
-	same := func(host string) bool {
-		if name == "" {
-			name = host
-		}
-		return name == host
-	}
-	var at *targetCandidate // where the first URL points, or the first mention
 	for _, m := range r.mentions {
-		if slices.ContainsFunc(m.names, func(n string) bool { return !same(n) }) || m.candidate == nil || m.last.IsValid() || m.namesSuffix(r.raw) {
-			return ""
+		if m.last.IsValid() || m.namesSuffix(r.raw) || slices.ContainsFunc(m.names, func(n string) bool { return n != host }) {
+			return false
 		}
-		if at != nil && at.url && m.candidate.url && (at.scheme != m.candidate.scheme || at.port != m.candidate.port) {
-			return ""
-		}
-		if at == nil || !at.url && m.candidate.url {
-			at = m.candidate
-		}
-	}
-	seed := ""
-	for _, rule := range rules {
-		if !rule.Enabled {
+		if port == 0 {
 			continue
 		}
-		exact := exactAllowTargets([]db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: rule.Kind, Pattern: rule.Pattern}})
-		if len(exact) == 0 || !same(exact[0].host) || restricts(rule.Note) {
-			return ""
-		}
-		if rule.Action == "allow" && seed == "" {
-			seed = exact[0].seed
+		named := r.text[m.start:m.end]
+		colon := strings.LastIndexByte(named, ':')
+		switch c := m.candidate; {
+		case c != nil && (c.url || colon >= 0):
+			if c.port != port {
+				return false
+			}
+		case c == nil && colon >= 0 && (!strings.Contains(host, ":") || strings.Contains(named, "]:")):
+			if named[colon+1:] != strconv.Itoa(port) {
+				return false
+			}
 		}
 	}
-	if at != nil {
-		return rootTargetURL(at.scheme, at.host, at.port)
-	}
-	return seed
+	return true
 }
 
-// reDotted matches a name, an address or a version that is not read as a host.
-var reDotted = regexp.MustCompile(`[\pL\pM\pN_][.．。｡][\pL\pN_]`)
+// mayName reports that a text names the host, a domain above it or a range that holds it, or
+// something that is not read and may be it. What the text says about it does not count.
+func (r *textReading) mayName(host string) bool {
+	_, err := netip.ParseAddr(host)
+	short := func(n string) bool { return err == nil && reShortAddress.MatchString(n) }
+	return r.ranges || r.unread || reDotted.MatchString(r.raw) || slices.ContainsFunc(r.mentions, func(m hostMention) bool {
+		return wideExclusion{first: m.first, last: m.last}.covers(host) ||
+			slices.ContainsFunc(m.names, func(n string) bool { return n == twin(host) || short(n) || wideExclusion{parent: n}.covers(host) })
+	})
+}
+
+// siteURL returns where the only host of a text listens: its first URL says more than its
+// name. "" when two URLs differ or there is none.
+func (r *textReading) siteURL() string {
+	var at *targetCandidate
+	for _, m := range r.mentions {
+		if c := m.candidate; c != nil && c.url && m.names[0] == r.only() {
+			if at != nil && (at.scheme != c.scheme || at.port != c.port) {
+				return ""
+			}
+			at = c
+		}
+	}
+	if at == nil {
+		return ""
+	}
+	return rootTargetURL(at.scheme, at.host, at.port)
+}
+
+// reShortAddress matches a name that begins like an address: "10.0.0.xxx".
+var reShortAddress = regexp.MustCompile(`^\d{1,3}\.\d{1,3}\..*\pL`)
+
+// reDotted matches a name, an address or a version that is not read as a host, also one that
+// goes on with a host.
+var reDotted = regexp.MustCompile(`[\pL\pM\pN_][.．。｡][\pL\pN_` + hostMark + `]`)
 
 // shown returns the target that the form fills in for a person to confirm: the only host of
 // the text, the one that an exact allow rule names, or the only one behind a target label.
 // With several hosts it has to be free of restrictions; without a clear one the person picks.
 func (r *textReading) shown(rules []ruleTarget) string {
+	if r.sameLine {
+		return "" // "Not in scope: /admin1, /admin2, docs.example.org"
+	}
 	if len(rules) > 0 {
 		var rule *ruleTarget
 		for i, o := range rules {
@@ -136,6 +157,9 @@ func (r *textReading) shown(rules []ruleTarget) string {
 		if !named {
 			return ""
 		}
+		if r.only() == rule.host {
+			return cmp.Or(r.siteURL(), rule.seed)
+		}
 		return rule.seed
 	}
 	if r.only() == "" && (r.unreadTarget || unreadTarget(r.raw)) {
@@ -150,6 +174,9 @@ func (r *textReading) shown(rules []ruleTarget) string {
 			return ""
 		}
 		name = h.url()
+	}
+	if only != "" && name != "" {
+		return cmp.Or(r.siteURL(), name)
 	}
 	return name
 }
@@ -167,6 +194,7 @@ func sameSite(a, b string) bool {
 
 // textReading is what a text says about the hosts in it.
 type textReading struct {
+	text     string
 	raw      string // the text with its hosts masked
 	mentions []hostMention
 	hosts    []*hostReading // by their first mention
@@ -175,6 +203,7 @@ type textReading struct {
 	unread   bool // something looks like a host, but is not read as one
 	out      bool // with one host: words of the text may take it out (takesOut)
 	refused  bool // with one host: a sentence without a host refuses it (refusesAll)
+	sameLine bool // with one host, and no target label: a line that names it has a sign of a restriction
 	wide     []wideExclusion
 	spans    []wideExclusion       // every range, network and suffix but those that the target label names
 	pages    map[string][]*url.URL // the excluded pages of a host
@@ -752,7 +781,7 @@ func readText(text string, rules []ruleTarget) *textReading {
 		prev = cur
 	}
 	r := newTextReading(raw, mentions, doubt, excluded, labelled)
-	r.raw, r.mentions = raw, mentions
+	r.text, r.raw, r.mentions = text, raw, mentions
 	r.ranges = unreadRange(raw, mentions)
 	r.unread = reUnread.MatchString(raw)
 	for i, m := range mentions {
@@ -780,6 +809,14 @@ func readText(text string, rules []ruleTarget) *textReading {
 	}
 	if r.only() != "" {
 		r.out, r.refused = takesOut(words), refusesAll(words)
+		one := r.byName[r.only()]
+		for _, m := range mentions {
+			from, to := strings.LastIndexByte(raw[:m.start], '\n')+1, len(raw)
+			if i := strings.IndexByte(raw[m.end:], '\n'); i >= 0 {
+				to = m.end + i
+			}
+			r.sameLine = r.sameLine || !one.direct && r.byName[m.names[0]] == one && restricts(raw[from:to])
+		}
 	}
 	return r
 }
@@ -921,21 +958,25 @@ type foundHost struct {
 	Target     string `json:"target"`
 	Restricted bool   `json:"restricted,omitempty"` // the text refuses something, maybe this host
 	Excluded   bool   `json:"excluded,omitempty"`   // the text most likely excludes it
+	Lookup     bool   `json:"lookup,omitempty"`     // a public lookup service, hardly the target
 }
 
-const maxFoundHosts = 6
+const maxFoundHosts = 6 // and as many lookup services
 
 // found returns the hosts that a person can pick, those that the text most likely excludes
-// last. As soon as the text refuses anything, each has a mark: a host without one would
+// behind the others, and lookup services last. As soon as the text refuses anything, each has a mark: a host without one would
 // look as if it were fine.
 func (r *textReading) found() (out []foundHost) {
 	refuses := restricts(r.raw)
-	for _, excluded := range []bool{false, true} {
-		for _, h := range r.hosts {
-			if h.target == nil || h.target.incidental || reCallback.MatchString(h.host) || r.excludes(h.host, h.page) != excluded || len(out) == maxFoundHosts {
-				continue
+	for _, lookup := range []bool{false, true} {
+		limit := len(out) + maxFoundHosts
+		for _, excluded := range []bool{false, true} {
+			for _, h := range r.hosts {
+				if h.target == nil || h.target.incidental || reCallback.MatchString(h.host) || isLookupHost(h.host) != lookup || r.excludes(h.host, h.page) != excluded || len(out) == limit {
+					continue
+				}
+				out = append(out, foundHost{h.url(), refuses, excluded, lookup})
 			}
-			out = append(out, foundHost{h.url(), refuses, excluded})
 		}
 	}
 	return out

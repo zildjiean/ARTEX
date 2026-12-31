@@ -176,7 +176,7 @@ class ArtexClient:
             "seed_first_intent": bool(seed_first_intent),
             "turbo": bool(turbo),
         }
-        if target:  # without it the panel waits for a person when the text is not clear
+        if target:  # without it the panel waits for a person
             payload["target"] = target
         if target_gate is not None:
             payload["target_gate"] = bool(target_gate)

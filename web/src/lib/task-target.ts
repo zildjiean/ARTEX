@@ -7,7 +7,7 @@ import { ApiError } from "@/lib/api-fetch";
 // target is fine.
 
 export interface TargetPreview {
-  target: string; // the target that a person typed; without one, what the task would start on by itself
+  target: string; // the target that a person typed
   waits: boolean;
   reason: string; // no_target | unconfirmed | blocked | llm_gateway | android, with an empty target
   refused?: string; // the target of the text that is blocked, or is the LLM gateway
@@ -19,6 +19,8 @@ export interface TargetPreview {
   target_shown?: string; // the mark of all this, to send with the start: an old one is refused
   none_shown?: string; // the same mark for a person who names no target
   reasons?: string[]; // why the target to fill in needs a second confirmation
+  from_label?: boolean; // the target to fill in stands behind a target label
+  placeholder?: string; // a placeholder of a template that is still in the text
 }
 
 // BlockRule is the rule that covers a target. An empty kind: the rules could not be read.
@@ -33,13 +35,30 @@ export interface TargetSuggestion {
   target: string;
   restricted?: boolean; // the text refuses something, maybe this host
   excluded?: boolean; // the text most likely excludes it
+  lookup?: boolean; // a public lookup service, hardly the target
+}
+
+export type SuggestionMark = "excluded" | "restricted" | "";
+
+export function suggestionMark({ restricted, excluded }: TargetSuggestion): SuggestionMark {
+  if (excluded) return "excluded";
+  return restricted ? "restricted" : "";
+}
+
+// commonMark is the mark that all hosts have. It says nothing about the single one, so it
+// stands once above them.
+export function commonMark(suggestions: TargetSuggestion[]): SuggestionMark {
+  if (suggestions.length < 2) return "";
+  const first = suggestionMark(suggestions[0]);
+  return suggestions.every((suggestion) => suggestionMark(suggestion) === first) ? first : "";
 }
 
 export interface TargetRefusal {
-  code: string; // target_invalid | target_blocked | target_gateway | target_confirm | target_changed
-  reasons: string[]; // excluded | restricted | out_of_scope, with target_confirm
+  code: string; // target_invalid | target_blocked | target_gateway | target_placeholder | target_confirm | target_changed
+  reasons: string[]; // excluded | restricted | restricted_line | later_note | out_of_scope, with target_confirm
   target: string;
   rule?: BlockRule | null; // with target_blocked
+  placeholder?: string; // with target_placeholder
   lines: string[]; // with target_confirm, like those of TargetPreview
   moreLines: number;
   shown: string;
@@ -91,13 +110,14 @@ export function targetView(typed: string | null, { preview, refusal }: TargetAns
 // targetRefusal returns the refusal of a typed target, or null for any other error.
 export function targetRefusal(error: unknown): TargetRefusal | null {
   if (!(error instanceof ApiError)) return null;
-  const { code, reasons, target, rule, lines, more_lines, target_shown } = error.details;
+  const { code, reasons, target, rule, placeholder, lines, more_lines, target_shown } = error.details;
   if (typeof code !== "string" || !code.startsWith("target_")) return null;
   return {
     code,
     reasons: Array.isArray(reasons) ? reasons.map(String) : [],
     target: typeof target === "string" ? target : "",
     rule: rule as BlockRule | undefined,
+    placeholder: typeof placeholder === "string" ? placeholder : "",
     lines: Array.isArray(lines) ? lines.map(String) : [],
     moreLines: Number(more_lines) || 0,
     shown: typeof target_shown === "string" ? target_shown : "",
@@ -114,6 +134,14 @@ export function refusalText(refusal: TargetRefusal): string {
       return blockedText(target, refusal.rule);
     case "target_gateway":
       return t("{target} is the LLM gateway of this installation and cannot be a target.", { target });
+    case "target_placeholder":
+      return t(
+        "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.",
+        {
+          target,
+          placeholder: refusal.placeholder ?? "",
+        },
+      );
     case "target_confirm":
       return confirmText(target, refusal.reasons);
     case "target_changed":
@@ -131,6 +159,9 @@ export function confirmText(target: string, reasons: string[]): string {
       if (reason === "restricted") {
         return t("The text names several hosts and has restrictions, which may be about {target}.", { target });
       }
+      if (reason === "restricted_line")
+        return t("A line of the text that names {target} has a restriction.", { target });
+      if (reason === "later_note") return t("Goals or constraints were added while the task waited.");
       return t("{target} is not in the scope of the task.", { target });
     })
     .join(" ");

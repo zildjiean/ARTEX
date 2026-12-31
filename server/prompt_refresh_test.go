@@ -167,6 +167,9 @@ func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 		t.Fatalf("create: %d %v", code, out)
 	}
 	g.cleanupTask(t, created)
+	if choice, _ := out["target_choice"].(map[string]any); choice["fill"] != "https://shop.example.com" {
+		t.Errorf("the target of the text: %v", out)
+	}
 	parent := g.newTask(t, db.TaskCreateOptions{Launch: db.TaskLaunchOptions{TaskStartTarget: db.TaskStartTarget{StartTarget: "https://shop.example.com", TargetConfirmed: true}}})
 	parent.Goal = "Test https://shop.example.com"
 	caller := intercept.WithTargetScope(context.Background(), parent.targetScope(time.Minute))
@@ -176,9 +179,7 @@ func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 	}
 	spawned := strings.TrimSpace(strings.TrimPrefix(res.Flatten(), "task created:"))
 	g.cleanupTask(t, spawned)
-	for _, id := range []string{created, spawned} {
-		if traces(t, g.m.pg, id, "shop.example.com", "assets") == 0 {
-			t.Errorf("task %s has no root asset", id)
-		}
+	if traces(t, g.m.pg, spawned, "shop.example.com", "assets") == 0 {
+		t.Errorf("task %s has no root asset", spawned)
 	}
 }

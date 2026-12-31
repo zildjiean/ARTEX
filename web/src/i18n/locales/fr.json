@@ -3387,7 +3387,6 @@
   "about {duration} of work": "environ {duration} de travail",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{requests} requêtes sur {hosts} hôtes ont dépassé la limite et ne sont retenues que par ce qui est cité ici. Elles seront supprimées dès que tout cela sera réglé :",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "Tâches non terminées sans périmètre défini par une personne. Réglé par un tel périmètre, ou à leur fin",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "Travaux qui citent un hôte qu'ARTEX ne peut pas lire. Réglé quand le nom est corrigé ou retiré",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "Constats sans trafic lié qui ne mènent à aucun hôte enregistré. En clore un ne suffit pas : liez son trafic, ou choisissez « Autoriser la suppression » dans le tableau de la simulation",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Ajoutez un périmètre à la main sous Vue d'ensemble, attendez la fin de la tâche ou supprimez-la. Un mot-clé ne suffit pas. Un périmètre ou une règle d'entreprise saisis par un agent, et une règle d'entreprise antérieure à cette version, comptent dès que vous ajoutez les mêmes vous-même.",
   "Listed for deletion: {requests} requests on {hosts} hosts. The first run at least {hours} hours after the listing deletes them, unless something needs them by then.": "Inscrit pour suppression : {requests} requêtes sur {hosts} hôtes. La première exécution au moins {hours} heures après l'inscription les supprime, sauf si quelque chose en a alors besoin.",
@@ -3440,5 +3439,16 @@
   "Name the target": "Indiquer la cible",
   "The target of the text is filled in for you. Check it, then start.": "La cible du texte est déjà remplie. Vérifiez-la, puis démarrez.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "incomplet : {count} hôtes au-delà du délai restent à cause de tâches non terminées",
-  "Held up by the tasks:": "Retenu par les tâches :"
+  "Held up by the tasks:": "Retenu par les tâches :",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} se trouve dans l’espace réservé {placeholder}. Mettez la cible à sa place, sans les mots qui l’entourent.",
+  "A line of the text that names {target} has a restriction.": "Une ligne du texte qui nomme {target} contient une restriction.",
+  "Goals or constraints were added while the task waited.": "Des objectifs ou des contraintes ont été ajoutés pendant que la tâche attendait.",
+  "The text seems to exclude all of them.": "Le texte semble tous les exclure.",
+  "The text has restrictions, which may be about any of them.": "Le texte contient des restrictions qui peuvent concerner chacun d’eux.",
+  "Other hosts in the text ({count})": "Autres hôtes du texte ({count})",
+  "The text still has the placeholder {placeholder}.": "Le texte contient encore l’espace réservé {placeholder}.",
+  "The text was not checked for its meaning. Read it before you create the task.": "Le sens du texte n’a pas été vérifié. Lisez-le avant de créer la tâche.",
+  "The text was not checked for its meaning. Read it before you start the task.": "Le sens du texte n’a pas été vérifié. Lisez-le avant de démarrer la tâche.",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "Pour libérer le reste, terminez ou supprimez cette tâche, ou ajoutez ses hôtes à son périmètre à la main. Une cible confirmée n’est pas un périmètre.",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "Travail qui nomme peut-être un hôte qu’ARTEX ne peut pas lire. Réglé quand le nom est corrigé ou supprimé ; pour une tâche qui attend sa cible, aussi par un périmètre fixé par une personne, ou quand elle se termine"
 }

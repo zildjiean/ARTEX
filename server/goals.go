@@ -47,7 +47,7 @@ func (s *Server) launchTask(t *Task, seedText string, plan startPlan, seedFirstI
 		s.seedTarget(t, c.scheme, c.host, c.port, "chosen by the operator")
 		s.recordTarget(t, plan, by)
 	default:
-		s.seed(t, plan.root)
+		s.seed(t, plan.target)
 		if plan.target != "" {
 			s.recordTarget(t, plan, by)
 		} else if plan.byChoice {

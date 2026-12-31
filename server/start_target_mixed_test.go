@@ -313,7 +313,10 @@ func TestHarmlessPhraseLeavesTheHeading(t *testing.T) {
 	if got := tableRoot("Test shop.example.com. Then docs.example.org and stop there"); got != "" {
 		t.Errorf("two hosts and a stop: root %q", got)
 	}
-	for _, text := range []string{"Target: shop.example.com\nStay in scope.\nNo DoS", "Probe shop.example.com, record one row as evidence and stop.", "เป้าหมาย: shop.example.com\nห้ามทดสอบนอกขอบเขต\nห้ามยิง DoS"} {
+	if got := tableRoot("Probe shop.example.com, record one row as evidence and stop."); got != "" {
+		t.Errorf("a stop in the line of the only host: root %q", got)
+	}
+	for _, text := range []string{"Target: shop.example.com\nStay in scope.\nNo DoS", "Probe shop.example.com.\nRecord one row as evidence and stop.", "เป้าหมาย: shop.example.com\nห้ามทดสอบนอกขอบเขต\nห้ามยิง DoS"} {
 		if got := tableRoot(text); got != "shop.example.com" {
 			t.Errorf("%q: root %q", text, got)
 		}

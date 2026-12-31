@@ -33,6 +33,9 @@ type TaskStartTarget struct {
 	// TargetConfirmed tells that a person confirmed it, for this task or for the task that
 	// started this one. Who that was and what was shown stands in the activity.
 	TargetConfirmed bool `json:"start_target_confirmed,omitempty"`
+	// ConfirmedFor is the task whose agent started this one, 0 when a person confirmed the
+	// target for this task itself.
+	ConfirmedFor int64 `json:"start_target_confirmed_for,omitempty"`
 }
 
 // MaxBootstrapGraceSeconds bounds TaskLaunchOptions.BootstrapGraceSeconds.

@@ -827,9 +827,16 @@ type agingNamed struct {
 // still counts; hostsOf are the hosts of each task.
 //
 // Free text only ever adds hosts. An unfinished task that is not placed holds every host,
-// whatever its text seems to say (agingPlan.Unscoped).
+// whatever its text seems to say (agingPlan.Unscoped). One that waits for its target does so
+// only when its text may name a host that is not found here, or names none.
 func agingWork(facts db.AgingFacts, names *agingNames, hostsOf map[int64][]int32, current func(db.AgingName) bool) agingNamed {
 	hits := map[db.AgingHolder]*agingHits{}
+	vague := map[db.AgingHolder]bool{} // the waiting tasks, false when a text names what they are about
+	for _, t := range facts.Tasks {
+		if by := (db.AgingHolder{Kind: "task", ID: t.ID}); t.Waits && !t.Placed && !t.Done {
+			vague[by], hits[by] = true, &agingHits{}
+		}
+	}
 	for _, x := range facts.Names {
 		if !current(x) {
 			continue
@@ -848,6 +855,10 @@ func agingWork(facts db.AgingFacts, names *agingNames, hostsOf map[int64][]int32
 		default:
 			names.value(h, x.Kind, x.Value)
 		}
+		if named, waits := vague[x.Holder]; waits && (x.Kind == "text" || x.Kind == "operator") {
+			h.unreadable = h.unreadable || oddNames(x.Value)
+			vague[x.Holder] = named && !(x.Kind == "operator" && namesAHost(x.Value))
+		}
 		if x.Kind == "operator" {
 			for _, id := range agingNumbers(x.Value) {
 				put(&h.tasks, id)
@@ -865,7 +876,7 @@ func agingWork(facts db.AgingFacts, names *agingNames, hostsOf map[int64][]int32
 		names.resolve(hits[by], hostsOf, &set)
 		hosts.add(by, set.list, nil)
 		set.clear()
-		if hits[by].unreadable {
+		if hits[by].unreadable || vague[by] {
 			out.all = append(out.all, by)
 		}
 	}

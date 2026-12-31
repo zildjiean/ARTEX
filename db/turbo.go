@@ -418,12 +418,6 @@ FOR KEY SHARE OF cs`); err != nil {
 	return out, nil
 }
 
-// OperatorScope returns the scope of a task that a person confirmed, without what Turbo or
-// an agent added.
-func (d *DB) OperatorScope(ctx context.Context, taskID int64) ([]ScopeEgress, error) {
-	return operatorScopeGrantsContext(ctx, d, taskID)
-}
-
 func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 	if q == nil || taskID <= 0 {
 		return nil, nil

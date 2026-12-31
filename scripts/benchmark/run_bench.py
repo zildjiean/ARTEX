@@ -216,7 +216,7 @@ def create_task(api: Api, args, corpus_url: str, gt: dict) -> dict:
         "name": f"bench-{args.corpus}-{args.run_id}",
         "company_ids": [cid],
         "goal": goal,
-        "target": corpus_url,  # the goal has "never", so the panel would wait for a person
+        "target": corpus_url,  # without it the panel waits for a person
         "timeout_seconds": args.task_timeout,
     }
     if getattr(args, "llm_profiles", ""):

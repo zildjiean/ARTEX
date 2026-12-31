@@ -308,7 +308,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 					row["parent_ref"] = t.ParentRef
 				}
 				if t.awaitsTarget() {
-					row["waiting"] = "The task has no target. " + waitingHint
+					row["waiting"] = "The task has no confirmed target. " + waitingHint
 				}
 				llmState := t.llmStateSnapshot()
 				if llmState.ProfileID == nil {
@@ -735,9 +735,26 @@ func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID i
 	return checkSpawnTaskPlaceholderScope(description, goal, info.ScopeDomains, info.ScopeCIDRs, scopes)
 }
 
+// The description of spawn_task before its tasks waited for a person: oldSpawnTaskIntro and
+// oldSpawnTaskParent. seedSpawnTaskDescription replaces only a row that still holds it.
+const (
+	oldSpawnTaskIntro  = "Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. "
+	oldSpawnTaskParent = "parent_ref is optional: set the parent task id of the current orchestration to link parent and child."
+)
+
+// seedSpawnTaskDescription tells the agents of existing databases that a subtask can wait
+// (SeedTool is first-insert only, and ToolResolve serves the stored description).
+func (s *Server) seedSpawnTaskDescription() {
+	_, err := s.m.pg.Exec(`UPDATE tools SET description=$1,updated_at=now()
+WHERE key='spawn_task' AND system AND description=$2`, s.toolSpawnTask().Description(), oldSpawnTaskIntro+oldSpawnTaskParent)
+	if err != nil {
+		log.Printf("[tools] upgrade spawn_task description: %v", err)
+	}
+}
+
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
-		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. It starts at once only on the target or inside the scope that a person confirmed for your own task, named as the only host of its text; otherwise it waits until a person chooses its target. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
+		oldSpawnTaskIntro+"It starts at once only on exactly the target (host, and port if one was named) that a person confirmed for your own task: name no other host in its text. For every other host, also one inside the scope, it is created but waits until a person chooses its target; that is no error, so do not create it again, and go on with your other work. "+oldSpawnTaskParent,
 		objSchema(map[string]any{
 			"description":            strParam("task description (short title)"),
 			"goal":                   strParam("task goal (what to achieve)"),
@@ -843,7 +860,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
-			plan, err := s.planStart(ctx, newTaskText{Description: a.Description, Goal: a.Goal, Rules: blockRules, ByAgent: true, Parent: callerID}, startOptions{})
+			confirmedFor := callerID
+			if intercept.InTaskChat(ctx) {
+				confirmedFor = 0
+			}
+			plan, err := s.planStart(ctx, newTaskText{Description: a.Description, Goal: a.Goal, Rules: blockRules, ByAgent: true, Parent: confirmedFor}, startOptions{})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -878,7 +899,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			}
 			s.launchTask(t, taskText("", a.Description, a.Goal), plan, a.SeedFirstIntent, false, by)
 			if t.awaitsTarget() {
-				return actool.Text(fmt.Sprintf("task created: %s\nIt does not run yet. %s %s Tell the operator; you cannot choose the target.", t.ID, plan.message(), waitingHint)), nil
+				return actool.Text(fmt.Sprintf("task created: %s\nIt does not run yet. %s\n%s", t.ID, plan.message(), waitingAdvice)), nil
 			}
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
@@ -1136,6 +1157,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)
 	s.seedTaskScopeDescription()       // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
+	s.seedSpawnTaskDescription()       // spawn_task: a subtask on another host waits for a person
 	s.seedListLLMProfilesDescription() // list_llm_profiles: report the global engine default even when saved profiles are empty
 	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with

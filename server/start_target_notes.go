@@ -69,15 +69,19 @@ func textNotes(text, target string) (lines []string, more int) {
 		if i == maxNotes {
 			return lines, len(notes) - i
 		}
-		if r := []rune(n.text); len(r) > maxNoteLen {
-			n.text = string(r[:maxNoteLen]) + "…"
-		}
-		lines = append(lines, strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, n.text))
+		lines = append(lines, shortNote(n.text))
 	}
 	return lines, 0
+}
+
+func shortNote(text string) string {
+	if r := []rune(text); len(r) > maxNoteLen {
+		text = string(r[:maxNoteLen]) + "…"
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text)
 }

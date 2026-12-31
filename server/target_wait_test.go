@@ -206,6 +206,10 @@ func TestTaskWithoutTargetWaits(t *testing.T) {
 
 	task, _ = p.m.Task(id)
 	code, answer := p.do(t, "POST", "/api/tasks/"+id+"/target", `{"target":"http://shop.example.com/"}`)
+	if code != 409 || fmt.Sprint(answer["reasons"]) != "[later_note]" {
+		t.Fatalf("a goal was added: %d %v", code, answer)
+	}
+	code, answer = p.do(t, "POST", "/api/tasks/"+id+"/target", `{"target":"http://shop.example.com/","confirm_target":true}`)
 	if code != 200 || answer["awaiting_target"] != nil || answer["start_error"] != nil {
 		t.Fatalf("choose: %d %v", code, answer)
 	}
@@ -226,8 +230,9 @@ func TestTaskWithoutTargetWaits(t *testing.T) {
 	p.stop()
 }
 
-// What the form shows is what the start does.
-func TestTargetPreviewIsTheStart(t *testing.T) {
+// The form shows what the text suggests. The same request without a target waits, and its
+// answer holds the same suggestion.
+func TestTextOnlySuggestsTheTarget(t *testing.T) {
 	model := newStartModel(t, "")
 	p := newWaitPanel(t, t.TempDir(), 0, model)
 	p.s.cfgMu.Lock()
@@ -236,54 +241,66 @@ func TestTargetPreviewIsTheStart(t *testing.T) {
 	pad := " Report every finding with a proof that can be repeated by the developers of the shop."
 	block := []map[string]any{{"enabled": true, "action": "block", "kind": "exact_domain", "pattern": "shop.example.com"}}
 	allow := []map[string]any{{"enabled": true, "action": "allow", "kind": "exact_domain", "pattern": "app.example.com"}}
+	android := func(more map[string]any) map[string]any {
+		out := map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk"}
+		for k, v := range more {
+			out[k] = v
+		}
+		return out
+	}
+	var apps []map[string]any
 	for _, c := range []struct {
-		name, goal     string
-		fields         map[string]any
-		target, reason string
-		waits          bool
+		name, goal   string
+		fields       map[string]any
+		fill, reason string
 	}{
-		{"named", "Find vulnerabilities in http://shop.example.com:8080/." + pad, nil, "http://shop.example.com:8080", "", false},
-		{"none", noTargetGoal, nil, "", noTargetRead, true},
-		{"excluded", "Never test http://shop.example.com/, it is out of scope." + pad, nil, "", noTargetSure, true},
-		{"blocked", "Find vulnerabilities in http://shop.example.com/." + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked, true},
-		{"allow rule", noTargetGoal, map[string]any{"intercept_rules": allow}, "https://app.example.com", "", false},
-		{"gateway", "Find vulnerabilities in https://llm.example.com/." + pad, nil, "", noTargetGateway, true},
-		{"marker", "[targetless] " + noTargetGoal, nil, "", noTargetRead, false},
-		{"without a target", noTargetGoal, map[string]any{"start_without_target": true}, "", noTargetRead, false},
-		{"android", noTargetGoal, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk"}, "", noTargetAndroid, false},
-		{"android, blocked", "Find vulnerabilities in http://shop.example.com/." + pad, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk", "intercept_rules": block}, "", noTargetAndroid, false},
-		{"android, gateway", "Find vulnerabilities in https://llm.example.com/." + pad, map[string]any{"task_mode": "coverage", "coverage_profile": "android_apk"}, "", noTargetAndroid, false},
-		{"blocked, not in a plain form", "ทดสอบ https://shop.example.com ห้ามลบข้อมูล" + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked, true},
-		{"typed", noTargetGoal, map[string]any{"target": "Shop.Example.com."}, "https://shop.example.com", "", false},
+		{"named", "Find vulnerabilities in http://shop.example.com:8080/." + pad, nil, "http://shop.example.com:8080", noTargetSure},
+		{"none", noTargetGoal, nil, "", noTargetRead},
+		{"excluded", "Never test http://shop.example.com/, it is out of scope." + pad, nil, "", noTargetSure},
+		{"blocked", "Find vulnerabilities in http://shop.example.com/." + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked},
+		{"allow rule", noTargetGoal, map[string]any{"intercept_rules": allow}, "https://app.example.com", noTargetSure},
+		{"gateway", "Find vulnerabilities in https://llm.example.com/." + pad, nil, "", noTargetGateway},
+		{"marker", "[targetless] " + noTargetGoal, nil, "", noTargetRead},
+		{"android", noTargetGoal, android(nil), "", noTargetAndroid},
+		{"android with a host", "Find vulnerabilities in https://shop.example.com/." + pad, android(nil), "https://shop.example.com", noTargetSure},
+		{"android, blocked", "Find vulnerabilities in http://shop.example.com/." + pad, android(map[string]any{"intercept_rules": block}), "", noTargetAndroid},
+		{"android, gateway", "Find vulnerabilities in https://llm.example.com/." + pad, android(nil), "", noTargetAndroid},
+		{"blocked, not in a plain form", "ทดสอบ https://shop.example.com ห้ามลบข้อมูล" + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fields := map[string]any{"goal": c.goal}
 			for k, v := range c.fields {
 				fields[k] = v
 			}
-			raw, _ := json.Marshal(fields)
-			code, preview := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
-			if code != 200 || preview["target"] != c.target || preview["waits"] != c.waits || c.reason != "" && preview["reason"] != c.reason {
-				t.Fatalf("preview: %d %v", code, preview)
-			}
 			task, out := p.create(t, fields)
-			if (out["awaiting_target"] == true) != c.waits {
+			if out["awaiting_target"] != true || traces(t, p.m.pg, task.ID, "example.com", "assets") != 0 {
 				t.Fatalf("created: %v", out)
 			}
-			host := strings.TrimPrefix(strings.TrimPrefix(c.target, "http://"), "https://")
-			host, _, _ = strings.Cut(host, ":")
-			if got := traces(t, p.m.pg, task.ID, "example.com", "assets"); (got > 0) != (host != "") || host != "" && traces(t, p.m.pg, task.ID, host, "assets") == 0 {
-				t.Fatalf("root assets: %d, want one of %q", got, host)
+			p.silent(t, task.ID, "the creation")
+			fields["description"] = "Shop"
+			raw, _ := json.Marshal(fields)
+			code, preview := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
+			app := c.reason == noTargetAndroid // the form starts an app without a target
+			if code != 200 || preview["target"] != "" || preview["fill"] != c.fill || preview["reason"] != c.reason || preview["waits"] != !app {
+				t.Fatalf("preview: %d %v", code, preview)
 			}
-			if !c.waits {
-				if state := task.lifecycleSnapshot(); state.Paused {
-					t.Fatalf("it did not start: %+v", state)
+			_, waiting := p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+			choice, _ := out["target_choice"].(map[string]any)
+			for _, key := range []string{"fill", "reason", "suggestions", "lines", "reasons"} {
+				if want := fmt.Sprint(preview[key]); fmt.Sprint(choice[key]) != want || fmt.Sprint(waiting[key]) != want {
+					t.Errorf("%s: %v in the form, %v in the answer, %v on the page", key, want, choice[key], waiting[key])
 				}
 			}
-			if by := strings.Contains(p.activity(t, task), "Started without a target by "); by != (!c.waits && c.target == "" && c.reason != noTargetAndroid) {
-				t.Fatalf("record of a start without a target: %v", by)
+			if app {
+				fields["target_shown"] = preview["none_shown"]
+				apps = append(apps, fields)
 			}
 		})
+	}
+	for _, fields := range apps { // last: a task that runs is not silent
+		if started, out := p.create(t, fields); out["awaiting_target"] == true || started.lifecycleSnapshot().Paused {
+			t.Errorf("the form does not start the app: %v", out)
+		}
 	}
 }
 

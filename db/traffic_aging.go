@@ -17,9 +17,10 @@ type AgingTask struct {
 	Name string
 	// Done is false for a created, queued, running or paused task.
 	Done bool
-	// Placed: a person said which hosts it is about, see agingPlaced. Also true for a task that
-	// waits for its target, see agingWaits.
+	// Placed: a person said which hosts it is about, see agingPlaced.
 	Placed bool
+	// Waits: it waits for its target, see agingWaits.
+	Waits bool
 	// Since is when it ended, or when its archive was restored.
 	Since time.Time
 	// Uses are the tasks whose results this one reads.
@@ -349,10 +350,10 @@ func (d *DB) TrafficAgingFacts(ctx context.Context, cutoff time.Time) (f AgingFa
 
 	tasks := map[int64]int{}
 	err = eachRow(ctx, tx, `SELECT t.id, COALESCE(NULLIF(t.name,''),left(t.description,80)),
- `+agingDone+`, `+agingEnd+`, `+agingDone+` OR `+agingWaits+` OR `+agingPlaced+`
+ `+agingDone+`, `+agingEnd+`, `+agingDone+` OR `+agingPlaced+`, `+agingWaits+`
 FROM tasks t LEFT JOIN traffic_aging_restarts r ON r.task_id=t.id ORDER BY t.id`, func(rows *sql.Rows) error {
 		var t AgingTask
-		if err := rows.Scan(&t.ID, &t.Name, &t.Done, &t.Since, &t.Placed); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Done, &t.Since, &t.Placed, &t.Waits); err != nil {
 			return err
 		}
 		tasks[t.ID] = len(f.Tasks)

@@ -272,7 +272,8 @@ func TestSpawnTaskRejectsUnapprovedRFC2606PlaceholderDomain(t *testing.T) {
 	if err != nil || okRes.IsError {
 		t.Fatalf("real-target spawn_task failed: res=%q err=%v", okRes.Flatten(), err)
 	}
-	childID, ok := strings.CutPrefix(okRes.Flatten(), "task created: ")
+	created, _, _ := strings.Cut(okRes.Flatten(), "\n") // the next lines say that it waits for its target
+	childID, ok := strings.CutPrefix(created, "task created: ")
 	if !ok || strings.TrimSpace(childID) == "" {
 		t.Fatalf("could not parse spawned task id from %q", okRes.Flatten())
 	}

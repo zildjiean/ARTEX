@@ -3393,7 +3393,6 @@
   "about {duration} of work": "約需 {duration}",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{hosts} 個主機上的 {requests} 條請求已超過期限，僅因以下各項而保留。這些事項全部解決後，這些請求就會被刪除：",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "沒有由人設定範圍的未完成任務。設定此類範圍或任務結束後即解決",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "提到了 ARTEX 無法識別的主機的工作。名稱更正或移除後即解決",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "未繫結流量且不指向任何已記錄主機的發現。僅關閉發現並不夠：請繫結其流量，或在試執行表格中選擇“允許刪除”",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "請在“總覽”中手動新增範圍、等待任務結束，或刪除該任務。僅有關鍵詞不夠。由智慧體填寫的範圍或公司規則，以及早於此版本的公司規則，在您親自新增相同內容後才算數。",
   "View default": "檢視預設值",
@@ -3440,5 +3439,16 @@
   "Name the target": "填寫目標",
   "The target of the text is filled in for you. Check it, then start.": "已為您填入文字中的目標。請核對後再開始。",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "未完成：{count} 個超過期限的主機因未結束的任務而保留",
-  "Held up by the tasks:": "被以下任務阻止："
+  "Held up by the tasks:": "被以下任務阻止：",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} 位於預留位置 {placeholder} 中。請用目標替換整個預留位置，不要保留周圍的文字。",
+  "A line of the text that names {target} has a restriction.": "文字中提到 {target} 的一行含有限制。",
+  "Goals or constraints were added while the task waited.": "任務等待期間新增了目標或約束。",
+  "The text seems to exclude all of them.": "文字似乎排除了全部主機。",
+  "The text has restrictions, which may be about any of them.": "文字含有限制，可能涉及其中任何一個。",
+  "Other hosts in the text ({count})": "文字中的其他主機（{count}）",
+  "The text still has the placeholder {placeholder}.": "文字中仍有預留位置 {placeholder}。",
+  "The text was not checked for its meaning. Read it before you create the task.": "未檢查文字的含義。建立任務前請先閱讀。",
+  "The text was not checked for its meaning. Read it before you start the task.": "未檢查文字的含義。啟動任務前請先閱讀。",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "要釋放其餘部分，請結束或刪除該任務，或手動將其主機加入其範圍。已確認的目標不是範圍。",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "可能提到 ARTEX 無法讀取的主機的工作。更正或移除該名稱後即可解決；對於等待目標的任務，由人員設定範圍或任務結束後也可解決"
 }

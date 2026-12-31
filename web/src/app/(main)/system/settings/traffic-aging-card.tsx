@@ -112,6 +112,10 @@ function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: b
         <p>
           {t("Held up by the tasks:")} <RefLinks ids={run.held_by} path="/function/tasks/detail" limit={20} />
           {(run.held_by_count ?? 0) > run.held_by.length && ` +${(run.held_by_count ?? 0) - run.held_by.length}`}
+          {". "}
+          {t(
+            "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.",
+          )}
         </p>
       )}
       {!ended && !run.index_needs && !!run.progress?.step && (

@@ -247,7 +247,7 @@ func newMCPServer(client *apiClient) *mcpServer {
 					"task_mode":            map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile":     map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
 					"start_without_target": map[string]any{"type": "boolean", "description": "optional (default false): start a task that needs no target at once, instead of letting it wait for one"},
-					"target":               str("optional: the one host, IP address or http(s) URL that the operator wants tested. Without it the task starts by itself only when name, description and goal together name exactly one host and refuse nothing; otherwise it is created, but waits until a person chooses the target in the Web UI (awaiting_target in the answer). When the text may exclude the target, the call is refused with the reason: a person has to confirm it in the Web UI"),
+					"target":               str("optional: the one host, IP address or http(s) URL that the operator wants tested. Send it whenever the operator named the target: without it the task is created, but waits until a person chooses the target in the Web UI (awaiting_target in the answer, and target_choice with what the text suggests). The text of the task never starts it. When the text may exclude the target, the call is refused with the reason: a person has to confirm it in the Web UI"),
 				}, "description", "goal"),
 				Annotations: wr,
 			},

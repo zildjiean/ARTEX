@@ -3387,7 +3387,6 @@
   "about {duration} of work": "约需 {duration}",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{hosts} 个主机上的 {requests} 条请求已超过期限，仅因以下各项而保留。这些事项全部解决后，这些请求就会被删除：",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "没有由人设置范围的未完成任务。设置此类范围或任务结束后即解决",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "提到了 ARTEX 无法识别的主机的工作。名称更正或移除后即解决",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "未绑定流量且不指向任何已记录主机的发现。仅关闭发现并不够：请绑定其流量，或在试运行表格中选择“允许删除”",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "请在“总览”中手动添加范围、等待任务结束，或删除该任务。仅有关键词不够。由智能体填写的范围或公司规则，以及此版本之前的公司规则，在您亲自添加相同内容后才算数。",
   "Listed for deletion: {requests} requests on {hosts} hosts. The first run at least {hours} hours after the listing deletes them, unless something needs them by then.": "待删除清单：{hosts} 个主机上的 {requests} 条请求。列入至少 {hours} 小时后的首次运行会删除它们，除非届时有内容需要它们。",
@@ -3440,5 +3439,16 @@
   "Name the target": "填写目标",
   "The target of the text is filled in for you. Check it, then start.": "已为您填入文本中的目标。请核对后再开始。",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "未完成：{count} 个超过期限的主机因未结束的任务而保留",
-  "Held up by the tasks:": "被以下任务阻止："
+  "Held up by the tasks:": "被以下任务阻止：",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} 位于占位符 {placeholder} 中。请用目标替换整个占位符，不要保留周围的文字。",
+  "A line of the text that names {target} has a restriction.": "文本中提到 {target} 的一行含有限制。",
+  "Goals or constraints were added while the task waited.": "任务等待期间添加了目标或约束。",
+  "The text seems to exclude all of them.": "文本似乎排除了全部主机。",
+  "The text has restrictions, which may be about any of them.": "文本含有限制，可能涉及其中任何一个。",
+  "Other hosts in the text ({count})": "文本中的其他主机（{count}）",
+  "The text still has the placeholder {placeholder}.": "文本中仍有占位符 {placeholder}。",
+  "The text was not checked for its meaning. Read it before you create the task.": "未检查文本的含义。创建任务前请先阅读。",
+  "The text was not checked for its meaning. Read it before you start the task.": "未检查文本的含义。启动任务前请先阅读。",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "要释放其余部分，请结束或删除该任务，或手动将其主机加入其范围。已确认的目标不是范围。",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "可能提到 ARTEX 无法读取的主机的工作。更正或移除该名称后即可解决；对于等待目标的任务，由人员设置范围或任务结束后也可解决"
 }

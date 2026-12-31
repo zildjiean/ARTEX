@@ -84,6 +84,15 @@ func TaskActivityEmitter(ctx context.Context) func(db.Activity) {
 	return taskEmitFromCtx(ctx)
 }
 
+// InTaskChat reports a turn of the chat of a task, where a person talks to its main agent.
+func InTaskChat(ctx context.Context) bool {
+	_, agent := taskInfoFromCtx(ctx)
+	return agent == TaskChatAgent
+}
+
+// TaskChatAgent is the agent name of WithTaskContext for the chat of a task.
+const TaskChatAgent = "mainagent"
+
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	if v, ok := ctx.Value(taskInfoCtxKey).(taskCtxInfo); ok {
 		return v.taskID, v.agentName

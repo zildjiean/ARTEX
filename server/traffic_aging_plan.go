@@ -214,7 +214,7 @@ func planTrafficAging(facts db.AgingFacts, recorded []traffic.AgingHost, packAft
 	})
 	plan.Unclear = named.all
 	for _, t := range facts.Tasks {
-		if !t.Done && !t.Placed {
+		if !t.Done && !t.Placed && !t.Waits {
 			plan.Unscoped = append(plan.Unscoped, t.ID)
 		}
 	}

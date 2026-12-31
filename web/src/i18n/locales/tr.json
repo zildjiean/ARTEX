@@ -3387,7 +3387,6 @@
   "about {duration} of work": "yaklaşık {duration} iş",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{hosts} ana makinedeki {requests} istek sınırı geçti ve yalnızca burada anılanlar tarafından tutuluyor. Bunların tümü çözülünce silinecekler:",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "Bir kişi tarafından kapsam verilmemiş bitmemiş görevler. Böyle bir kapsamla veya görev bitince çözülür",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "ARTEX'in okuyamadığı bir ana makineyi anan işler. Ad düzeltilince veya kaldırılınca çözülür",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "Bağlı trafiği olmayan ve kayıtlı hiçbir ana makineye götürmeyen bulgular. Birini kapatmak yetmez: trafiğini bağlayın veya deneme çalıştırmasının tablosunda “Silmeye izin ver” seçeneğini kullanın",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Genel bakış altında elle bir kapsam ekleyin, görevin bitmesini bekleyin veya görevi silin. Anahtar kelime yetmez. Bir ajanın girdiği kapsam veya şirket kuralı ve bu sürümden önceki bir şirket kuralı, aynısını siz eklediğinizde sayılır.",
   "Listed for deletion: {requests} requests on {hosts} hosts. The first run at least {hours} hours after the listing deletes them, unless something needs them by then.": "Silinmek üzere listelendi: {hosts} ana makinede {requests} istek. Listelemeden en az {hours} saat sonraki ilk çalıştırma, o zamana kadar bir şey bunlara ihtiyaç duymazsa siler.",
@@ -3440,5 +3439,16 @@
   "Name the target": "Hedefi belirtin",
   "The target of the text is filled in for you. Check it, then start.": "Metindeki hedef sizin için dolduruldu. Kontrol edin, sonra başlatın.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "tamamlanmadı: süresi geçen {count} ana makine bitmemiş görevler yüzünden kalıyor",
-  "Held up by the tasks:": "Şu görevler tutuyor:"
+  "Held up by the tasks:": "Şu görevler tutuyor:",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target}, {placeholder} yer tutucusunun içinde. Yerine, çevresindeki sözcükler olmadan hedefi yazın.",
+  "A line of the text that names {target} has a restriction.": "Metinde {target} geçen bir satır kısıtlama içeriyor.",
+  "Goals or constraints were added while the task waited.": "Görev beklerken hedefler veya kısıtlamalar eklendi.",
+  "The text seems to exclude all of them.": "Metin hepsini hariç tutuyor gibi görünüyor.",
+  "The text has restrictions, which may be about any of them.": "Metin, bunlardan herhangi biriyle ilgili olabilecek kısıtlamalar içeriyor.",
+  "Other hosts in the text ({count})": "Metindeki diğer ana makineler ({count})",
+  "The text still has the placeholder {placeholder}.": "Metinde hâlâ {placeholder} yer tutucusu var.",
+  "The text was not checked for its meaning. Read it before you create the task.": "Metnin anlamı denetlenmedi. Görevi oluşturmadan önce okuyun.",
+  "The text was not checked for its meaning. Read it before you start the task.": "Metnin anlamı denetlenmedi. Görevi başlatmadan önce okuyun.",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "Kalanı serbest bırakmak için böyle bir görevi bitirin veya silin ya da ana makinelerini kapsamına elle ekleyin. Onaylanmış hedef, kapsam değildir.",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "ARTEX'in okuyamadığı bir ana makineyi anıyor olabilecek iş. Ad düzeltildiğinde veya kaldırıldığında çözülür; hedefini bekleyen bir görevde bir kişinin belirlediği kapsamla veya görev bitince de çözülür"
 }

@@ -3393,7 +3393,6 @@
   "about {duration} of work": "etwa {duration} Arbeit",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{requests} Anfragen auf {hosts} Hosts haben die Frist überschritten und werden nur durch das hier Genannte gehalten. Sie werden gelöscht, sobald alles davon geklärt ist:",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "Nicht beendete Aufgaben ohne von einer Person gesetzten Scope. Geklärt durch einen solchen Scope oder wenn sie enden",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "Arbeiten, die einen für ARTEX nicht lesbaren Host nennen. Geklärt, wenn der Name berichtigt oder entfernt ist",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "Befunde ohne gebundenen Datenverkehr, die zu keinem aufgezeichneten Host führen. Einen zu schließen genügt nicht: Binden Sie seinen Datenverkehr oder wählen Sie „Löschung erlauben“ in der Tabelle des Probelaufs",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Fügen Sie unter Übersicht von Hand einen Scope hinzu, warten Sie das Ende der Aufgabe ab oder löschen Sie sie. Ein Stichwort genügt nicht. Ein Scope oder eine Firmenregel, die ein Agent eingetragen hat, und eine Firmenregel aus der Zeit vor dieser Version zählen erst, wenn Sie dasselbe selbst hinzufügen.",
   "View default": "Standard anzeigen",
@@ -3440,5 +3439,16 @@
   "Name the target": "Ziel angeben",
   "The target of the text is filled in for you. Check it, then start.": "Das Ziel aus dem Text ist für Sie eingetragen. Prüfen Sie es und starten Sie dann.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "nicht vollständig: {count} Hosts über der Frist bleiben wegen nicht abgeschlossener Aufgaben",
-  "Held up by the tasks:": "Aufgehalten durch die Aufgaben:"
+  "Held up by the tasks:": "Aufgehalten durch die Aufgaben:",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} steht im Platzhalter {placeholder}. Setzen Sie das Ziel an dessen Stelle, ohne die Wörter darum herum.",
+  "A line of the text that names {target} has a restriction.": "Eine Zeile des Textes, die {target} nennt, enthält eine Einschränkung.",
+  "Goals or constraints were added while the task waited.": "Während die Aufgabe wartete, wurden Ziele oder Vorgaben hinzugefügt.",
+  "The text seems to exclude all of them.": "Der Text scheint alle auszuschließen.",
+  "The text has restrictions, which may be about any of them.": "Der Text enthält Einschränkungen, die jeden davon betreffen können.",
+  "Other hosts in the text ({count})": "Andere Hosts im Text ({count})",
+  "The text still has the placeholder {placeholder}.": "Der Text enthält noch den Platzhalter {placeholder}.",
+  "The text was not checked for its meaning. Read it before you create the task.": "Der Text wurde nicht auf seine Bedeutung geprüft. Lesen Sie ihn, bevor Sie die Aufgabe erstellen.",
+  "The text was not checked for its meaning. Read it before you start the task.": "Der Text wurde nicht auf seine Bedeutung geprüft. Lesen Sie ihn, bevor Sie die Aufgabe starten.",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "Um den Rest freizugeben, beenden oder löschen Sie eine solche Aufgabe, oder tragen Sie ihre Hosts von Hand in ihren Scope ein. Ein bestätigtes Ziel ist kein Scope.",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "Arbeit, die vielleicht einen Host nennt, den ARTEX nicht lesen kann. Erledigt, wenn der Name korrigiert oder entfernt ist; bei einer Aufgabe, die auf ihr Ziel wartet, auch durch einen von einer Person gesetzten Scope oder wenn sie endet"
 }

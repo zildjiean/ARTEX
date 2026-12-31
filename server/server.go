@@ -2468,8 +2468,7 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
-	// A task without a target waits for a person, unless start_without_target is set
-	// or the goal has the marker [targetless].
+	// A task without target waits for a person, unless start_without_target is set.
 	startOptions
 }
 
@@ -2644,7 +2643,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, taskText(req.Name, req.Description, req.Goal), plan, seedFirstIntent, skipGoals, orUnknown(s.approver(r)))
-	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+	out := struct {
+		TaskDTO
+		TargetChoice map[string]any `json:"target_choice,omitempty"` // of a task that waits, like GET /api/tasks/{id}/target
+	}{TaskDTO: taskDTO(t, s.resolvedTaskStatus(t))}
+	if plan.waits() {
+		out.TargetChoice = plan.answer()
+	}
+	writeJSON(w, 201, out)
 }
 
 func (s *Server) validateTaskProfileIDs(ids []int64) error {
@@ -6170,7 +6176,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			mainDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
 			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, mainDir)
 			// Tag the turn for the target gate: the task, the "mainagent" lane and the approval scope.
-			gctx := intercept.WithTaskContext(ctx, t.ID, "mainagent", func(a db.Activity) {
+			gctx := intercept.WithTaskContext(ctx, t.ID, intercept.TaskChatAgent, func(a db.Activity) {
 				a.Worker = "mainagent"
 				emit(a)
 			})

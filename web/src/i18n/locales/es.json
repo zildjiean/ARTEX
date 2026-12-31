@@ -3393,7 +3393,6 @@
   "about {duration} of work": "unos {duration} de trabajo",
   "{requests} requests on {hosts} hosts are past the limit and held only by what is named here. They will be deleted once all of it is settled:": "{requests} solicitudes en {hosts} hosts han superado el límite y solo las retiene lo que se nombra aquí. Se eliminarán en cuanto todo ello esté resuelto:",
   "Unfinished tasks without a scope set by a person. Settled by such a scope, or when they end": "Tareas sin terminar sin un alcance definido por una persona. Se resuelve con un alcance así o cuando terminan",
-  "Work that names a host ARTEX cannot read. Settled when the name is corrected or removed": "Trabajo que nombra un host que ARTEX no puede leer. Se resuelve cuando se corrige o se quita el nombre",
   "Findings without bound traffic that lead to no recorded host. Closing one is not enough: bind its traffic, or choose “Allow deletion” in the table of the dry run": "Hallazgos sin tráfico vinculado que no conducen a ningún host registrado. Cerrar uno no basta: vincule su tráfico o elija «Permitir la eliminación» en la tabla de la simulación",
   "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.": "Añada un alcance a mano en Resumen, espere a que termine la tarea o elimínela. Una palabra clave no basta. Un alcance o una regla de empresa que introdujo un agente, y una regla de empresa anterior a esta versión, cuentan cuando usted mismo añade lo mismo.",
   "View default": "Ver valor predeterminado",
@@ -3440,5 +3439,16 @@
   "Name the target": "Indicar el objetivo",
   "The target of the text is filled in for you. Check it, then start.": "El objetivo del texto ya está rellenado. Compruébelo y luego inicie.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "incompleto: {count} hosts que superan el plazo se conservan por tareas sin terminar",
-  "Held up by the tasks:": "Retenido por las tareas:"
+  "Held up by the tasks:": "Retenido por las tareas:",
+  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} está en el marcador {placeholder}. Ponga el objetivo en su lugar, sin las palabras de alrededor.",
+  "A line of the text that names {target} has a restriction.": "Una línea del texto que nombra {target} contiene una restricción.",
+  "Goals or constraints were added while the task waited.": "Se añadieron objetivos o restricciones mientras la tarea esperaba.",
+  "The text seems to exclude all of them.": "El texto parece excluirlos a todos.",
+  "The text has restrictions, which may be about any of them.": "El texto contiene restricciones que pueden referirse a cualquiera de ellos.",
+  "Other hosts in the text ({count})": "Otros hosts del texto ({count})",
+  "The text still has the placeholder {placeholder}.": "El texto aún contiene el marcador {placeholder}.",
+  "The text was not checked for its meaning. Read it before you create the task.": "No se ha comprobado el significado del texto. Léalo antes de crear la tarea.",
+  "The text was not checked for its meaning. Read it before you start the task.": "No se ha comprobado el significado del texto. Léalo antes de iniciar la tarea.",
+  "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.": "Para liberar el resto, termine o elimine esa tarea, o añada sus hosts a su alcance a mano. Un objetivo confirmado no es un alcance.",
+  "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends": "Trabajo que puede nombrar un host que ARTEX no puede leer. Se resuelve cuando el nombre se corrige o se elimina; en una tarea que espera su objetivo, también con un alcance fijado por una persona o cuando termina"
 }

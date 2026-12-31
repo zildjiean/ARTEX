@@ -1,5 +1,13 @@
 import { ApiError, responseError } from "@/lib/api-fetch";
-import { confirmText, noTargetText, refusalText, targetRefusal, targetView } from "@/lib/task-target";
+import {
+  commonMark,
+  confirmText,
+  noTargetText,
+  refusalText,
+  suggestionMark,
+  targetRefusal,
+  targetView,
+} from "@/lib/task-target";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -114,4 +122,33 @@ test("a typed target: accepted, to be confirmed, or refused for good", () => {
   assert.match(confirmText(typed, confirm.reasons), /restrictions, which may be about docs\.example\.org/);
   const blocked = { ...refusal, code: "target_blocked", reasons: [] };
   assert.equal(targetView(typed, { preview: null, refusal: blocked }).problem, blocked);
+});
+
+test("a mark that all hosts have stands once above them", () => {
+  const restricted = { target: shop, restricted: true };
+  const excluded = { target: "https://docs.example.org", restricted: true, excluded: true };
+  assert.deepEqual(
+    [suggestionMark(restricted), suggestionMark(excluded), suggestionMark({ target: shop })],
+    ["restricted", "excluded", ""],
+  );
+  assert.equal(commonMark([restricted, restricted]), "restricted");
+  assert.equal(commonMark([excluded, excluded]), "excluded");
+  assert.equal(commonMark([restricted, excluded]), "");
+  assert.equal(commonMark([restricted]), "", "one host keeps its own mark");
+  assert.equal(commonMark([]), "");
+});
+
+test("the example of a template is refused for good, and the new reasons have words", async () => {
+  const placeholder = "<TARGET URL, for example https://www.example.com>";
+  const target = "https://www.example.com";
+  const refusal = targetRefusal(await answer(409, { error: "x", code: "target_placeholder", target, placeholder }));
+  assert.equal(
+    refusalText(refusal),
+    `${target} stands in the placeholder ${placeholder}. Put the target in its place, without the words around it.`,
+  );
+  assert.equal(targetView(target, { preview: null, refusal }).problem, refusal);
+  assert.equal(
+    confirmText("a.example.com", ["restricted_line", "later_note"]),
+    "A line of the text that names a.example.com has a restriction. Goals or constraints were added while the task waited.",
+  );
 });

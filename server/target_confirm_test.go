@@ -1,17 +1,13 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
 )
 
 const proofs = "\n\nReport every finding with a proof that the developers of the shop can repeat, and say how to repair it."
@@ -33,14 +29,15 @@ func TestShownTargetIsConfirmedByTheStart(t *testing.T) {
 	for _, c := range []struct {
 		name, description, goal, lines string
 		fill                           string
-		reasons                        string // of the second confirmation
+		reasons                        string // of the second confirmation; of picking the shop when nothing is filled in
 	}{
 		{"one host", "Shop", "Find vulnerabilities in {S}.", "", shopURL, "[]"},
-		{"a restriction", "Shop", "ทดสอบ {S} ห้ามลบข้อมูล", "ทดสอบ {S} ห้ามลบข้อมูล", shopURL, "[]"},
-		{"a note that is about nothing named", "Shop", "Target: {S}\n\nThis is cancelled.\n\nOut of scope: {D}", "This is cancelled.|Out of scope: {D}|Target: {S}", "", "[]"},
+		{"a restriction", "Shop", "ทดสอบ {S} ห้ามลบข้อมูล", "ทดสอบ {S} ห้ามลบข้อมูล", "", "[restricted_line]"},
+		{"a restriction elsewhere", "Shop", "ทดสอบ {S}\n\nห้ามลบข้อมูล", "ห้ามลบข้อมูล", shopURL, "[]"},
+		{"a note that is about nothing named", "Shop", "Target: {S}\n\nThis is cancelled.\n\nOut of scope: {D}", "This is cancelled.|Out of scope: {D}|Target: {S}", "", "[excluded]"},
 		{"a refusal in another field", "Target: {S}\nOut of scope: {D}", "This is cancelled.", "Out of scope: {D}|This is cancelled.", shopURL, "[]"},
 		{"a range in a form that no list has", "Shop", "Target: 10.0.0.5\nExclusions: 10.0.0.1 -- 10.0.0.9", "Exclusions: 10.0.0.1 -- 10.0.0.9", "http://10.0.0.5", "[]"},
-		{"excluded", "Shop", "ห้ามทดสอบ {S}", "ห้ามทดสอบ {S}", shopURL, "[excluded]"},
+		{"excluded", "Shop", "ห้ามทดสอบ {S}", "ห้ามทดสอบ {S}", "", "[excluded]"},
 		{"refused in another field", "Target: {S}", "do not test", "do not test", shopURL, "[excluded]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,10 +51,19 @@ func TestShownTargetIsConfirmedByTheStart(t *testing.T) {
 			if code != 200 || out["fill"] != c.fill || strings.Join(lines, "|") != fill(c.lines) || c.fill != "" && fmt.Sprint(out["reasons"]) != c.reasons {
 				t.Fatalf("preview: %d %v", code, out)
 			}
-			if c.fill == "" {
-				return
+			target := c.fill
+			if target == "" { // the person picks it
+				target = shopURL
+				fields["target"] = target
+				if code, out = p.post(t, "/api/tasks/target-preview", fields); code != 409 || fmt.Sprint(out["reasons"]) != c.reasons {
+					t.Fatalf("picked: %d %v", code, out)
+				}
+				lines = nil
+				for _, line := range out["lines"].([]any) {
+					lines = append(lines, line.(string))
+				}
 			}
-			fields["target"], fields["target_shown"] = c.fill, out["target_shown"]
+			fields["target"], fields["target_shown"] = target, out["target_shown"]
 			goal := fields["goal"]
 			fields["goal"] = goal.(string) + " Use " + docsURL + "."
 			if code, out := p.post(t, "/api/tasks", fields); code != 409 || out["code"] != "target_changed" {
@@ -76,11 +82,11 @@ func TestShownTargetIsConfirmedByTheStart(t *testing.T) {
 				fields["confirm_target"] = true
 			}
 			task, out := p.create(t, fields)
-			if out["awaiting_target"] == true || traces(t, p.m.pg, task.ID, hostOf(c.fill), "assets") == 0 || traces(t, p.m.pg, task.ID, "docs.example.org", "assets") != 0 {
+			if out["awaiting_target"] == true || traces(t, p.m.pg, task.ID, hostOf(target), "assets") == 0 || traces(t, p.m.pg, task.ID, "docs.example.org", "assets") != 0 {
 				t.Fatalf("created: %v", out)
 			}
 			log := p.activity(t, task)
-			if !strings.Contains(log, "Target "+c.fill+" chosen by ") || len(lines) > 0 && !strings.Contains(log, "shown") || strings.Contains(log, "not shown") {
+			if !strings.Contains(log, "Target "+target+" chosen by ") || len(lines) > 0 && !strings.Contains(log, "shown") || strings.Contains(log, "not shown") {
 				t.Fatalf("activity: %s", log)
 			}
 			for _, line := range lines {
@@ -109,9 +115,9 @@ func TestClearedTargetWaits(t *testing.T) {
 	}
 }
 
-// Without the form a task starts by itself only when all fields together name one host and
-// refuse nothing. A target in the request is taken, with the flag where a person would be
-// asked again.
+// Without the form no text starts a task, also not one that names one host and refuses it in
+// words that no list has. A target in the request is taken, with the flag where a person
+// would be asked again.
 func TestStartWithoutTheForm(t *testing.T) {
 	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
 	for _, c := range []struct{ name, description, goal string }{
@@ -128,6 +134,11 @@ func TestStartWithoutTheForm(t *testing.T) {
 		{"", "Shop", "Target: 10.0.0.5, not 10.0.0.1 and up"},
 		{"", "Shop", "Target: {S}\nExclusions: any host below example.com"},
 		{"", "Shop", "Targets: {D}, {S}"},
+		{"", "Shop", "Target: {S}"},
+		{"", "Shop", "Target: {S}\nThe permission has expired."},
+		{"", "Shop", "เป้าหมาย: {S}\nหมดสัญญาแล้ว"},
+		{"", "Shop", "ทดสอบ {S} รออนุมัติจากลูกค้า"},
+		{"", "Shop", "[targetless] Test {S}"},
 	} {
 		task, out := p.create(t, map[string]any{"name": c.name, "description": fill(c.description), "goal": fill(c.goal) + proofs})
 		if out["awaiting_target"] != true || traces(t, p.m.pg, task.ID, "example", "assets") != 0 {
@@ -144,8 +155,8 @@ func TestStartWithoutTheForm(t *testing.T) {
 	}
 }
 
-// A linked task gives its root when the new text speaks of no other host and refuses nothing.
-func TestSourceTaskGivesItsTarget(t *testing.T) {
+// A linked task waits, and the page offers the target of its source.
+func TestSourceTaskOffersItsTarget(t *testing.T) {
 	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
 	source := func(host string) string {
 		task, _ := p.create(t, map[string]any{"goal": "Targets: shop.example.com, docs.example.org" + proofs, "target": host})
@@ -155,108 +166,85 @@ func TestSourceTaskGivesItsTarget(t *testing.T) {
 	for _, c := range []struct {
 		name, goal string
 		sources    []string
-		root, fill string
+		fill       string
 	}{
-		{"no host", noTargetGoal, []string{shop}, "shop.example.com", ""},
-		{"the same host", "Look at shop.example.com again." + proofs, []string{shop}, "shop.example.com", ""},
-		{"another host", "Look at docs.example.org." + proofs, []string{shop}, "", docsURL},
-		{"a refusal", noTargetGoal + " No DoS.", []string{shop}, "", shopURL},
-		{"two sources", noTargetGoal, []string{shop, docs}, "", ""},
+		{"no host", noTargetGoal, []string{shop}, shopURL},
+		{"the same host", "Look at shop.example.com again." + proofs, []string{shop}, shopURL},
+		{"another host", "Look at docs.example.org." + proofs, []string{shop}, docsURL},
+		{"a refusal", noTargetGoal + " No DoS.", []string{shop}, shopURL},
+		{"two sources", noTargetGoal, []string{shop, docs}, ""},
 	} {
 		fields := map[string]any{"goal": c.goal, "source_task_ids": c.sources}
 		_, preview := p.post(t, "/api/tasks/target-preview", fields)
 		task, out := p.create(t, fields)
-		if (out["awaiting_target"] == true) != (c.root == "") || c.root != "" && traces(t, p.m.pg, task.ID, c.root, "assets") == 0 || c.root == "" && preview["fill"] != c.fill {
-			t.Errorf("%s: %v, preview %v", c.name, out, preview)
-		}
-		if c.root != "" && !strings.Contains(p.activity(t, task), "No person confirmed it") {
-			t.Errorf("%s: activity %s", c.name, p.activity(t, task))
+		_, waiting := p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+		if out["awaiting_target"] != true || traces(t, p.m.pg, task.ID, "example", "assets") != 0 || preview["fill"] != c.fill || waiting["fill"] != c.fill {
+			t.Errorf("%s: %v, preview %v, page %v", c.name, out, preview, waiting)
 		}
 	}
 }
 
-// An agent cannot confirm a target. Its task starts on the target or in the scope that a
-// person confirmed for the task of the agent, and waits in every other case.
-func TestSpawnedTaskStaysInsideTheConfirmation(t *testing.T) {
-	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
-	spawn := func(parent *Task, fields map[string]any) (*Task, string) {
-		t.Helper()
-		ctx := t.Context()
-		if parent != nil {
-			ctx = intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), parent.ID, "planner", nil), parent.targetScope(time.Minute))
-		}
-		args := map[string]any{"description": "Part of the test"}
-		for k, v := range fields {
-			args[k] = v
-		}
-		raw, _ := json.Marshal(args)
-		res, err := p.s.toolSpawnTask().Call(ctx, raw, nil)
-		if err != nil || res.IsError {
-			t.Fatalf("%v: %v %s", fields, err, res.Flatten())
-		}
-		id, _, _ := strings.Cut(strings.TrimPrefix(res.Flatten(), "task created: "), "\n")
-		n, _ := strconv.ParseInt(id, 10, 64)
-		p.tasks = append(p.tasks, n)
-		task, ok := p.m.Task(id)
-		if !ok {
-			t.Fatalf("no task: %s", res.Flatten())
-		}
-		return task, res.Flatten()
+// What a person adds while the task waits is part of its text: it changes the mark, stands
+// first among the lines, and asks for the second confirmation, also in words that no list has.
+func TestNoteOfAWaitingTaskIsShown(t *testing.T) {
+	for _, c := range []struct{ kind, text, reasons string }{
+		{"constraint", "Do not test shop.example.com, it is out of scope.", "[excluded later_note]"},
+		{"constraint", "The contract for the shop has ended.", "[later_note]"},
+		{"goal", "หมดสัญญาแล้ว", "[later_note]"},
+	} {
+		t.Run(c.text, func(t *testing.T) {
+			p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, "")) // no task of it has asked the model yet
+			task, _ := p.create(t, map[string]any{"goal": "Find vulnerabilities in " + shopURL + "." + proofs})
+			_, before := p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+			if before["fill"] != shopURL || fmt.Sprint(before["reasons"]) != "[]" {
+				t.Fatalf("before: %v", before)
+			}
+			var err error
+			if c.kind == "goal" {
+				_, err = task.Store.AddNode(db.KindGoal, map[string]any{"text": c.text}, 0, "open", "human", nil)
+			} else {
+				_, err = task.Store.AddConstraint("deny", c.text, "human")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := map[string]any{"target": shopURL, "target_shown": before["target_shown"], "confirm_target": true}
+			if code, out := p.post(t, "/api/tasks/"+task.ID+"/target", body); code != 409 || out["code"] != "target_changed" {
+				t.Fatalf("%s: the old mark: %d %v", c.text, code, out)
+			}
+			body = map[string]any{"target": shopURL}
+			code, out := p.post(t, "/api/tasks/"+task.ID+"/target", body)
+			if lines, _ := out["lines"].([]any); code != 409 || out["code"] != "target_confirm" || fmt.Sprint(out["reasons"]) != c.reasons || len(lines) == 0 || lines[0] != c.text {
+				t.Fatalf("%s: %d %v", c.text, code, out)
+			}
+			p.silent(t, task.ID, c.text)
+			body["target_shown"], body["confirm_target"] = out["target_shown"], true
+			if code, out := p.post(t, "/api/tasks/"+task.ID+"/target", body); code != 200 {
+				t.Fatalf("%s, confirmed: %d %v", c.text, code, out)
+			}
+		})
 	}
-	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	company, _, _, _, _, err := p.m.pg.Companies().CreateCompanyWithScope("Spawn-"+suffix, "", []db.ScopeInput{{Kind: "domain", Value: "example.com"}}, "test", true)
+}
+
+// The host of an LLM profile is no target, whether the task uses it now or can change to it.
+func TestHostOfAnLLMProfileIsNoTarget(t *testing.T) {
+	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
+	id, err := p.m.pg.SaveProfile(&db.LLMProfile{Name: "other-gateway", Format: "openai", Model: "m", BaseURL: "https://LLM.example.com:8443/v1", APIKey: "test-key"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		dropRow(t, func(d *db.DB) error { _, err := d.Exec(`DELETE FROM companies WHERE id=$1`, company); return err })
-	})
-	confirmed, _ := p.create(t, map[string]any{"target": shopURL})
-	byText, _ := p.create(t, map[string]any{"goal": "Find vulnerabilities in " + shopURL + "." + proofs})
-	inScope, out := p.create(t, map[string]any{"goal": "Find vulnerabilities in " + shopURL + ". Never test docs.example.com." + proofs, "target": shopURL, "confirm_target": true, "company_ids": []int64{company}})
-	if out["awaiting_target"] == true || byText.awaitsTarget() {
-		t.Fatalf("the parents wait: %v", out)
-	}
-	const other = "Look at http://192.0.2.7 for the same hole."
-	for _, c := range []struct {
-		name   string
-		parent *Task
-		fields map[string]any
-		root   string // "" = it waits
-	}{
-		{"no host", confirmed, map[string]any{"goal": noTargetGoal}, "shop.example.com"},
-		{"the target", confirmed, map[string]any{"goal": "Look for SQL injection in https://shop.example.com/login."}, "shop.example.com"},
-		{"another host", confirmed, map[string]any{"goal": other}, ""},
-		{"two hosts", confirmed, map[string]any{"goal": "Compare shop.example.com and api.example.com."}, ""},
-		{"a refusal", confirmed, map[string]any{"goal": "Test shop.example.com, but no brute force."}, ""},
-		{"the marker", confirmed, map[string]any{"goal": "[targetless] " + other}, ""},
-		{"start_without_target", confirmed, map[string]any{"goal": other, "start_without_target": true}, ""},
-		{"a confirmation of the agent", confirmed, map[string]any{"goal": other, "target": "http://192.0.2.7", "confirm_target": true}, ""},
-		{"the parent took its host from the text", byText, map[string]any{"goal": "Look for SQL injection in https://shop.example.com/login."}, ""},
-		{"the parent took its host from the text, no host", byText, map[string]any{"goal": noTargetGoal}, ""},
-		{"in the scope", inScope, map[string]any{"goal": "Look at https://api.example.com for the same hole."}, "api.example.com"},
-		{"in the scope, but excluded in the text of the parent", inScope, map[string]any{"goal": "Look at https://docs.example.com for the same hole."}, ""},
-		{"outside the scope", inScope, map[string]any{"goal": other}, ""},
-		{"a chat", nil, map[string]any{"goal": "Look for SQL injection in https://shop.example.com/login."}, ""},
-		{"a chat that names a parent", nil, map[string]any{"goal": noTargetGoal, "parent_ref": confirmed.ID, "source_task_ids": []string{confirmed.ID}}, ""},
-	} {
-		task, answer := spawn(c.parent, c.fields)
-		if c.root == "" {
-			if !task.awaitsTarget() || !strings.Contains(answer, "It does not run yet.") || traces(t, p.m.pg, task.ID, "", "assets") != 0 {
-				t.Errorf("%s: starts: %s", c.name, answer)
-			}
-			continue
-		}
-		if task.awaitsTarget() || traces(t, p.m.pg, task.ID, c.root, "assets") == 0 || !strings.Contains(p.activity(t, task), "inside what a person confirmed") {
-			t.Errorf("%s: %s, activity %s", c.name, answer, p.activity(t, task))
+	t.Cleanup(func() { dropRow(t, func(d *db.DB) error { return d.DeleteProfile(id) }) })
+	for _, target := range []string{"llm.example.com", "https://llm.example.com./v1", "http://127.0.0.1:9"} {
+		code, out := p.post(t, "/api/tasks", map[string]any{"description": "Shop", "goal": noTargetGoal, "target": target, "confirm_target": true})
+		if code != 409 || out["code"] != "target_gateway" {
+			t.Errorf("%s: %d %v", target, code, out)
 		}
 	}
-	// The task of an agent hands on what the person confirmed, no more.
-	child, _ := spawn(confirmed, map[string]any{"goal": noTargetGoal})
-	if grandchild, answer := spawn(child, map[string]any{"goal": noTargetGoal}); grandchild.awaitsTarget() || traces(t, p.m.pg, grandchild.ID, "shop.example.com", "assets") == 0 {
-		t.Errorf("a task of the child: %s", answer)
+	task, out := p.create(t, map[string]any{"goal": "Targets: llm.example.com, shop.example.com" + proofs})
+	if choice, _ := out["target_choice"].(map[string]any); !task.awaitsTarget() || strings.Contains(fmt.Sprint(choice["suggestions"]), "llm.example.com") {
+		t.Errorf("offers the gateway: %v", out)
 	}
-	if schema, _ := json.Marshal(p.s.toolSpawnTask().InputSchema()); slices.ContainsFunc([]string{"start_without_target", "confirm_target"}, func(s string) bool { return strings.Contains(string(schema), s) }) {
-		t.Errorf("the tool offers a confirmation to the agent: %s", schema)
+	if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"https://llm.example.com","confirm_target":true}`); code != 409 || out["code"] != "target_gateway" {
+		t.Errorf("the waiting task: %d %v", code, out)
 	}
 }

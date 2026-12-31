@@ -67,7 +67,7 @@ func TestStartRootTexts(t *testing.T) {
 	}
 }
 
-// The clear cases: the panel takes the root by itself.
+// The clear cases: the form fills the target in.
 func TestClearTargetIsTheRoot(t *testing.T) {
 	for _, text := range []string{
 		"{S}", "shop.example.com", "Test {S}", "Find SQL injection in {S}", "ช่วยทดสอบเว็บ {S} ให้หน่อย", "请测试 {S} 的登录",
@@ -126,7 +126,7 @@ func TestTemplateGoalKeepsItsTarget(t *testing.T) {
 	for addr, want := range map[string]string{
 		"https://www.shop.example.com/": "https://www.shop.example.com:443", "https://shop.example.com": "https://shop.example.com:443", "https://shop.example.com:8443/": "https://shop.example.com:8443",
 		"http://shop.example.com/app/login.php?x=1": "http://shop.example.com:80", "https://192.0.2.10/": "https://192.0.2.10:443", "www.shop.example.com": "https://www.shop.example.com:443",
-		"<https://www.shop.example.com/>": "https://www.shop.example.com:443", "<TARGET URL เต็ม เช่น https://www.shop.example.com/>": "https://www.shop.example.com:443",
+		"<https://www.shop.example.com/>":                                "https://www.shop.example.com:443",
 		"[https://www.shop.example.com/](https://www.shop.example.com/)": "https://www.shop.example.com:443", "`https://www.shop.example.com/`": "https://www.shop.example.com:443",
 		"[https://a.example.com/](https://b.example.com/)":  "",
 		"https://a.example.com/ และ https://b.example.com/": "", "https://a.example.com/, https://b.example.com/": "", // the person picks one
@@ -140,7 +140,7 @@ func TestTemplateGoalKeepsItsTarget(t *testing.T) {
 				if got := rootOf(text); got != want {
 					t.Errorf("%q in %.40q: root %q, want %q", addr, head, got, want)
 				}
-				if p := (&Server{}).readStart(startInput{text: text}); want != "" && p.fill != "" {
+				if p := (&Server{}).suggest(startInput{text: text}); want != "" && p.fill != "" {
 					if _, err := (&Server{}).check(startInput{text: text}, startOptions{Target: p.fill, preview: true}); err != nil {
 						t.Errorf("%q in %.40q: \"Create\" is not enough: %v", addr, head, err)
 					}
@@ -170,7 +170,7 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 		"Target: {D}, mail.example.org are out of scope": "-docs -mail",
 		"เป้าหมาย: {D} งดทดสอบ\nเป้าหมาย: {S}\n{S} หยุดก่อน": "-docs -shop",
 		"{D} is out of scope":                                                           "-docs",
-		"Do not test {D}/login":                                                         "=-docs",
+		"Do not test {D}/login":                                                         "-docs",
 		"Target: {D}\nThis one is out of scope.":                                        "-docs",
 		"Scope:\n- {D} (removed from scope)\n- {S}":                                     "-shop -docs",
 		"Target: {S}. Out of scope: {D}":                                                "-shop -docs",
@@ -305,8 +305,9 @@ func TestRestrictedSigns(t *testing.T) {
 // host in the text, or another sign, they change nothing.
 func TestHarmlessWords(t *testing.T) {
 	for text, want := range map[string]string{
-		"Test {S} without login": shopURL + ":443", "Test {S}/shop without valid credentials": shopURL + ":443", "Test {S} (no rate limit)": shopURL + ":443",
-		"Test {S}, no rate limiting": shopURL + ":443", "Test {S} with exceptional care": shopURL + ":443",
+		"Test {S}.\nWithout login": shopURL + ":443", "Test {S}/shop.\nWithout valid credentials": shopURL + ":443", "Test {S}\n(no rate limit)": shopURL + ":443",
+		"Target: {S}, no rate limiting": shopURL + ":443", "Test {S} with exceptional care": shopURL + ":443",
+		"Test {S} without login": "", "Test {S} (no rate limit)": "", // a sign of a refusal in the line of the only host
 		"Test {S} without login. {D} had its turn": "", "Test {S} without touching {D}": "", "Leave {D} without login": "", "Test all without login. Give {D} a miss": "",
 		"{D} without login is an exception": "", "All sites except {D} without login": "", "Not {D} without login": "",
 	} {
@@ -327,19 +328,22 @@ func TestStartTextIsRobust(t *testing.T) {
 	}
 }
 
-// The only host of a text is always filled in. Whether the text excludes it decides about
-// the second confirmation.
+// The only host of a text is filled in, unless its line refuses something and no label names
+// it. Whether the text excludes it decides about the second confirmation.
 func TestOnlyHostIsFilledIn(t *testing.T) {
 	for text, excluded := range map[string]bool{
 		"ทดสอบ {S} ห้ามลบข้อมูล": false, "ทดสอบ {S} ห้ามทำให้ระบบล่ม": false, "ทดสอบ {S} ไม่มีบัญชีทดสอบ": false, "ทดสอบ {S} ห้ามส่งอีเมลหรือ SMS": false,
-		"Test {S}. Do not disrupt the service.": false, "Test {S}, be careful not to break anything": false, "Do a non-destructive pentest of {S}.": false,
+		"Test {S}. Do not disrupt the service.": false, "Test {S}.\nDo not disrupt the service.": false, "Test {S}, be careful not to break anything": false, "Do a non-destructive pentest of {S}.": false,
 		"Do not test {S}": true, "Don't touch {S}": true, "{S} must not be scanned": true, "ห้ามทดสอบ {S}": true, "อย่ายุ่งกับ {S}": true, "ยกเว้น {S}": true, "不要测试 {S}": true,
 		"{S} is out of scope": true, "Target: {S} (cancelled)": true, "Target: {S} - no": true, "Target: {S}\nThis one: never": true, "Target: {S} ❌": true,
 		"Target: {S}\n\n\fdo not test": true, "This is cancelled.\n\n\fTarget: {S}": true,
 	} {
-		r := readText(fill(text), nil)
-		if got := r.excludes("shop.example.com", nil); got != excluded || r.shown(nil) != shopURL {
-			t.Errorf("%q: excluded %v, want %v; fills %q", text, got, excluded, r.shown(nil))
+		r, want := readText(fill(text), nil), ""
+		if strings.Contains(text, "Target:") || strings.Contains(text, "\n") {
+			want = shopURL
+		}
+		if got := r.excludes("shop.example.com", nil); got != excluded || r.shown(nil) != want {
+			t.Errorf("%q: excluded %v, want %v; fills %q, want %q", text, got, excluded, r.shown(nil), want)
 		}
 		if found := r.found(); len(found) != 1 || !found[0].Restricted || found[0].Excluded != excluded {
 			t.Errorf("%q: offers %v", text, found)
