@@ -10,48 +10,61 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
 import {
+  confirmText,
   noTargetText,
   refusalText,
-  restrictionText,
+  type TargetAnswer,
   type TargetPreview,
-  type TargetRefusal,
   type TargetSuggestion,
+  type TargetView,
   targetRefusal,
+  targetView,
 } from "@/lib/task-target";
 import { cn } from "@/lib/utils";
 
 const PREVIEW_DELAY_MS = 400;
 
-export type TargetPreviewInput = Parameters<typeof api.previewTaskTarget>[0];
+// ofText is the last answer about the text: it has the hosts to pick from.
+type CheckState = TargetAnswer & { key: string; error: string; ofText: TargetPreview | null };
 
-// typed: the answer is about a target in the field, not about the text.
-type PreviewState = { key: string; typed: boolean; preview: TargetPreview | null; refusal: TargetRefusal | null };
+const NOT_ASKED: CheckState = { key: "", preview: null, refusal: null, error: "", ofText: null };
 
-const NO_PREVIEW: PreviewState = { key: "", typed: false, preview: null, refusal: null };
+export type TargetCheck = TargetView & {
+  ofText: TargetPreview | null;
+  pending: boolean; // the answer about the current input is not here yet
+  error: string; // the server could not be asked: nobody has seen what the task would start on
+  retry: () => void;
+};
 
-// useTargetPreview asks the server what a task with this text and these rules would start
-// with. pending: the answer for the current input is not here yet. A failed request leaves
-// both answers empty; creating the task applies the same rules.
-export function useTargetPreview(input: TargetPreviewInput | null) {
+// useTargetCheck asks the server for the target to show, or about the one in the field.
+// input.target is null as long as nobody touched the field. ask has to be the same function
+// in every call.
+export function useTargetCheck<T extends { target: string | null }>(
+  input: T | null,
+  ask: (input: T, signal: AbortSignal) => Promise<TargetPreview>,
+): TargetCheck {
   const key = input ? JSON.stringify(input) : "";
-  const [state, setState] = React.useState<PreviewState>(NO_PREVIEW);
+  const [state, setState] = React.useState<CheckState>(NOT_ASKED);
   React.useEffect(() => {
     if (!key) {
-      setState(NO_PREVIEW);
+      setState(NOT_ASKED);
       return;
     }
+    if (key === state.key) return;
     const ctl = new AbortController();
-    const asked = JSON.parse(key) as TargetPreviewInput;
-    const typed = Boolean(asked.target);
+    const asked = JSON.parse(key) as T;
+    const done = (answer: Partial<CheckState>) => {
+      if (!ctl.signal.aborted) {
+        setState((last) => ({ key, preview: null, refusal: null, error: "", ofText: last.ofText, ...answer }));
+      }
+    };
     const timer = setTimeout(() => {
-      api.previewTaskTarget(asked, ctl.signal).then(
-        (preview) => {
-          if (!ctl.signal.aborted) setState({ key, typed, preview, refusal: null });
-        },
+      ask(asked, ctl.signal).then(
+        (preview) => done(asked.target ? { preview } : { preview, ofText: preview }),
         (error) => {
-          if (!ctl.signal.aborted) setState({ key, typed, preview: null, refusal: targetRefusal(error) });
+          const refusal = targetRefusal(error);
+          done(refusal ? { refusal } : { error: (error as Error).message || t("unknown error") });
         },
       );
     }, PREVIEW_DELAY_MS);
@@ -59,12 +72,23 @@ export function useTargetPreview(input: TargetPreviewInput | null) {
       ctl.abort();
       clearTimeout(timer);
     };
-  }, [key]);
-  return { preview: state.preview, refusal: state.refusal, typed: state.typed, pending: key !== state.key };
+  }, [key, state.key, ask]);
+  return {
+    ...targetView(input?.target ?? null, state),
+    ofText: state.ofText,
+    pending: key !== state.key,
+    error: state.error,
+    retry: () => setState((last) => ({ ...last, key: "" })),
+  };
+}
+
+// targetIsReady reports whether the start may go out with what the person sees.
+export function targetIsReady(check: TargetCheck, confirmed: boolean): boolean {
+  return !check.pending && check.error === "" && check.problem === null && (check.reasons.length === 0 || confirmed);
 }
 
 // REFUSAL_TEXT keeps the contrast of 4.5:1 on the amber boxes; text-destructive does not.
-export const REFUSAL_TEXT = "text-red-800 dark:text-red-300";
+const REFUSAL_TEXT = "text-red-800 dark:text-red-300";
 
 // TargetSuggestions offers the hosts that the text names. A click only fills the field.
 export function TargetSuggestions({
@@ -79,11 +103,13 @@ export function TargetSuggestions({
   onPick: (target: string) => void;
 }) {
   const id = React.useId();
-  if (suggestions.length === 0) return null;
+  if (suggestions.length === 0 || (suggestions.length === 1 && suggestions[0].target === picked)) return null;
   return (
     <div className="grid gap-1.5">
       <p id={id} className="font-medium text-xs">
-        {suggestions.length === 1 ? t("Is this the target?") : t("Is one of these the target?")}
+        {suggestions.length === 1
+          ? t("Is this the target?")
+          : t("Hosts in the text. Click the one that is the target.")}
       </p>
       <ul aria-labelledby={id} className="flex flex-wrap gap-1.5">
         {suggestions.map(({ target, restricted, excluded }) => (
@@ -92,15 +118,15 @@ export function TargetSuggestions({
               type="button"
               size="sm"
               variant="outline"
-              className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-start text-foreground"
+              className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-2 gap-y-0 whitespace-normal py-1 text-start text-foreground aria-pressed:border-foreground"
               aria-pressed={picked === target}
               disabled={disabled}
               onClick={() => onPick(target)}
             >
               <code className="break-all font-mono text-xs">{target}</code>
-              {restricted && (
+              {(excluded || restricted) && (
                 <span className={cn("text-xs", REFUSAL_TEXT)}>
-                  {excluded ? t("excluded in the text") : t("restriction near it in the text")}
+                  {excluded ? t("excluded in the text") : t("the text has restrictions")}
                 </span>
               )}
             </Button>
@@ -111,108 +137,161 @@ export function TargetSuggestions({
   );
 }
 
-export type TaskTargetChoice = { target: string; confirmTarget: boolean; startWithoutTarget: boolean };
+// TargetNotes shows what a person has to compare the target with, and what stands against it.
+export function TargetNotes({ id, check }: { id: string; check: TargetCheck }) {
+  const { target, lines, moreLines, reasons, problem } = check;
+  return (
+    <>
+      {lines.length > 0 && (
+        <div className="grid gap-1.5">
+          <p id={`${id}-lines`} className="font-medium text-xs">
+            {t("Compare the target with these lines of the text:")}
+          </p>
+          <section
+            aria-labelledby={`${id}-lines`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard has to reach the end of a long list
+            tabIndex={0}
+            className="max-h-40 overflow-y-auto rounded-md border bg-background px-3 py-2 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ul className="grid list-disc gap-1 ps-4 text-xs">
+              {lines.map((line, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a text can hold the same line twice
+                <li key={i} className="break-words">
+                  {line}
+                </li>
+              ))}
+            </ul>
+            {moreLines > 0 && (
+              <p className="mt-1 text-muted-foreground text-xs">
+                {t("{count} more lines are not shown. Read the text of the task.", { count: moreLines })}
+              </p>
+            )}
+          </section>
+        </div>
+      )}
+      <p id={`${id}-refusal`} role="alert" className={cn("break-words text-xs empty:hidden", REFUSAL_TEXT)}>
+        {problem ? refusalText(problem) : confirmText(target, reasons)}
+      </p>
+    </>
+  );
+}
 
-// TaskTargetField shows, before the start, the target that was read. When there is none it
-// says so and lets the person name one or start without.
+// TargetConfirm is the second confirmation. It names the target that it is for.
+export function TargetConfirm({
+  id,
+  target,
+  checked,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  target: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start gap-2">
+      <Checkbox
+        id={`${id}-confirm`}
+        className="mt-0.5 bg-background"
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
+      <Label htmlFor={`${id}-confirm`} className="block min-w-0 break-words leading-5">
+        {t("Yes, {target} is the target (recorded in the activity with your name)", { target })}
+      </Label>
+    </div>
+  );
+}
+
+// TargetCheckFailed says that the target could not be checked, with a way to try again.
+export function TargetCheckFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className={cn("flex flex-wrap items-center gap-2 text-xs", REFUSAL_TEXT)}>
+      <span className="min-w-0 break-words">{t("The target could not be checked: {error}", { error })}</span>
+      <Button type="button" size="sm" variant="outline" className="text-foreground" onClick={onRetry}>
+        {t("Retry")}
+      </Button>
+    </div>
+  );
+}
+
+export type TaskTargetChoice = { target: string | null; confirmTarget: boolean; startWithoutTarget: boolean };
+
+// TaskTargetField shows the target before the task is created, always, with the field to
+// change it. Creating the task confirms what stands here.
 export function TaskTargetField({
-  preview,
-  refusal,
-  pending,
-  typed,
-  text,
+  check,
+  asked,
   choice,
   disabled,
   onChange,
 }: {
-  preview: TargetPreview | null;
-  refusal: TargetRefusal | null;
-  pending: boolean;
-  typed: boolean;
-  /** The text of the task: the field is filled beforehand once per text. */
-  text: string;
+  check: TargetCheck;
+  /** There is a goal, so the target can be read. */
+  asked: boolean;
   choice: TaskTargetChoice;
   disabled: boolean;
   onChange: (patch: Partial<TaskTargetChoice>) => void;
 }) {
   const id = React.useId();
-  const { target, confirmTarget, startWithoutTarget } = choice;
-  // The answer to a typed target has no suggestions; those of the text stay on screen.
-  const [suggestions, setSuggestions] = React.useState<TargetSuggestion[]>([]);
-  const [filled, setFilled] = React.useState<{ text: string; target: string } | null>(null);
-  const ofText = preview !== null && !typed && !pending;
-  React.useEffect(() => {
-    if (!ofText || target !== "") return;
-    if (preview.suggestions) setSuggestions(preview.suggestions);
-    const only = (preview.waits && preview.fill) || "";
-    if (only === "" || startWithoutTarget || filled?.text === text) return;
-    setFilled({ text, target: only });
-    onChange({ target: only });
-  }, [ofText, preview, target, text, startWithoutTarget, filled, onChange]);
-  const prefilled = target !== "" && filled?.text === text && filled.target === target;
-  // The field stays while it has text, and until the answer about the text is here.
-  const android = preview?.reason === "android" && target === "";
-  const choosing =
-    !android && (target !== "" || refusal !== null || (preview !== null && (typed || preview.target === "")));
-  const read = target === "" && typed ? null : preview;
-  const confirming = refusal?.code === "target_confirm" || (confirmTarget && target !== "");
-
-  if (!choosing) {
+  const { target, ofText, pending, error, lines, reasons, problem } = check;
+  const { confirmTarget, startWithoutTarget } = choice;
+  if (!asked) {
     return (
-      <div className="flex min-h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm" role="status">
-        {pending ? <Spinner /> : <CrosshairIcon className="size-4 shrink-0 text-muted-foreground" />}
-        {preview?.target ? (
-          <span className="min-w-0">
-            <span className="font-medium">{t("Target")}</span>{" "}
-            <code className="break-all font-mono text-xs">{preview.target}</code>
-            <span className="block text-muted-foreground text-xs">
-              {t("Read from the text and rules of the task. The task starts here.")}
-            </span>
-          </span>
-        ) : (
-          <span className="text-muted-foreground text-xs">
-            {android
-              ? t("An Android task needs no web target. It starts without one.")
-              : t("The target is read from the text and rules of the task, and shown here before the start.")}
-          </span>
-        )}
+      <div className="flex min-h-9 items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2" role="status">
+        <CrosshairIcon className="size-4 shrink-0 text-muted-foreground" />
+        <span className="text-muted-foreground text-xs">
+          {t("The target is read from the text and rules of the task, and shown here before the start.")}
+        </span>
       </div>
     );
   }
+  const android = ofText?.reason === "android";
+  const warns =
+    error !== "" || lines.length > 0 || reasons.length > 0 || problem !== null || (target === "" && !android);
+  let hint = t("Check it: creating the task confirms this target. A text can be read wrongly.");
+  if (target === "" && android) hint = t("An Android task needs no web target. It starts without one.");
+  else if (target === "" && startWithoutTarget) hint = t("The task starts without a target.");
+  else if (target === "") {
+    hint = t("Without a choice here the task is created but waits: no agent runs and no request goes out.");
+  }
 
   return (
-    <div className="grid gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
-      <div className="flex items-start gap-2 text-amber-900 text-sm dark:text-amber-200" role="status">
-        {pending ? <Spinner className="mt-0.5 shrink-0" /> : <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />}
+    <div
+      className={cn(
+        "grid gap-3 rounded-lg border p-3",
+        warns && !pending ? "border-amber-500/40 bg-amber-500/10" : "bg-muted/40",
+      )}
+    >
+      <div className="flex items-start gap-2 text-sm" role="status">
+        {pending && <Spinner className="mt-0.5 shrink-0" />}
+        {!pending && warns && (
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-900 dark:text-amber-200" />
+        )}
+        {!pending && !warns && <CrosshairIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
         <span className="min-w-0 break-words">
-          {read?.target ? (
-            <>
-              <span className="font-medium">{t("Target")}</span>{" "}
-              <code className="break-all font-mono text-xs">{read.target}</code>
-            </>
-          ) : (
-            <span className="font-medium">{read ? noTargetText(read) : t("The target below cannot be used yet.")}</span>
+          <span className="font-medium">
+            {t("Target")}
+            {": "}
+          </span>
+          {target ? <code className="break-all font-mono text-sm">{target}</code> : t("none")}
+          {target === "" && ofText && !android && ofText.reason !== "" && (
+            <span className="block text-xs">{noTargetText(ofText)}</span>
           )}
-          {prefilled && (
-            <span className="block text-xs">
-              {t("The only suggestion, filled in for you. Check it: creating the task confirms it.")}
-            </span>
-          )}
-          {read && !read.target && !startWithoutTarget && (
-            <span className="block text-xs">
-              {t("Without a choice here the task is created but waits: no agent runs and no request goes out.")}
-            </span>
-          )}
+          <span className="block text-xs">{hint}</span>
         </span>
       </div>
       <TargetSuggestions
-        suggestions={suggestions}
+        suggestions={ofText?.suggestions ?? []}
         picked={target}
         disabled={disabled || startWithoutTarget}
         onPick={(picked) => onChange({ target: picked })}
       />
       <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-target`}>{t("Target")}</Label>
+        <Label htmlFor={`${id}-target`}>{target ? t("Change the target") : t("Name the target")}</Label>
         <Input
           id={`${id}-target`}
           className="bg-background"
@@ -220,43 +299,38 @@ export function TaskTargetField({
           autoCapitalize="none"
           autoComplete="off"
           spellCheck={false}
-          value={target}
+          value={choice.target ?? target}
           disabled={disabled || startWithoutTarget}
-          aria-invalid={refusal !== null}
-          aria-describedby={refusal || preview?.warning ? `${id}-refusal` : undefined}
+          aria-invalid={problem !== null || reasons.length > 0}
+          aria-describedby={problem || reasons.length > 0 ? `${id}-refusal` : undefined}
           onChange={(e) => onChange({ target: e.target.value })}
         />
-        <p id={`${id}-refusal`} role="alert" className={cn("break-words text-xs empty:hidden", REFUSAL_TEXT)}>
-          {refusal && refusalText(refusal)}
-          {!refusal && target !== "" && preview?.warning && restrictionText(preview.target)}
-        </p>
       </div>
-      {confirming && (
+      <TargetNotes id={id} check={check} />
+      {error !== "" && <TargetCheckFailed error={error} onRetry={check.retry} />}
+      {reasons.length > 0 && (
+        <TargetConfirm
+          id={id}
+          target={target}
+          checked={confirmTarget}
+          disabled={disabled}
+          onChange={(checked) => onChange({ confirmTarget: checked })}
+        />
+      )}
+      {target === "" && !android && (
         <div className="flex items-start gap-2">
           <Checkbox
-            id={`${id}-confirm`}
+            id={`${id}-without`}
             className="mt-0.5 bg-background"
-            checked={confirmTarget}
+            checked={startWithoutTarget}
             disabled={disabled}
-            onCheckedChange={(checked) => onChange({ confirmTarget: checked === true })}
+            onCheckedChange={(checked) => onChange({ startWithoutTarget: checked === true })}
           />
-          <Label htmlFor={`${id}-confirm`} className="leading-5">
-            {t("Use this target anyway (recorded in the activity with your name)")}
+          <Label htmlFor={`${id}-without`} className="leading-5">
+            {t("Start without a target")}
           </Label>
         </div>
       )}
-      <div className="flex items-start gap-2">
-        <Checkbox
-          id={`${id}-without`}
-          className="mt-0.5 bg-background"
-          checked={startWithoutTarget}
-          disabled={disabled || target !== ""}
-          onCheckedChange={(checked) => onChange({ startWithoutTarget: checked === true })}
-        />
-        <Label htmlFor={`${id}-without`} className="leading-5">
-          {t("Start without a target")}
-        </Label>
-      </div>
     </div>
   );
 }

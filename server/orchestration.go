@@ -737,7 +737,7 @@ func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID i
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
-		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
+		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. It starts at once only on the target or inside the scope that a person confirmed for your own task, named as the only host of its text; otherwise it waits until a person chooses its target. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
 		objSchema(map[string]any{
 			"description":            strParam("task description (short title)"),
 			"goal":                   strParam("task goal (what to achieve)"),
@@ -748,7 +748,6 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user target/objective); default false (the standard plan-then-execute flow)."},
-			"start_without_target":   startWithoutTargetSchema(),
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -761,7 +760,6 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
-				StartWithoutTarget   bool            `json:"start_without_target"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -845,7 +843,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
-			plan, err := s.planStart(ctx, a.Description, a.Goal, startOptions{StartWithoutTarget: a.StartWithoutTarget}, blockRules, nil, false)
+			plan, err := s.planStart(ctx, newTaskText{Description: a.Description, Goal: a.Goal, Rules: blockRules, ByAgent: true, Parent: callerID}, startOptions{})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -860,7 +858,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
 			}
-			a.Goal = plan.prepareStart(a.Description, a.Goal, &opts, a.SeedFirstIntent, false)
+			a.Goal = plan.prepareStart(a.Goal, &opts, a.SeedFirstIntent, false)
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, opts)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -878,7 +876,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if callerID > 0 {
 				by = fmt.Sprintf("an agent of task #%d", callerID)
 			}
-			s.launchTask(t, taskText(a.Description, a.Goal), plan, a.SeedFirstIntent, false, by)
+			s.launchTask(t, taskText("", a.Description, a.Goal), plan, a.SeedFirstIntent, false, by)
 			if t.awaitsTarget() {
 				return actool.Text(fmt.Sprintf("task created: %s\nIt does not run yet. %s %s Tell the operator; you cannot choose the target.", t.ID, plan.message(), waitingHint)), nil
 			}
@@ -1138,7 +1136,6 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)
 	s.seedTaskScopeDescription()       // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
-	s.seedStartWithoutTarget()         // start_without_target on spawn_task, added once per DB
 	s.seedListLLMProfilesDescription() // list_llm_profiles: report the global engine default even when saved profiles are empty
 	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
@@ -1157,20 +1154,6 @@ func (s *Server) seedListLLMProfilesDescription() {
 WHERE key='list_llm_profiles' AND system AND description=$2`, s.toolListLLMProfiles().Description(), oldListLLMProfilesDescription)
 	if err != nil {
 		log.Printf("[tools] upgrade list_llm_profiles description: %v", err)
-	}
-}
-
-func startWithoutTargetSchema() map[string]any {
-	return map[string]any{"type": "boolean", "description": "optional: a task whose goal names no readable target waits until a person chooses one. Pass true only for a task that needs no target, such as an analysis of given material; it then starts at once. Default false."}
-}
-
-// seedStartWithoutTarget adds that option to the spawn_task schema of existing databases
-// (SeedTool is first-insert only). Edits of users stay.
-func (s *Server) seedStartWithoutTarget() {
-	schema, _ := json.Marshal(startWithoutTargetSchema())
-	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,start_without_target}',$1::jsonb,true),updated_at=now()
-WHERE key='spawn_task' AND system AND schema ? 'properties' AND NOT((schema->'properties') ? 'start_without_target')`, string(schema)); err != nil {
-		log.Printf("[tools] upgrade spawn_task.start_without_target: %v", err)
 	}
 }
 

@@ -1412,7 +1412,7 @@ func TestCreateTaskStartWithoutTarget(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		got = append(got, body["start_without_target"])
+		got = append(got, body["start_without_target"], body["target"])
 		_, _ = w.Write([]byte(`{"id":"13","awaiting_target":true,"waiting_reason":"The task has no target."}`))
 	}))
 	defer ts.Close()
@@ -1424,13 +1424,14 @@ func TestCreateTaskStartWithoutTarget(t *testing.T) {
 	for _, args := range []string{
 		`{"description":"shop","goal":"audit"}`,
 		`{"description":"shop","goal":"audit","start_without_target":true}`,
+		`{"description":"shop","goal":"audit","target":" shop.example.com "}`,
 	} {
 		answer, err := s.callTool(t.Context(), "artex_create_task", json.RawMessage(args))
 		if err != nil || !strings.Contains(answer, "waiting_reason") {
 			t.Fatalf("%s: %q, %v", args, answer, err)
 		}
 	}
-	if len(got) != 2 || got[0] != nil || got[1] != true {
-		t.Fatalf("start_without_target sent: %v", got)
+	if want := []any{nil, nil, true, nil, nil, "shop.example.com"}; !slices.Equal(got, want) {
+		t.Fatalf("start_without_target and target sent: %v", got)
 	}
 }

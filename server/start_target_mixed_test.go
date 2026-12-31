@@ -40,10 +40,10 @@ func TestExclusionInMixedTextGivesNoRoot(t *testing.T) {
 					}
 					text := before + strings.ReplaceAll(exclusion, "{X}", host) + after
 					bare := strings.TrimPrefix(host, "https://")
-					if got := tableRoot(text); got != "" && got != "shop.example.com" {
+					if got := tableRoot(text); got != "" && got != "shop.example.com" && !warned(text, got) {
 						t.Errorf("%q: root %q", text, got)
 					}
-					if got := tableRoot(text, bare); strings.Contains(got, bare) {
+					if got := tableRoot(text, bare); strings.Contains(got, bare) && !warned(text, got) {
 						t.Errorf("%q with a rule for %s: it is the root", text, bare)
 					}
 				}
@@ -211,7 +211,7 @@ func TestExcludedHostHandsOverTheRoot(t *testing.T) {
 // description, with either kind of line end.
 func asGoal(text string, check func(string)) {
 	bothEnds(text, check)
-	bothEnds(text, func(text string) { check(taskText("", text)) })
+	bothEnds(text, func(text string) { check(taskText("", "", text)) })
 }
 
 // noExcludedRoot checks that the root is empty or the target, with every rule.
@@ -238,7 +238,7 @@ func TestInternationalNameLeavesTheNextHostExcluded(t *testing.T) {
 			}
 		}
 		asGoal(name+" is out of scope\ndocs.example.org belongs to a vendor\nTarget: shop.example.com", func(text string) {
-			if got := tableRoot(text); got != "" {
+			if got := tableRoot(text); got != "" && got != "shop.example.com" {
 				t.Errorf("%q: root %q", text, got)
 			}
 		})

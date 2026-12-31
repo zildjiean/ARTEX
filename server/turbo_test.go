@@ -448,6 +448,7 @@ func TestConversationTurboHTTPAndSpawn(t *testing.T) {
 				t.Fatal(err)
 			}
 			childID, ok := strings.CutPrefix(res.Flatten(), "task created: ")
+			childID, _, _ = strings.Cut(childID, "\n") // the rest says that it waits
 			if !ok {
 				t.Fatalf("spawn_task result: %q", res.Flatten())
 			}

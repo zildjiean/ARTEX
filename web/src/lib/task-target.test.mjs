@@ -1,5 +1,5 @@
 import { ApiError, responseError } from "@/lib/api-fetch";
-import { noTargetText, refusalText, suggestionWarning, targetRefusal } from "@/lib/task-target";
+import { confirmText, noTargetText, refusalText, targetRefusal, targetView } from "@/lib/task-target";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -13,12 +13,16 @@ test("a refused target keeps its code and reasons, so that it can be confirmed",
       code: "target_confirm",
       reasons: ["excluded", "out_of_scope"],
       target: "https://docs.example.org",
+      lines: ["Never test docs.example.org."],
+      more_lines: 2,
+      target_shown: "mark",
     }),
   );
+  assert.deepEqual([refusal.lines, refusal.moreLines, refusal.shown], [["Never test docs.example.org."], 2, "mark"]);
   assert.deepEqual(refusal.reasons, ["excluded", "out_of_scope"]);
   assert.equal(
     refusalText(refusal),
-    "The text of the task may exclude https://docs.example.org: a restriction or an unclear line stands near it. https://docs.example.org is not in the scope of the task.",
+    "The text of the task may exclude https://docs.example.org. https://docs.example.org is not in the scope of the task.",
   );
 });
 
@@ -53,17 +57,61 @@ test("a waiting task says that its target is blocked, and by which rule", () => 
   assert.match(noTargetText({ reason: "no_target" }), /^No target could be read/);
 });
 
-test("the warning beside a target that was filled in beforehand", () => {
-  const target = "https://shop.example.com";
-  assert.equal(suggestionWarning({ target }), "");
-  assert.match(
-    suggestionWarning({ target, restricted: true }),
-    /^A restriction stands near https:\/\/shop\.example\.com/,
+const shop = "https://shop.example.com";
+const ofText = {
+  target: "",
+  waits: true,
+  reason: "unconfirmed",
+  fill: shop,
+  lines: ["Out of scope: docs.example.org"],
+  more_lines: 1,
+  target_shown: "shop mark",
+  none_shown: "empty mark",
+  reasons: [],
+};
+
+test("the target of the text is shown with its lines as long as nobody touched the field", () => {
+  const view = targetView(null, { preview: ofText, refusal: null });
+  assert.deepEqual(view, {
+    target: shop,
+    lines: ["Out of scope: docs.example.org"],
+    moreLines: 1,
+    shown: "shop mark",
+    reasons: [],
+    problem: null,
+  });
+  assert.deepEqual(targetView(null, { preview: { ...ofText, reasons: ["excluded"] }, refusal: null }).reasons, [
+    "excluded",
+  ]);
+  assert.equal(targetView(null, { preview: { ...ofText, reason: "android" }, refusal: null }).target, "");
+});
+
+test("an emptied field stays empty, and the start tells that nobody named a target", () => {
+  const view = targetView("", { preview: { ...ofText, reasons: ["excluded"] }, refusal: null });
+  assert.deepEqual([view.target, view.shown, view.reasons], ["", "empty mark", []]);
+});
+
+test("a typed target: accepted, to be confirmed, or refused for good", () => {
+  const typed = "docs.example.org";
+  const accepted = targetView(typed, { preview: { ...ofText, target_shown: "docs mark" }, refusal: null });
+  assert.deepEqual(
+    [accepted.target, accepted.shown, accepted.reasons, accepted.problem],
+    [typed, "docs mark", [], null],
   );
-  assert.match(
-    suggestionWarning({ target, restricted: true, excluded: true }),
-    /^The text of the task may exclude https/,
+  const refusal = {
+    code: "target_confirm",
+    reasons: ["restricted"],
+    target: typed,
+    lines: ["a"],
+    moreLines: 0,
+    shown: "m",
+  };
+  const confirm = targetView(typed, { preview: null, refusal });
+  assert.deepEqual(
+    [confirm.lines, confirm.shown, confirm.reasons, confirm.problem],
+    [["a"], "m", ["restricted"], null],
   );
-  const refusal = { code: "target_confirm", reasons: ["restriction"], target, message: "" };
-  assert.equal(refusalText(refusal), suggestionWarning({ target, restricted: true }));
+  assert.match(confirmText(typed, confirm.reasons), /restrictions, which may be about docs\.example\.org/);
+  const blocked = { ...refusal, code: "target_blocked", reasons: [] };
+  assert.equal(targetView(typed, { preview: null, refusal: blocked }).problem, blocked);
 });

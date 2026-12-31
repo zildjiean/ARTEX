@@ -164,8 +164,13 @@ func TestStartContactsNothing(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.pg.DeleteProfile(profile) })
 
-			body, _ := json.Marshal(map[string]any{"description": "Shop", "goal": c.goal, "target_gate": c.gate, "turbo": c.turbo, "llm_profile_ids": []int64{profile},
-				"start_without_target": !c.root}) // without a root the task would wait
+			fields := map[string]any{"description": "Shop", "goal": c.goal, "target_gate": c.gate, "turbo": c.turbo, "llm_profile_ids": []int64{profile}}
+			if c.root {
+				fields["target"], fields["confirm_target"] = "http://shop.example.com", true
+			} else {
+				fields["start_without_target"] = true // the task would wait
+			}
+			body, _ := json.Marshal(fields)
 			code, out := g.do(t, http.MethodPost, "/api/tasks", string(body))
 			if code != http.StatusCreated {
 				t.Fatalf("create: %d %v", code, out)

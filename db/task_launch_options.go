@@ -23,6 +23,16 @@ type TaskLaunchOptions struct {
 	// skip_goal_decomposition of a task that waits for its target (AwaitTarget).
 	WaitingSeedIntent bool `json:"waiting_seed_intent,omitempty"`
 	WaitingSkipGoals  bool `json:"waiting_skip_goals,omitempty"`
+	TaskStartTarget
+}
+
+// TaskStartTarget is the target that a task started with. A task that waits for its target
+// has none yet; EndTargetWait of the server adds it.
+type TaskStartTarget struct {
+	StartTarget string `json:"start_target,omitempty"`
+	// TargetConfirmed tells that a person confirmed it, for this task or for the task that
+	// started this one. Who that was and what was shown stands in the activity.
+	TargetConfirmed bool `json:"start_target_confirmed,omitempty"`
 }
 
 // MaxBootstrapGraceSeconds bounds TaskLaunchOptions.BootstrapGraceSeconds.

@@ -142,6 +142,7 @@ import {
   shownGoal,
   startTaskSearch,
 } from "@/lib/task-list";
+import { refusalText, targetRefusal } from "@/lib/task-target";
 import type {
   ArchiveBatchItem,
   Company,
@@ -159,7 +160,7 @@ import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import { TaskArchiveOverview } from "./_components/task-archive-overview";
-import { TaskTargetField, useTargetPreview } from "./_components/task-target-field";
+import { TaskTargetField, targetIsReady, useTargetCheck } from "./_components/task-target-field";
 import {
   type ArchiveOperation,
   archiveDeleteControls,
@@ -3687,18 +3688,20 @@ function CreateTaskSheet({
   }, []);
 
   const rules = interceptRules.map((r) => ({ ...r, pattern: r.pattern.trim() })).filter((r) => r.pattern !== "");
-  const targetPreview = useTargetPreview(
+  const targetCheck = useTargetCheck(
     open && goal.trim()
       ? {
+          name: name.trim(),
           description: description.trim(),
           goal: goal.trim(),
+          sourceTaskIds: sourceTaskIDs,
           companyIds: companyIDs,
           interceptRules: rules,
           coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
-          target: target.trim(),
-          confirmTarget,
+          target: target === null ? null : target.trim(),
         }
       : null,
+    api.previewTaskTarget,
   );
 
   // Refresh capabilities each time the new-task drawer opens; ignore stale
@@ -3770,10 +3773,10 @@ function CreateTaskSheet({
         useBrowser,
         turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: rules,
-        target: target.trim(),
+        target: targetCheck.target,
+        targetShown: targetCheck.shown,
         confirmTarget,
-        warningShown: Boolean(targetPreview.preview?.warning),
-        startWithoutTarget,
+        startWithoutTarget: startWithoutTarget && targetCheck.target === "",
         credentials: credentials
           .map((c) => ({
             domain: c.domain.trim(),
@@ -3793,11 +3796,15 @@ function CreateTaskSheet({
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
+      const refused = targetRefusal(e);
+      const message = refused ? refusalText(refused) : (e as Error).message;
       toast.error(
-        e instanceof UnconfirmedTaskCreationError
-          ? e.message
-          : t("Create failed: {error}", { error: (e as Error).message }),
+        e instanceof UnconfirmedTaskCreationError ? e.message : t("Create failed: {error}", { error: message }),
       );
+      if (refused) {
+        dispatch({ type: "formFieldChanged", patch: { confirmTarget: false } });
+        targetCheck.retry();
+      }
       // Reopening may have verified the draft before this failure arrived.
       if (workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
         void refreshWorkerMemoryProfiles();
@@ -3931,8 +3938,8 @@ function CreateTaskSheet({
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
               <TaskTargetField
-                {...targetPreview}
-                text={`${description.trim()}\n\n${goal.trim()}`}
+                check={targetCheck}
+                asked={goal.trim() !== ""}
                 choice={{ target, confirmTarget, startWithoutTarget }}
                 disabled={creating}
                 onChange={(patch) => dispatch({ type: "formFieldChanged", patch })}
@@ -4287,9 +4294,7 @@ function CreateTaskSheet({
           </SheetClose>
           <Button
             onClick={createTask}
-            disabled={
-              creating || uploading || verifyingHeavy || targetPreview.pending || targetPreview.refusal !== null
-            }
+            disabled={creating || uploading || verifyingHeavy || !targetIsReady(targetCheck, confirmTarget)}
           >
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}

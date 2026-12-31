@@ -512,7 +512,7 @@ export const api = {
     turbo?: boolean; // omitted = off
     target?: string; // chosen by the operator; goes before the text
     confirmTarget?: boolean;
-    warningShown?: boolean; // the form showed the warning of the preview
+    targetShown?: string; // the mark of what the form showed; without a target: the person saw that there is none
     startWithoutTarget?: boolean; // omitted: a task without a readable target waits
     useBrowser?: boolean; // omitted = off
   }) => {
@@ -539,7 +539,7 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       target: input.target,
       confirm_target: input.confirmTarget,
-      warning_shown: input.warningShown,
+      target_shown: input.targetShown,
       start_without_target: input.startWithoutTarget,
       use_browser: input.useBrowser ? true : undefined, // dropped by JSON.stringify when off
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
@@ -558,13 +558,14 @@ export const api = {
   // What a task with this text and these rules would start with; stores nothing.
   previewTaskTarget: (
     input: {
+      name: string;
       description: string;
       goal: string;
+      sourceTaskIds: string[];
       companyIds: number[];
       interceptRules: AssetInterceptRuleInput[];
       coverageProfile?: CoverageProfile;
-      target?: string;
-      confirmTarget?: boolean;
+      target: string | null;
     },
     signal?: AbortSignal,
   ) =>
@@ -572,26 +573,28 @@ export const api = {
       method: "POST",
       signal,
       body: JSON.stringify({
+        name: input.name,
         description: input.description,
         goal: input.goal,
+        source_task_ids: input.sourceTaskIds,
         company_ids: input.companyIds,
         intercept_rules: input.interceptRules,
         coverage_profile: input.coverageProfile,
-        target: input.target,
-        confirm_target: input.confirmTarget,
+        target: input.target ?? "",
       }),
     }),
-  // Why a task waits for its target, and the hosts to pick from.
-  taskTargetState: (id: string, signal?: AbortSignal) => get<TargetPreview>(`/tasks/${id}/target`, signal),
+  // Why a task waits for its target, and the hosts to pick from; with a target, what speaks against it.
+  taskTargetState: ({ id, target }: { id: string; target: string | null }, signal?: AbortSignal) =>
+    http<TargetPreview>(`/tasks/${id}/target${target ? `?target=${encodeURIComponent(target)}` : ""}`, { signal }),
   // Ends the wait of a task without a target and starts it.
   chooseTaskTarget: (
     id: string,
-    choice: { target?: string; confirmTarget?: boolean; warningShown?: boolean; startWithoutTarget?: boolean },
+    choice: { target?: string; confirmTarget?: boolean; targetShown?: string; startWithoutTarget?: boolean },
   ) =>
     post<Task & { start_error?: string }>(`/tasks/${id}/target`, {
       target: choice.target,
       confirm_target: choice.confirmTarget,
-      warning_shown: choice.warningShown,
+      target_shown: choice.targetShown,
       start_without_target: choice.startWithoutTarget,
     }),
   workerMemoryProfiles: (signal?: AbortSignal) =>

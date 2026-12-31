@@ -1354,7 +1354,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.editConstraint)    // constraint management: edit a constraint
 	s.handle(mux, "DELETE /api/tasks/{id}/constraints/{cid}", perm.Authenticated, s.deleteConstraint) // constraint management: delete a constraint
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
-	s.handle(mux, "GET /api/tasks/{id}/target", perm.Authenticated, s.targetSuggestions)
+	s.handle(mux, "GET /api/tasks/{id}/target", perm.Authenticated, s.waitingTarget)
 	s.handle(mux, "POST /api/tasks/{id}/target", perm.Authenticated, s.chooseTargetHandler) // ends the wait of a task without a target
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
@@ -2587,7 +2587,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			t.Description = rewritten
 		}
 	}
-	plan, err := s.planStart(ctx, req.Description, req.Goal, req.startOptions, interceptRules, req.CompanyIDs, isAndroidProfile(req.CoverageProfile))
+	plan, err := s.planStart(ctx, newTaskText{Name: req.Name, Description: req.Description, Goal: req.Goal, Rules: interceptRules, CompanyIDs: req.CompanyIDs,
+		SourceIDs: sourceIDs, Android: isAndroidProfile(req.CoverageProfile)}, req.startOptions)
 	if err != nil {
 		writeTargetError(w, err)
 		return
@@ -2615,7 +2616,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.SkipGoalDecomposition != nil {
 		skipGoals = *req.SkipGoalDecomposition
 	}
-	req.Goal = plan.prepareStart(req.Description, req.Goal, &opts, seedFirstIntent, skipGoals)
+	req.Goal = plan.prepareStart(req.Goal, &opts, seedFirstIntent, skipGoals)
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, opts, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2642,7 +2643,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// only the operator puts a host in the scope of a task.
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
-	s.launchTask(t, taskText(req.Description, req.Goal), plan, seedFirstIntent, skipGoals, orUnknown(s.approver(r)))
+	s.launchTask(t, taskText(req.Name, req.Description, req.Goal), plan, seedFirstIntent, skipGoals, orUnknown(s.approver(r)))
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 

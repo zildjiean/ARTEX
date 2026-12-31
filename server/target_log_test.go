@@ -57,7 +57,7 @@ func TestTaskKeepsItsTextOutOfLog(t *testing.T) {
 	g := &gateServer{s: s, m: m, token: token}
 
 	sink, _ := captureLogSink(t)
-	code, out := g.do(t, http.MethodPost, "/api/tasks", `{"description":"Acme login admin:s3cret","goal":"Target: https://shop.example.com/s3cret. No DoS. Report every verified finding with steps to reproduce it."}`)
+	code, out := g.do(t, http.MethodPost, "/api/tasks", `{"description":"Acme login admin:s3cret","goal":"Target: https://shop.example.com/s3cret. Report every verified finding with steps to reproduce it."}`)
 	id, _ := out["id"].(string)
 	if code != http.StatusCreated || id == "" {
 		t.Fatalf("create: %d %v", code, out)

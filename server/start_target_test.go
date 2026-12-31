@@ -21,6 +21,25 @@ func fill(pattern string, pairs ...string) string {
 	return strings.NewReplacer(append(pairs, "{D}", docsURL, "{S}", shopURL)...).Replace(pattern)
 }
 
+// rootText returns the target that the form fills in and that the text does not exclude:
+// "" when there is none.
+func rootText(text string, rules ...ruleTarget) string {
+	r := readText(text, rules)
+	target := r.shown(rules)
+	if target == "" || r.excludes(hostOf(target), nil) {
+		return ""
+	}
+	return target
+}
+
+// warned reports that got is the only host of the text and that its lines stand beside it:
+// then it may be filled in although the text excludes it.
+func warned(text, got string, rules ...ruleTarget) bool {
+	host := hostOf(got)
+	notes, _ := textNotes(text, host)
+	return host != "" && readText(text, rules).only() == host && len(notes) > 0
+}
+
 func rootOf(text string) string {
 	scheme, host, port, ok := parseTarget(rootText(text))
 	if !ok {
@@ -78,6 +97,26 @@ func TestClearTargetIsTheRoot(t *testing.T) {
 	}
 }
 
+// A heading in bold or brackets starts the list below it, and says nothing about the one above.
+func TestWrappedHeadings(t *testing.T) {
+	for _, h := range [][2]string{{"**Targets**", "**Exclusions**"}, {"[Target list]", "[Do not test]"}, {"**Scope**", "**Out-of-scope systems**"}, {"[รายการเป้าหมาย]", "[ไม่อยู่ในขอบเขต]"}} {
+		for _, list := range []string{"- {S}\n- https://203.0.113.10/login (back office)", "{S}\nback office: https://203.0.113.10/login", "- {S}"} {
+			for _, no := range []string{"- {D}/login", "{D}/login"} {
+				text := fill(h[0] + "\n" + list + "\n\n" + h[1] + "\n" + no + "\n\n**Rules**\n- No denial of service.")
+				if got := rootOf(text); got != "" && got != shopURL+":443" {
+					t.Errorf("%q: root %q", text, got)
+				}
+				if r := readText(text, nil); !r.excludes("docs.example.org", nil) || r.excludes("shop.example.com", nil) {
+					t.Errorf("%q: the lists are mixed up", text)
+				}
+			}
+		}
+	}
+	if got := rootOf(fill("- {S}\n- {D}\n**are out of scope**")); got != "" {
+		t.Errorf("a line about the hosts above it: root %q", got)
+	}
+}
+
 // The first line of a long goal made from a template, with the ways to fill it in. The
 // callback hosts and the hosts further down are never the root.
 func TestTemplateGoalKeepsItsTarget(t *testing.T) {
@@ -88,25 +127,36 @@ func TestTemplateGoalKeepsItsTarget(t *testing.T) {
 		"https://www.shop.example.com/": "https://www.shop.example.com:443", "https://shop.example.com": "https://shop.example.com:443", "https://shop.example.com:8443/": "https://shop.example.com:8443",
 		"http://shop.example.com/app/login.php?x=1": "http://shop.example.com:80", "https://192.0.2.10/": "https://192.0.2.10:443", "www.shop.example.com": "https://www.shop.example.com:443",
 		"<https://www.shop.example.com/>": "https://www.shop.example.com:443", "<TARGET URL เต็ม เช่น https://www.shop.example.com/>": "https://www.shop.example.com:443",
-		"https://a.example.com/ และ https://b.example.com/": "https://a.example.com:443", "https://a.example.com/, https://b.example.com/": "https://a.example.com:443",
+		"[https://www.shop.example.com/](https://www.shop.example.com/)": "https://www.shop.example.com:443", "`https://www.shop.example.com/`": "https://www.shop.example.com:443",
+		"[https://a.example.com/](https://b.example.com/)":  "",
+		"https://a.example.com/ และ https://b.example.com/": "", "https://a.example.com/, https://b.example.com/": "", // the person picks one
 	} {
 		for _, head := range []string{
 			"เป้าหมาย: {A} และทุก subdomain ของ shop.example.com (asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
 			"เป้าหมาย: {A} และทุก subdomain ของ <shop.example.com> (เฉพาะ host ที่ระบุใน Target และ subdomain; asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ).",
 		} {
 			for _, description := range []string{"", "Example shop, yearly test", "ทดสอบเจาะระบบเว็บไซต์ร้านค้า"} {
-				if got := rootOf(taskText(description, strings.ReplaceAll(head, "{A}", addr)+rest)); got != want {
+				text := taskText("", description, strings.ReplaceAll(head, "{A}", addr)+rest)
+				if got := rootOf(text); got != want {
 					t.Errorf("%q in %.40q: root %q, want %q", addr, head, got, want)
+				}
+				if p := (&Server{}).readStart(startInput{text: text}); want != "" && p.fill != "" {
+					if _, err := (&Server{}).check(startInput{text: text}, startOptions{Target: p.fill, preview: true}); err != nil {
+						t.Errorf("%q in %.40q: \"Create\" is not enough: %v", addr, head, err)
+					}
+				} else if want != "" {
+					t.Errorf("%q in %.40q: nothing filled in", addr, head)
 				}
 			}
 		}
 	}
 }
 
-// The other cases give no root, and offer the hosts to the person: those that need
-// a confirmation last and marked.
+// The hosts that a person can pick: those that the text excludes last, and each one marked
+// as soon as the text refuses anything.
 func TestUnclearTextOffersItsHosts(t *testing.T) {
 	for text, want := range map[string]string{
+		// "=" is the one that the form fills in
 		"Find bugs in {S}. Never test {D}.":              "-shop -docs",
 		"Do not test {D}, test {S} instead":              "-shop -docs",
 		"Do not test {D}, only {S}":                      "-shop -docs",
@@ -120,28 +170,30 @@ func TestUnclearTextOffersItsHosts(t *testing.T) {
 		"Target: {D}, mail.example.org are out of scope": "-docs -mail",
 		"เป้าหมาย: {D} งดทดสอบ\nเป้าหมาย: {S}\n{S} หยุดก่อน": "-docs -shop",
 		"{D} is out of scope":                                                           "-docs",
-		"Do not test {D}/login":                                                         "-docs",
+		"Do not test {D}/login":                                                         "=-docs",
 		"Target: {D}\nThis one is out of scope.":                                        "-docs",
 		"Scope:\n- {D} (removed from scope)\n- {S}":                                     "-shop -docs",
 		"Target: {S}. Out of scope: {D}":                                                "-shop -docs",
-		"Target: {S}. {D} is out of scope.":                                             "+shop -docs",
+		"Target: {S}. {D} is out of scope.":                                             "=-shop -docs",
 		"Do not test {D}. Target: {S}":                                                  "-shop -docs",
 		"In scope:\n- {S}\n- b.example.com":                                             "+shop +b",
-		"Target: {S}\n\nReference: {D}":                                                 "+shop -docs",
-		"Target: {D}\nStatus: out of scope\n\nTarget: {S}":                              "+shop -docs",
-		"Targets:\n- {D}\n  Out of scope\n- {S}":                                        "+shop -docs",
-		"## Targets\n### {D}\nDo not test.\n### {S}":                                    "+shop -docs",
-		"目标：{D}（未授权）, {S}":                                                              "-docs -shop",
+		"Target: {S}\n\nReference: {D}":                                                 "=+shop +docs",
+		"Target: {D}\nStatus: out of scope\n\nTarget: {S}":                              "=-shop -docs",
+		"Targets:\n- {D}\n  Out of scope\n- {S}":                                        "=-shop -docs",
+		"## Targets\n### {D}\nDo not test.\n### {S}":                                    "=-shop -docs",
+		"目标：{D}（未授权）, {S}":                                                              "+docs +shop", // no list knows the word
 		"Find bugs. Callbacks go to a1.oast.pro, https://oast.live and soc@example.net": "",
 	} {
-		r := readText(taskText("", fill(text)), nil)
-		if root := r.root(nil); root != "" {
-			t.Errorf("%q: root %q", text, root)
-		}
+		r := readText(taskText("", "", fill(text)), nil)
+		root := rootText(taskText("", "", fill(text)))
 		var got []string
 		for _, f := range r.found() {
 			name, _, _ := strings.Cut(strings.TrimPrefix(f.Target, "https://"), ".")
-			got = append(got, map[bool]string{true: "-", false: "+"}[f.Restricted]+name)
+			name = map[bool]string{true: "-", false: "+"}[f.Restricted] + name
+			if f.Target == root {
+				name = "=" + name
+			}
+			got = append(got, name)
 		}
 		if strings.Join(got, " ") != want {
 			t.Errorf("%q offers %q, want %q", text, got, want)
@@ -175,8 +227,8 @@ func TestLabelledTargetKeepsItsRoot(t *testing.T) {
 	}
 }
 
-// However an exclusion is worded, quoted or placed, the host is not the root,
-// even if a label names it as well.
+// However an exclusion is worded, quoted or placed, the host is not filled in when the text
+// names another. The only host is, and the person sees the line that speaks against it.
 func TestExcludedHostIsNoRoot(t *testing.T) {
 	wraps := []string{"{D}", "({D})", "[{D}]", "<{D}>", `"{D}"`, "`{D}`", "**{D}**", "[docs]({D})", "[{D}]({D})", "{D}/", "docs.example.org", "- {D}", "\n- {D}", "\n1. {D}", "\n{D}\n"}
 	exclusions := []string{"do not test {W}", "never touch {W}", "don't open {W}", "{W} must not be scanned", "{W} is out of scope", "out of scope: {W}", "excluded: {W}", "avoid {W}", "leave {W} alone", "hands off {W}",
@@ -187,8 +239,9 @@ func TestExcludedHostIsNoRoot(t *testing.T) {
 		for _, wrap := range wraps {
 			for _, context := range contexts {
 				text := fill(fill(context, "{X}", fill(exclusion, "{W}", wrap)))
-				if root := rootOf(text); strings.Contains(root, "docs.example.org") {
-					t.Errorf("%q: root %q", text, root)
+				root := rootOf(text)
+				if notes, _ := textNotes(text, "docs.example.org"); strings.Contains(root, "docs.example.org") && (strings.Contains(text, shopURL) || len(notes) == 0) {
+					t.Errorf("%q: root %q, shows %q", text, root, notes)
 				}
 			}
 		}
@@ -274,44 +327,22 @@ func TestStartTextIsRobust(t *testing.T) {
 	}
 }
 
-// Which warning the only host of a text gets, and when it is filled in beforehand.
-func TestOnlyHostWarning(t *testing.T) {
-	for text, want := range map[string]string{
-		"ทดสอบ {S} ห้ามลบข้อมูล":                     confirmRestriction,
-		"ทดสอบ {S} ห้ามทำให้ระบบล่ม":                 confirmRestriction,
-		"ทดสอบ {S} ไม่มีบัญชีทดสอบ":                  confirmRestriction,
-		"ทดสอบ {S} ห้ามส่งอีเมลหรือ SMS":             confirmRestriction,
-		"Test {S}. Do not disrupt the service.":      confirmRestriction,
-		"Test {S}, be careful not to break anything": confirmRestriction,
-		"Do a non-destructive pentest of {S}.":       confirmRestriction,
-		"Do not test {S}":                            confirmExcluded,
-		"Don't touch {S}":                            confirmExcluded,
-		"{S} must not be scanned":                    confirmExcluded,
-		"ห้ามทดสอบ {S}":                              confirmExcluded,
-		"อย่ายุ่งกับ {S}":                            confirmExcluded,
-		"ยกเว้น {S}":                                 confirmExcluded,
-		"不要测试 {S}":                                   confirmExcluded,
-		"{S} is out of scope":                        confirmExcluded,
-		"Target: {S} (cancelled)":                    confirmExcluded,
-		"Target: {S} - no":                           confirmExcluded,
-		"Target: {S}\nThis one: never":               confirmExcluded,
-		"Target: {S} ❌":                              confirmExcluded,
+// The only host of a text is always filled in. Whether the text excludes it decides about
+// the second confirmation.
+func TestOnlyHostIsFilledIn(t *testing.T) {
+	for text, excluded := range map[string]bool{
+		"ทดสอบ {S} ห้ามลบข้อมูล": false, "ทดสอบ {S} ห้ามทำให้ระบบล่ม": false, "ทดสอบ {S} ไม่มีบัญชีทดสอบ": false, "ทดสอบ {S} ห้ามส่งอีเมลหรือ SMS": false,
+		"Test {S}. Do not disrupt the service.": false, "Test {S}, be careful not to break anything": false, "Do a non-destructive pentest of {S}.": false,
+		"Do not test {S}": true, "Don't touch {S}": true, "{S} must not be scanned": true, "ห้ามทดสอบ {S}": true, "อย่ายุ่งกับ {S}": true, "ยกเว้น {S}": true, "不要测试 {S}": true,
+		"{S} is out of scope": true, "Target: {S} (cancelled)": true, "Target: {S} - no": true, "Target: {S}\nThis one: never": true, "Target: {S} ❌": true,
+		"Target: {S}\n\n\fdo not test": true, "This is cancelled.\n\n\fTarget: {S}": true,
 	} {
 		r := readText(fill(text), nil)
-		if got := r.warns("shop.example.com", nil); got != want {
-			t.Errorf("%q: %q, want %q", text, got, want)
+		if got := r.excludes("shop.example.com", nil); got != excluded || r.shown(nil) != shopURL {
+			t.Errorf("%q: excluded %v, want %v; fills %q", text, got, excluded, r.shown(nil))
 		}
-		if found := r.found(); r.fill(found) != "https://shop.example.com" || found[0].Excluded != (want == confirmExcluded) {
-			t.Errorf("%q: fills %q, %v", text, r.fill(found), found)
-		}
-	}
-	for _, text := range []string{
-		"Test {S} and {D}", "Test {S}, never {D}", "Test {S} ห้ามลบข้อมูล\nร้านค้า.ไทย", "Test {S} ห้ามลบข้อมูล. Out of scope: 10.0.0.0/24",
-		"Test {S} ห้ามลบข้อมูล. Out of scope: *.example.org", "Test {S} ห้ามลบข้อมูล. Out of scope: 10.0.0.1 to 10.0.0.9", "Test {S} ห้ามลบข้อมูล, not 10.0.0.x",
-	} {
-		r := readText(fill(text), nil)
-		if got := r.fill(r.found()); got != "" || r.warns("shop.example.com", nil) == confirmRestriction {
-			t.Errorf("%q: fills %q, warns %q", text, got, r.warns("shop.example.com", nil))
+		if found := r.found(); len(found) != 1 || !found[0].Restricted || found[0].Excluded != excluded {
+			t.Errorf("%q: offers %v", text, found)
 		}
 	}
 }

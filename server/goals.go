@@ -24,7 +24,7 @@ type goalSpec struct {
 
 // launchTask runs the shared post-creation sequence for a task created via ANY
 // path (HTTP createTask or orchestration spawn_task), avoiding copy-paste in both places:
-//  1. seed the root assets to feed the event-driven loop (rootText); nothing is requested
+//  1. seed the root assets to feed the event-driven loop (startPlan); nothing is requested
 //     or resolved, except with ARTEX_START_FINGERPRINT=on;
 //  2. an optional seed intent so the worker starts without waiting for the first planner round;
 //  3. decompose goals asynchronously in the background (emit a "round 0 goal decomposition" round + LLM decomposition steps + each goal, visible in the UI),
@@ -45,10 +45,12 @@ func (s *Server) launchTask(t *Task, seedText string, plan startPlan, seedFirstI
 	switch c := plan.chosen; {
 	case c != nil:
 		s.seedTarget(t, c.scheme, c.host, c.port, "chosen by the operator")
-		s.recordChosenTarget(t, c, by, plan.confirmed, plan.warning)
+		s.recordTarget(t, plan, by)
 	default:
 		s.seed(t, plan.root)
-		if plan.target == "" && plan.byChoice {
+		if plan.target != "" {
+			s.recordTarget(t, plan, by)
+		} else if plan.byChoice {
 			s.recordStartWithoutTarget(t, by)
 		}
 	}

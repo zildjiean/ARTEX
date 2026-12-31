@@ -244,7 +244,7 @@ func TestTargetPreviewIsTheStart(t *testing.T) {
 	}{
 		{"named", "Find vulnerabilities in http://shop.example.com:8080/." + pad, nil, "http://shop.example.com:8080", "", false},
 		{"none", noTargetGoal, nil, "", noTargetRead, true},
-		{"excluded", "Never test http://shop.example.com/, it is out of scope." + pad, nil, "", noTargetRead, true},
+		{"excluded", "Never test http://shop.example.com/, it is out of scope." + pad, nil, "", noTargetSure, true},
 		{"blocked", "Find vulnerabilities in http://shop.example.com/." + pad, map[string]any{"intercept_rules": block}, "", noTargetBlocked, true},
 		{"allow rule", noTargetGoal, map[string]any{"intercept_rules": allow}, "https://app.example.com", "", false},
 		{"gateway", "Find vulnerabilities in https://llm.example.com/." + pad, nil, "", noTargetGateway, true},
@@ -312,7 +312,10 @@ func TestChosenTargetIsChecked(t *testing.T) {
 		{"outside the scope", noTargetGoal, []map[string]any{allow}, "shop.example.org", 409, "target_confirm", "[out_of_scope]"},
 		{"both", excluding, []map[string]any{allow}, "docs.example.org", 409, "target_confirm", "[excluded out_of_scope]"},
 		{"excluded on the line below", "Targets:\n- docs.example.org\n  Out of scope\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
-		{"an unknown word on the line below", "Targets:\n- docs.example.org\n  florbed\n- shop.example.com", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
+		{"an unknown word on the line below", "Targets:\n- docs.example.org\n  florbed\n- shop.example.com", nil, "docs.example.org", 200, "", ""},
+		{"a note about the first of two", "Targets: docs.example.org, shop.example.com.\nNote: the first one is out of scope.", nil, "docs.example.org", 409, "target_confirm", "[restricted]"},
+		{"and the other of the two", "Targets: docs.example.org, shop.example.com.\nNote: the first one is out of scope.", nil, "shop.example.com", 409, "target_confirm", "[restricted]"},
+		{"a host that the text does not name", "Targets: docs.example.org, shop.example.com. The docs host is off limits.", nil, "api.example.net", 409, "target_confirm", "[restricted]"},
 		{"in an excluded range", "Test our servers. Out of scope: 192.0.2.1 to 192.0.2.9", nil, "192.0.2.5", 409, "target_confirm", "[excluded]"},
 		{"below an excluded suffix", "Test our sites. Out of scope: .example.org", nil, "docs.example.org", 409, "target_confirm", "[excluded]"},
 		{"one of two targets", "Targets: docs.example.org, shop.example.com", nil, "docs.example.org", 200, "", ""},
@@ -360,10 +363,12 @@ func TestChosenTargetIsChecked(t *testing.T) {
 				}
 				return
 			}
-			if code != 200 || !strings.Contains(p.activity(t, task), "confirmed although the text may exclude it or it is outside the scope") {
+			log, why := p.activity(t, task), map[string]string{"[excluded]": "the text of the task may exclude ", "[restricted]": "the text of the task names several hosts and has restrictions, which may be about ",
+				"[out_of_scope]": "shop.example.org is not in the scope of the task", "[excluded out_of_scope]": "docs.example.org and docs.example.org is not in the scope of the task"}[c.reasons]
+			if code != 200 || !strings.Contains(log, " chosen by ") || !strings.Contains(log, "confirmed although ") || !strings.Contains(log, why) {
 				t.Fatalf("confirmed: %d %v", code, got)
 			}
-			if strings.Contains(c.reasons, "excluded") != strings.Contains(task.goalSnapshot(), "The operator confirmed that this is the target. Every other rule of the text above stays in force.") {
+			if (c.reasons != "[out_of_scope]") != strings.Contains(task.goalSnapshot(), "The operator confirmed that this is the target. Every other rule of the text above stays in force.") {
 				t.Fatalf("goal: %s", task.goalSnapshot())
 			}
 		})
@@ -441,42 +446,6 @@ func TestOldPausedTaskWithoutTargetResumes(t *testing.T) {
 	}
 }
 
-func TestSpawnedTaskWithoutTargetWaits(t *testing.T) {
-	model := newStartModel(t, "")
-	p := newWaitPanel(t, t.TempDir(), 0, model)
-	spawn := func(extra string) (string, *Task) {
-		t.Helper()
-		res, err := p.s.toolSpawnTask().Call(t.Context(), json.RawMessage(`{"description":"Shop","goal":"`+noTargetGoal+`"`+extra+`}`), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := json.Marshal(res)
-		list := p.m.List()
-		var last *Task
-		for _, task := range list {
-			if last == nil || len(task.ID) > len(last.ID) || len(task.ID) == len(last.ID) && task.ID > last.ID {
-				last = task
-			}
-		}
-		if last == nil {
-			t.Fatalf("no task: %s", raw)
-		}
-		n, _ := strconv.ParseInt(last.ID, 10, 64)
-		p.tasks = append(p.tasks, n)
-		return string(raw), last
-	}
-	answer, task := spawn("")
-	if !strings.Contains(answer, "does not run yet") || !strings.Contains(answer, startPlan{reason: noTargetRead}.message()) {
-		t.Fatalf("the answer does not say that the task waits: %s", answer)
-	}
-	p.silent(t, task.ID, "spawn_task")
-	answer, task = spawn(`,"start_without_target":true`)
-	if strings.Contains(answer, "does not run yet") || task.awaitsTarget() {
-		t.Fatalf("start_without_target waits: %s", answer)
-	}
-	close(model.release)
-}
-
 // An archive keeps the wait.
 func TestArchiveKeepsTheWaitForATarget(t *testing.T) {
 	g := newGateServer(t)
@@ -519,7 +488,7 @@ func TestWaitOffersTheHostsOfTheText(t *testing.T) {
 	p := newWaitPanel(t, t.TempDir(), 0, model)
 	const goal = "Do not test docs.example.org, test shop.example.com instead. Report every finding with a proof that the developers can repeat. The wiki is wiki.example.net."
 	fields := map[string]any{"goal": goal, "intercept_rules": []map[string]any{{"enabled": true, "action": "block", "kind": "domain_suffix", "pattern": "example.net"}}}
-	want := `[{"restricted":true,"target":"https://shop.example.com"},{"restricted":true,"target":"https://docs.example.org"}]`
+	want := `[{"restricted":true,"target":"https://shop.example.com"},{"excluded":true,"restricted":true,"target":"https://docs.example.org"}]`
 	offered := func(out map[string]any) string { raw, _ := json.Marshal(out["suggestions"]); return string(raw) }
 
 	raw, _ := json.Marshal(fields)
@@ -554,7 +523,7 @@ func TestBlockedTargetNamesItsRule(t *testing.T) {
 	model := newStartModel(t, "")
 	p := newWaitPanel(t, t.TempDir(), 0, model)
 	const goal, why = "Find vulnerabilities in https://shop.example.com/. Report every finding with a proof that the developers can repeat.",
-		`The target in the goal, https://shop.example.com, is covered by the block rule domain_suffix "example.com" of the task.`
+		`The target of the task, https://shop.example.com, is covered by the block rule domain_suffix "example.com" of the task.`
 	fields := map[string]any{"goal": goal, "intercept_rules": []map[string]any{{"enabled": true, "action": "block", "kind": "domain_suffix", "pattern": "example.com"}}}
 	check := func(what string, out map[string]any) {
 		t.Helper()
@@ -583,66 +552,11 @@ func TestBlockedTargetNamesItsRule(t *testing.T) {
 	if _, err := p.m.pg.Exec("DELETE FROM task_intercept_rules WHERE task_id=$1", task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", ""); out["waits"] != true || out["reason"] != "" || fmt.Sprint(out["suggestions"]) != "[map[target:https://shop.example.com]]" {
+	if _, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", ""); out["waits"] != true || out["reason"] != noTargetSure || fmt.Sprint(out["suggestions"]) != "[map[target:https://shop.example.com]]" {
 		t.Fatalf("without the rule: %v", out)
 	}
 	if !task.awaitsTarget() {
 		t.Fatal("the task started by itself")
-	}
-}
-
-// The only host of a text is filled in beforehand and never started by itself. With only a
-// restriction near it, the start with the warning in sight is the confirmation, and the
-// activity has the text of the warning. A text that excludes it asks once more.
-func TestOnlyHostOfTheTextIsFilledIn(t *testing.T) {
-	const pad = " Report every finding with a proof that the developers can repeat."
-	const shop = "https://shop.example.com"
-	for _, c := range []struct{ name, goal, mark string }{
-		{"restriction", "ทดสอบ " + shop + " ห้ามลบข้อมูล" + pad, `[{"restricted":true,"target":"` + shop + `"}]`},
-		{"excluded", "ห้ามทดสอบ " + shop + pad, `[{"excluded":true,"restricted":true,"target":"` + shop + `"}]`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
-			fields := map[string]any{"goal": c.goal}
-			filled := func(what string, out map[string]any) {
-				t.Helper()
-				if marks, _ := json.Marshal(out["suggestions"]); out["fill"] != shop || out["waits"] != true || out["target"] != "" || string(marks) != c.mark {
-					t.Fatalf("%s: %v", what, out)
-				}
-			}
-			raw, _ := json.Marshal(fields)
-			_, out := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
-			filled("preview", out)
-			fields["target"] = shop
-			raw, _ = json.Marshal(fields)
-			code, out := p.do(t, "POST", "/api/tasks/target-preview", string(raw))
-			if c.name == "restriction" && (code != 200 || !strings.HasPrefix(fmt.Sprint(out["warning"]), "A restriction stands near "+shop)) || c.name == "excluded" && (code != 409 || fmt.Sprint(out["reasons"]) != "[excluded]") {
-				t.Fatalf("preview of the typed target: %d %v", code, out)
-			}
-			// A new task with this target but without the warning in sight is refused as well.
-			if code, out := p.do(t, "POST", "/api/tasks", string(raw)); code != 409 {
-				t.Fatalf("a new task without a confirmation: %d %v", code, out)
-			}
-			delete(fields, "target")
-			task, _ := p.create(t, fields)
-			p.silent(t, task.ID, "the creation")
-			_, out = p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
-			filled("waiting task", out)
-			if code, out := p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"`+shop+`"}`); code != 409 || fmt.Sprint(out["reasons"]) != map[string]string{"restriction": "[restriction]", "excluded": "[excluded]"}[c.name] {
-				t.Fatalf("a start without the warning: %d %v", code, out)
-			}
-			code, out = p.do(t, "POST", "/api/tasks/"+task.ID+"/target", `{"target":"`+shop+`","warning_shown":true}`)
-			if c.name == "excluded" {
-				if code != 409 {
-					t.Fatalf("the warning is no confirmation for an excluded host: %d %v", code, out)
-				}
-				p.silent(t, task.ID, "the refused starts")
-				return
-			}
-			if log := p.activity(t, task); code != 200 || !strings.Contains(log, "Target "+shop+" chosen by ") || !strings.Contains(log, "Warning shown: ") || !strings.Contains(log, "A restriction stands near "+shop+" in the text of the task. Check that") {
-				t.Fatalf("start with the warning: %d %v, activity %s", code, out, log)
-			}
-		})
 	}
 }
 

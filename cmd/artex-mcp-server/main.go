@@ -246,7 +246,8 @@ func newMCPServer(client *apiClient) *mcpServer {
 					"turbo":                map[string]any{"type": "boolean", "description": "optional Turbo mode switch (default false; pass true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions)"},
 					"task_mode":            map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile":     map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
-					"start_without_target": map[string]any{"type": "boolean", "description": "optional (default false): a task whose goal names no readable target is created, but waits until a person chooses the target in the Web UI (awaiting_target in the answer). Pass true only for a task that needs no target; it then starts at once"},
+					"start_without_target": map[string]any{"type": "boolean", "description": "optional (default false): start a task that needs no target at once, instead of letting it wait for one"},
+					"target":               str("optional: the one host, IP address or http(s) URL that the operator wants tested. Without it the task starts by itself only when name, description and goal together name exactly one host and refuse nothing; otherwise it is created, but waits until a person chooses the target in the Web UI (awaiting_target in the answer). When the text may exclude the target, the call is refused with the reason: a person has to confirm it in the Web UI"),
 				}, "description", "goal"),
 				Annotations: wr,
 			},
@@ -473,8 +474,9 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			TaskMode           string  `json:"task_mode"`
 			CoverageProfile    string  `json:"coverage_profile"`
 			StartWithoutTarget bool    `json:"start_without_target"`
+			Target             string  `json:"target"`
 		}
-		if err := decodeStrictObjectArgs(rawArgs, &a, "name", "description", "goal", "company_ids", "turbo", "task_mode", "coverage_profile", "start_without_target"); err != nil {
+		if err := decodeStrictObjectArgs(rawArgs, &a, "name", "description", "goal", "company_ids", "turbo", "task_mode", "coverage_profile", "start_without_target", "target"); err != nil {
 			return "", err
 		}
 		if strings.TrimSpace(a.Description) == "" || strings.TrimSpace(a.Goal) == "" {
@@ -502,6 +504,9 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		}
 		if a.StartWithoutTarget {
 			payload["start_without_target"] = true
+		}
+		if target := strings.TrimSpace(a.Target); target != "" {
+			payload["target"] = target
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/tasks", payload)
 	case "artex_list_findings":

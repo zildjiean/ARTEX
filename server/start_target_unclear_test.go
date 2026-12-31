@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The plain forms are all that is taken by itself when a text names more than one host.
+// The plain forms: the form fills in the target, also when the text names other hosts.
 func TestPlainFormsGiveTheTarget(t *testing.T) {
 	for _, text := range []string{
 		"Target: {S}\nOut of scope: {D}", "Out of scope: {D}\nTarget: {S}", "Targets:\n- {S}\n\nOut of scope:\n- {D}\n- mail.example.org",
@@ -33,7 +33,7 @@ func TestUnknownWordsGiveNoTarget(t *testing.T) {
 		"Targets:\n- {D}\n  {W}\n- {S}", "Targets:\n- {D}\n{W}\n- {S}", "Targets:\n- {D}\n  - {W}\n- {S}", "Targets:\n- {D} {W}\n- {S}", "Targets:\n1. {D}\n   {W}\n2. {S}", "Targets:\n{W}\n- {D}\n\n- {S}",
 		"Target: {D}\n{W}\n\nTarget: {S}", "Target: {D}\n{W}\nTarget: {S}", "## Targets\n### {D}\n{W}\n### {S}", "## Target\n{D}\n{W}\n\n## Out of scope\n{S}",
 		"Target: {D}\n{W}\nOut of scope: {S}", "Target: {D} {W}\nOut of scope: {S}", "{W}:\nTarget: {D}\n\nOut of scope: {S}", "# {W}\n{D}\n\n# Target\n{S}\n\n# Out of scope\n{D}",
-		"Target: {D}\n\n{D} is {W}, test {S}", "Target: {D}\n\n{D} {W}\n{S}", "Target: {D}\nReference: {S}", "Target: {D}\n\nThe shop is at {S}", "Target: {D}\n\nOut of scope:\n- {S}\n- {D} ({W})", "Target: {D}\n\nOut of scope:\n- {S} (old)\nTest {S}, {D} {W}", "| Target | {W} |\n| {D} | {W} |\n| {S} | yes |",
+		"Target: {D}\n\n{D} is {W}, test {S}", "Target: {D}\n\n{D} {W}\n{S}", "Target: {D}\n\nOut of scope:\n- {S}\n- {D} ({W})", "| Target | {W} |\n| {D} | {W} |\n| {S} | yes |",
 	}
 	for _, form := range forms {
 		for _, word := range words {
@@ -76,8 +76,7 @@ func TestSecondHostThatIsNotReadWaits(t *testing.T) {
 	}
 }
 
-// The first line of a long goal is known word for word. The notes below it may name
-// services, but not the target again.
+// The first line of a long goal, with notes below it that name services.
 func TestOwnGoalLineGivesTheTarget(t *testing.T) {
 	const (
 		line  = "เป้าหมาย: {S} และทุก subdomain ของ example.com (asset อื่นที่เจอระหว่าง recon จดใน ledger ว่า out-of-scope ห้ามทดสอบ)"
@@ -87,14 +86,13 @@ func TestOwnGoalLineGivesTheTarget(t *testing.T) {
 		line:         shopURL + ":443",
 		line + notes: shopURL + ":443",
 		strings.Replace(line, "(asset", "(เฉพาะ host ที่ระบุใน Target และ subdomain; asset", 1) + notes: shopURL + ":443",
-		strings.Replace(line, "{S}", "{S}, https://api.example.com", 1) + notes:                         shopURL + ":443",
-		// Not the line as it is known, or more about the target below it.
-		strings.Replace(line, "{S}", "{S} (florbed)", 1) + notes:   "",
-		strings.Replace(line, "ห้ามทดสอบ)", "florbed)", 1) + notes: "",
-		line + notes + "\n{S} florbed":                             "",
-		line + notes + "\nTarget: {D}":                             "",
-		"{D}\n" + line + notes:                                     "",
-		line + "\n" + line:                                         "",
+		strings.Replace(line, "{S}", "{S}, https://api.example.com", 1) + notes:                         "", // the person picks one
+		strings.Replace(line, "{S}", "{S} (florbed)", 1) + notes:                                        "",
+		strings.Replace(line, "ห้ามทดสอบ)", "florbed)", 1) + notes:                                      shopURL + ":443",
+		line + notes + "\n{S} florbed": "",
+		line + notes + "\nTarget: {D}": "",
+		"{D}\n" + line + notes:         shopURL + ":443",
+		line + "\n" + line:             shopURL + ":443",
 	} {
 		for _, text := range []string{fill(text), strings.ReplaceAll(fill(text), "\n", "\r\n")} {
 			if got := rootOf(text); got != want {
@@ -121,22 +119,23 @@ func TestRestrictionBelowTheHostNeedsConfirmation(t *testing.T) {
 				if got := rootOf(text); strings.Contains(got, "docs.example.org") {
 					t.Errorf("%q: root %q", text, got)
 				}
-				if !readText(text, nil).needsConfirmation("docs.example.org", nil) {
-					t.Errorf("%q: docs.example.org needs no confirmation", text)
+				for _, f := range readText(text, nil).found() {
+					if restricts(word) && !f.Restricted {
+						t.Errorf("%q: %s has no mark", text, f.Target)
+					}
 				}
 			}
 		}
 	}
-	for _, text := range []string{"Target: docs.example.org\n\nwithdrawn\n\n- ร้านค้า.ไทย", "Targets: docs.example.org\nwithdrawn shop.example.com",
-		"Scope\nhttps://shop.example.com\n\nข้อยกเว้น\nร้านค้า.ไทย\nhttps://docs.example.org\n\nReport in Thai."} {
-		if !readText(text, nil).needsConfirmation("docs.example.org", nil) {
+	for _, text := range []string{"Targets: docs.example.org\nwithdrawn shop.example.com"} {
+		if readText(text, nil).clear("docs.example.org", nil) {
 			t.Errorf("%q: needs no confirmation", text)
 		}
 	}
 	// Two plain targets: a pick needs no second click.
 	for _, text := range []string{"Targets: {D}, {S}", "Targets:\n- {D}\n- {S}", "Target: {D}\nTarget: {S}", "Target: {D} and {S}\n\nOut of scope: https://mail.example.org", "Test {D} and {S}", "1. {D}\n2. {S}"} {
 		for _, host := range []string{"docs.example.org", "shop.example.com"} {
-			if readText(fill(text), nil).needsConfirmation(host, nil) {
+			if !readText(fill(text), nil).clear(host, nil) {
 				t.Errorf("%q: %s needs a confirmation", fill(text), host)
 			}
 		}
@@ -161,10 +160,13 @@ func TestExcludedRangeAndSuffix(t *testing.T) {
 					if strings.Contains(wide, "\u200b") && (strings.Contains(label, "withdrawn") || strings.Contains(label, "Florbed")) {
 						continue // the only host of the text, with a word that no list has
 					}
-					if got := rootOf(text); got != "" {
+					if got := rootOf(text); got != "" && wide != "docs[.]example[.]org" {
 						t.Errorf("%q: root %q", text, got)
 					}
-					if wide != "10.0.0" && wide != "docs[.]example[.]org" && !readText(text, nil).needsConfirmation(host, nil) {
+					if notes, _ := textNotes(text, host); len(notes) != 1 && !strings.Contains(label, "\n") {
+						t.Errorf("%q: shows %q", text, notes)
+					}
+					if wide != "10.0.0" && wide != "docs[.]example[.]org" && readText(text, nil).clear(host, nil) {
 						t.Errorf("%q: %s needs no confirmation", text, host)
 					}
 				}
@@ -195,8 +197,9 @@ func TestAndStopIsHarmlessOnlyBehindARecord(t *testing.T) {
 		"{D}: record that the customer called and stop":      "",
 		"Look at {D} and stop.":                              "",
 	} {
-		if got := rootOf(fill(text)); got != want {
-			t.Errorf("%q: root %q, want %q", fill(text), got, want)
+		words := blankHarmless(maskHosts(fill(text), hostMentions(fill(text), nil)))
+		if got := restricts(words); got != (want == "") {
+			t.Errorf("%q: restricts %v", fill(text), got)
 		}
 	}
 }

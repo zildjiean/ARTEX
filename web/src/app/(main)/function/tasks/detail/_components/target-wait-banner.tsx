@@ -9,51 +9,35 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import {
-  noTargetText,
-  refusalText,
-  suggestionWarning,
-  type TargetPreview,
-  type TargetRefusal,
-  targetRefusal,
-} from "@/lib/task-target";
-import { cn } from "@/lib/utils";
+import { noTargetText, refusalText, targetRefusal } from "@/lib/task-target";
 
-import { REFUSAL_TEXT, TargetSuggestions } from "../../_components/task-target-field";
+import {
+  TargetCheckFailed,
+  TargetConfirm,
+  TargetNotes,
+  TargetSuggestions,
+  targetIsReady,
+  useTargetCheck,
+} from "../../_components/task-target-field";
 
 // TargetWaitBanner ends the wait of a task without a target: a person names the target, or
-// starts the task without one. A host that the text excludes or that is outside the scope
-// needs a second click; a block rule is final.
+// starts the task without one. What speaks against the target stands beside it, as in the
+// form of a new task.
 export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStarted: () => void }) {
   const id = React.useId();
-  const [target, setTarget] = React.useState("");
-  const [refusal, setRefusal] = React.useState<TargetRefusal | null>(null);
+  const [typed, setTyped] = React.useState<string | null>(null);
+  const [confirmed, setConfirmed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-  const [state, setState] = React.useState<TargetPreview | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
-  const suggestions = state?.suggestions ?? [];
-  const only = state?.fill ?? "";
-  const filled = only !== "" && target === only;
-  const warning = filled && !refusal ? suggestions.map(suggestionWarning).join("") : "";
-  React.useEffect(() => {
-    const ctl = new AbortController();
-    api.taskTargetState(taskId, ctl.signal).then(
-      (found) => {
-        if (ctl.signal.aborted) return;
-        setState(found);
-        // Filled beforehand, so that one click confirms it. It never starts by itself.
-        setTarget((typed) => typed || (found.fill ?? ""));
-      },
-      () => {
-        // the field works without it
-      },
-    );
-    return () => ctl.abort();
-  }, [taskId]);
+  const check = useTargetCheck({ id: taskId, target: typed === null ? null : typed.trim() }, api.taskTargetState);
+  const { target, ofText, reasons, problem } = check;
+  const choose = (next: string) => {
+    setTyped(next);
+    setConfirmed(false);
+  };
 
   const start = async (choice: Parameters<typeof api.chooseTaskTarget>[1]) => {
     setBusy(true);
-    setRefusal(null);
     try {
       const task = await api.chooseTaskTarget(taskId, choice);
       if (task.start_error) {
@@ -64,9 +48,10 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
       onStarted();
     } catch (error) {
       const refused = targetRefusal(error);
-      setRefusal(refused);
-      if (refused) input.current?.focus(); // the button was disabled and lost the focus
-      if (!refused) toast.error(t("Operation failed: {error}", { error: (error as Error).message }));
+      setConfirmed(false);
+      check.retry(); // the task or its rules may have changed
+      input.current?.focus(); // the button was disabled and lost the focus
+      toast.error(refused ? refusalText(refused) : t("Operation failed: {error}", { error: (error as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -84,26 +69,27 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
             {t("This task waits for a target")}
           </h2>
           <p className="text-xs">
-            {state?.reason && `${noTargetText(state)} `}
+            {ofText?.reason && `${noTargetText(ofText)} `}
             {t("No agent runs and no request goes out until you choose the target or start the task without one.")}
           </p>
-          {filled && <p className="text-xs">{t("The only suggestion is filled in for you. Check it, then start.")}</p>}
+          {typed === null && target !== "" && (
+            <p className="text-xs">{t("The target of the text is filled in for you. Check it, then start.")}</p>
+          )}
         </div>
       </div>
-      <TargetSuggestions
-        suggestions={suggestions}
-        picked={target}
-        disabled={busy}
-        onPick={(picked) => {
-          setTarget(picked);
-          setRefusal(null);
-        }}
-      />
+      <TargetSuggestions suggestions={ofText?.suggestions ?? []} picked={target} disabled={busy} onPick={choose} />
+      <TargetNotes id={id} check={check} />
+      {check.error !== "" && <TargetCheckFailed error={check.error} onRetry={check.retry} />}
+      {reasons.length > 0 && (
+        <TargetConfirm id={id} target={target} checked={confirmed} disabled={busy} onChange={setConfirmed} />
+      )}
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (target.trim()) void start({ target: target.trim(), warningShown: warning !== "" });
+          if (target && targetIsReady(check, confirmed)) {
+            void start({ target, targetShown: check.shown, confirmTarget: confirmed });
+          }
         }}
       >
         <Input
@@ -114,16 +100,13 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           autoCapitalize="none"
           autoComplete="off"
           spellCheck={false}
-          value={target}
+          value={typed ?? target}
           readOnly={busy}
-          aria-invalid={refusal !== null}
-          aria-describedby={refusal || warning ? `${id}-refusal` : undefined}
-          onChange={(e) => {
-            setTarget(e.target.value);
-            setRefusal(null);
-          }}
+          aria-invalid={problem !== null || reasons.length > 0}
+          aria-describedby={problem || reasons.length > 0 ? `${id}-refusal` : undefined}
+          onChange={(e) => choose(e.target.value)}
         />
-        <Button type="submit" disabled={busy || !target.trim()}>
+        <Button type="submit" disabled={busy || !target || !targetIsReady(check, confirmed)}>
           {t("Start with this target")}
         </Button>
         <Button
@@ -136,24 +119,6 @@ export function TargetWaitBanner({ taskId, onStarted }: { taskId: string; onStar
           {t("Start without a target")}
         </Button>
       </form>
-      <div role="alert" className={cn("flex flex-wrap items-center gap-2 text-xs empty:hidden", REFUSAL_TEXT)}>
-        {(refusal || warning) && (
-          <span id={`${id}-refusal`} className="min-w-0 break-words">
-            {refusal ? refusalText(refusal) : warning}
-          </span>
-        )}
-        {refusal?.code === "target_confirm" && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="text-foreground"
-            disabled={busy}
-            onClick={() => void start({ target: target.trim(), confirmTarget: true })}
-          >
-            {t("Use this target anyway")}
-          </Button>
-        )}
-      </div>
     </section>
   );
 }

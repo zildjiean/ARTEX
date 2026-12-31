@@ -1020,16 +1020,35 @@ function mockChosenTarget(target: string): string {
   return /^https?:/i.test(target) ? target : `https://${target}`;
 }
 
-// The first host name in the text; the real reading also knows rules and exclusions.
+// A simple reading: the hosts of the text, and the lines with a refusal. The real one also
+// knows rules, ranges and exclusions.
 function mockTargetPreview(b: Record<string, unknown>) {
   const typed = String(b.target ?? "").trim();
-  const read = /(https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(:\d+)?/i.exec(`${b.description ?? ""} ${b.goal ?? ""}`);
-  const target = typed || (read?.[0] ?? "");
+  const text = [b.name, b.description, b.goal].map((part) => String(part ?? "")).join("\n");
+  const hosts = [...new Set(text.match(/(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(:\d+)?/gi) ?? [])].map(mockChosenTarget);
+  const lines = text.split("\n").filter((line) => /out of scope|do not|never|\bno\b|ห้าม|ยกเว้น/i.test(line));
+  const target = typed ? mockChosenTarget(typed) : "";
+  const fill = target || (hosts.length === 1 ? hosts[0] : "");
+  const restricted = lines.length > 0 || undefined;
+  if (typed && restricted && hosts.length > 1 && b.confirm_target !== true) {
+    throw new ApiError("confirm to use it anyway", 409, {
+      code: "target_confirm",
+      reasons: ["restricted"],
+      target,
+      lines,
+      target_shown: "mock",
+    });
+  }
   return {
-    target: target && mockChosenTarget(target),
-    waits: !target,
-    reason: target ? "" : "no_target",
-    suggestions: [],
+    target: target || (restricted ? "" : fill),
+    waits: !target && (fill === "" || lines.length > 0),
+    reason: hosts.length === 0 ? "no_target" : target || (fill && !restricted) ? "" : "unconfirmed",
+    suggestions: typed ? [] : hosts.map((host) => ({ target: host, restricted })),
+    fill,
+    lines,
+    target_shown: "mock",
+    none_shown: "mock-none",
+    reasons: [],
   };
 }
 
@@ -1279,12 +1298,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/tasks/target-preview" && m === "POST") return mockTargetPreview(b);
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "target" && m === "GET") {
-    return {
-      target: "",
-      waits: true,
-      reason: "no_target",
-      suggestions: [{ target: "https://shop.example.com" }, { target: "https://docs.example.org", restricted: true }],
-    };
+    const task = mockTasks.find((item) => item.id === seg[1]);
+    const text = task?.goal || "Targets: https://shop.example.com, https://docs.example.org";
+    return { ...mockTargetPreview({ goal: text, target: q.get("target") }), waits: true };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "target" && m === "POST") {
     const task = mockTasks.find((item) => item.id === seg[1]);

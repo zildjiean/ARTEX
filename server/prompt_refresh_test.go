@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 func TestPlannerDefaultHasTheFirstRequestRule(t *testing.T) {
@@ -155,7 +159,7 @@ func TestPromptDefaultInTheEditor(t *testing.T) {
 // description does not swallow the label at the start of the goal.
 func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 	g := newGateServer(t)
-	in := map[string]any{"description": "Do not run DoS", "goal": "Target https://shop.example.com\nFind every vulnerability of the shop and prove each one with a request and its response."}
+	in := map[string]any{"description": "Report in English", "goal": "Target https://shop.example.com\nFind every vulnerability of the shop and prove each one with a request and its response."}
 	body, _ := json.Marshal(in)
 	code, out := g.do(t, "POST", "/api/tasks", string(body))
 	created, _ := out["id"].(string)
@@ -163,7 +167,10 @@ func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 		t.Fatalf("create: %d %v", code, out)
 	}
 	g.cleanupTask(t, created)
-	res, err := g.s.toolSpawnTask().Call(context.Background(), body, nil)
+	parent := g.newTask(t, db.TaskCreateOptions{Launch: db.TaskLaunchOptions{TaskStartTarget: db.TaskStartTarget{StartTarget: "https://shop.example.com", TargetConfirmed: true}}})
+	parent.Goal = "Test https://shop.example.com"
+	caller := intercept.WithTargetScope(context.Background(), parent.targetScope(time.Minute))
+	res, err := g.s.toolSpawnTask().Call(caller, body, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("spawn_task: %v %s", err, res.Flatten())
 	}

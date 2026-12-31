@@ -210,11 +210,13 @@ test("a confirmed target is asked for again when the target, the text or the rul
     { type: "formFieldChanged", patch: { confirmTarget: true } },
   ]);
   assert.equal(confirmed.form.confirmTarget, true);
-  assert.equal(reduce([{ type: "formFieldChanged", patch: { name: "Shop" } }], confirmed).form.confirmTarget, true);
+  assert.equal(reduce([{ type: "formFieldChanged", patch: { turbo: true } }], confirmed).form.confirmTarget, true);
   for (const action of [
     { type: "formFieldChanged", patch: { target: "www.example.org" } },
     { type: "formFieldChanged", patch: { goal: "Never test www.example.org." } },
     { type: "formFieldChanged", patch: { companyIDs: [1] } },
+    { type: "formFieldChanged", patch: { name: "Never test docs.example.org" } },
+    { type: "formFieldChanged", patch: { sourceTaskIDs: ["1"] } },
     { type: "filesUploaded", manifestLines: ["- /a (1 B)"] },
     {
       type: "templateApplied",
@@ -230,7 +232,7 @@ test("taskCreated clears the choice of the target", () => {
     { type: "formFieldChanged", patch: { target: "shop.example.com", confirmTarget: true, startWithoutTarget: true } },
   ]);
   const { form } = reduce([{ type: "taskCreated", submitted: draft.form }], draft);
-  assert.deepEqual([form.target, form.confirmTarget, form.startWithoutTarget], ["", false, false]);
+  assert.deepEqual([form.target, form.confirmTarget, form.startWithoutTarget], [null, false, false]);
 });
 
 test("a target that was chosen for one text does not stay for another", () => {
@@ -245,12 +247,13 @@ test("a target that was chosen for one text does not stay for another", () => {
     interceptRules: [],
   };
   for (const [action, target] of [
-    [{ type: "formFieldChanged", patch: { goal: "Target: https://new.example.org" } }, ""],
-    [{ type: "formFieldChanged", patch: { description: "Only b.example.com." } }, ""],
-    [{ type: "templateApplied", template }, ""],
+    [{ type: "formFieldChanged", patch: { goal: "Target: https://new.example.org" } }, null],
+    [{ type: "formFieldChanged", patch: { description: "Only b.example.com." } }, null],
+    [{ type: "templateApplied", template }, null],
     [{ type: "formFieldChanged", patch: { goal: "Test a.example.com or b.example.com.\n" } }, "https://a.example.com"],
     [{ type: "formFieldChanged", patch: { name: "Shop" } }, "https://a.example.com"],
     [{ type: "filesUploaded", manifestLines: ["- /a (1 B)"] }, "https://a.example.com"],
+    [{ type: "formFieldChanged", patch: { target: "" } }, ""], // emptied: not the one of the text
   ]) {
     assert.equal(reduce([action], chosen).form.target, target, JSON.stringify(action));
   }

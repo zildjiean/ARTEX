@@ -187,7 +187,7 @@ func TestRuleNeverMakesAnExcludedHostTheRoot(t *testing.T) {
 	}
 	for _, text := range texts {
 		text = tableHosts.Replace(text)
-		for _, full := range []string{text, "Test shop.example.com\n\n" + text, text + "\n\nTest https://shop.example.com", taskText(text, "https://shop.example.com"), taskText("Test the shop", text)} {
+		for _, full := range []string{text, "Test shop.example.com\n\n" + text, text + "\n\nTest https://shop.example.com", taskText("", text, "https://shop.example.com"), taskText("", "Test the shop", text)} {
 			checkTable(t, full)
 		}
 	}
@@ -233,7 +233,7 @@ func TestRuleAndTextNameTheTarget(t *testing.T) {
 			t.Errorf("%q: root %q", text, got)
 		}
 	}
-	if got := rootOf(taskText("Out of scope:\ndocs.example.org\nmail.example.org", "Target: https://shop.example.com")); got != "https://shop.example.com:443" {
+	if got := rootOf(taskText("", "Out of scope:\ndocs.example.org\nmail.example.org", "Target: https://shop.example.com")); got != "https://shop.example.com:443" {
 		t.Errorf("a list at the end of the description: root %q", got)
 	}
 }

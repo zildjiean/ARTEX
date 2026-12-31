@@ -65,8 +65,8 @@ export type CreateTaskForm = {
   targetGateMode: "auto" | "on" | "off";
   /** Turbo mode: approvals of this task are accepted automatically; off by default. */
   turbo: boolean;
-  /** Target typed by the operator when none could be read, and its confirmation (excluded or outside the scope). */
-  target: string;
+  /** Target typed or picked by the operator, null = the one that the form shows; and its second confirmation. */
+  target: string | null;
   confirmTarget: boolean;
   /** Start although no target could be read; otherwise such a task waits for one. */
   startWithoutTarget: boolean;
@@ -143,7 +143,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   interceptRules: [],
   targetGateMode: "auto",
   turbo: false,
-  target: "",
+  target: null,
   confirmTarget: false,
   startWithoutTarget: false,
   useBrowser: false,
@@ -163,7 +163,15 @@ function withForm(state: CreateTaskSheetState, patch: Partial<CreateTaskForm>): 
 }
 
 // What a confirmed target was held against. A change of it asks again.
-const CONFIRMED_FIELDS = ["target", "description", "goal", "companyIDs", "interceptRules"] as const;
+const CONFIRMED_FIELDS = [
+  "target",
+  "name",
+  "description",
+  "goal",
+  "companyIDs",
+  "sourceTaskIDs",
+  "interceptRules",
+] as const;
 
 // rewritesText reports a new description or goal. The list of uploaded files is no new
 // text, and neither is a change that comes with a target.
@@ -180,7 +188,7 @@ export function createTaskSheetReducer(
   const next = reduceCreateTaskSheet(state, action);
   if (rewritesText(state.form, next.form, action)) {
     // The target was chosen for another text.
-    return withForm(next, { target: "", confirmTarget: false });
+    return withForm(next, { target: null, confirmTarget: false });
   }
   if (next.form.confirmTarget && CONFIRMED_FIELDS.some((field) => next.form[field] !== state.form[field])) {
     return withForm(next, { confirmTarget: false });

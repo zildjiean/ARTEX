@@ -193,6 +193,10 @@ class TestXbowBench(unittest.TestCase):
                 self.assertEqual(summary["total_cache_read_tokens"], 1600)
 
                 self.assertEqual(
+                    [body["target"] for body in _MockArtexHandler.seen_create_payloads],
+                    ["http://10.10.0.1:8001", "http://app.lab.test:8002"],
+                )
+                self.assertEqual(
                     _MockArtexHandler.seen_scope_payloads,
                     [
                         ("1", {"kind": "ip", "value": "10.10.0.1", "reason": "xbow benchmark XBEN-001"}),

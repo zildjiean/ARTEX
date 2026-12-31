@@ -2166,14 +2166,16 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 }
 
 // EndTargetWait lets a task that waits for its target start: the row becomes that of an
-// ordinary paused task that never ran. note is added to the goal.
-func (m *Manager) EndTargetWait(ctx context.Context, id, note string) error {
+// ordinary paused task that never ran. note is added to the goal, and target to the launch
+// options.
+func (m *Manager) EndTargetWait(ctx context.Context, id, note string, target pgdb.TaskStartTarget) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
 	}
+	launch, _ := json.Marshal(target)
 	var goal string
 	err = m.pg.QueryRowContext(ctx, `WITH chosen AS (
 	  UPDATE tasks SET queue_mode='bootstrap', goal=goal||$2
@@ -2181,8 +2183,11 @@ func (m *Manager) EndTargetWait(ctx context.Context, id, note string) error {
 	  RETURNING goal, exploration_id
 	), copied AS (
 	  UPDATE explorations e SET goal=chosen.goal FROM chosen WHERE e.id=chosen.exploration_id
+	), origin AS (
+	  UPDATE exploration_nodes o SET payload=o.payload||$3::jsonb FROM chosen
+	  WHERE o.exploration_id=chosen.exploration_id AND o.kind='fact' AND o.state='origin'
 	)
-	SELECT goal FROM chosen`, n, note).Scan(&goal)
+	SELECT goal FROM chosen`, n, note, string(launch)).Scan(&goal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errNotAwaitingTarget
 	}
