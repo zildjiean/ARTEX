@@ -68,17 +68,27 @@ something else stops the panel at start. Ours have no numbered migration now; th
 when migration 25 was applied: that is upstream's `0025_company_scope_approved.sql`, the same file on both sides.
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9`, `xfinit-f302d6c` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9`, `xfinit-f302d6c`, `xfinit-6f042c5` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `f302d6cc` (PR 30 and PR 31 on `51be1d9`) on 2026-12-30 11:47 (UTC+7), only the panel image
+Deployed on the deployment host: `6f042c56` (PR 23, 24, 25 and 26 on `f302d6cc`: finding steps, the browser of a task, finding
+pictures and their check) since 2026-12-30, tag `xfinit-6f042c5`. Schema 52 to 59: seven migrations, `finding_pictures.sql`,
+`finding_pictures_archived.sql`, `finding_pictures_check.sql`, `finding_pictures_hidden.sql`, `finding_pictures_unsure.sql`,
+`finding_steps.sql` and `task_use_browser.sql`.
+
+**There is no way back to `f302d6cc` on this database.** Tried: it stops at start with "migration … (finding_pictures.sql)
+is applied in the database but missing from this binary". An older image knows these migrations as little. Both need the
+database dump from before the change to schema 59, and all that was written since then is lost. The way back from an image with AR and the follow-up of the pictures (PR 33 and PR 36) is
+`6f042c56`, without a database step: see "Way back to an image without AR" below.
+
+The deploy before: `f302d6cc` (PR 30 and PR 31 on `51be1d9`) on 2026-12-30 11:47 (UTC+7), only the panel image
 `artex` of the tag `xfinit-f302d6c`. Runner, worker, egress proxy and Postgres stayed as below; no migration (schema 52), no `.env`
 change. The page was away for 5 seconds. After it the five block rules for single-label names (`localhost`, `*.test` and so on) were
 switched on again.
 
-The way back is the panel image `xfinit-51be1d9`, without a database step. **First switch off every block rule for a single-label
-name, global and of a task, then change the image:** `51be1d9` lets such a rule close the egress scope of every task.
+The way back from `f302d6cc` was the panel image `xfinit-51be1d9`, without a database step (schema 52). **First switch off
+every block rule for a single-label name, global and of a task, then change the image:** `51be1d9` lets such a rule close the egress scope of every task.
 
-The deploy before: `51be1d9` (patches A-AH on upstream 86a0b018) on 2026-12-30 07:46 (UTC+7), images
+The deploy before that: `51be1d9` (patches A-AH on upstream 86a0b018) on 2026-12-30 07:46 (UTC+7), images
 `artex`, `artex-runner`, `artex-worker` and `artex-egress-proxy` of the tag `xfinit-51be1d9`, and the Postgres image of the
 compose file. Schema 31 to 52, no `.env` change, new network `capture-net`. The page was away for 2 min 37 s, most of it the
 database dump. Traffic retention by task (AD) is off, and so is the sweep of upstream. The LLM settings were taken as found.
@@ -243,6 +253,19 @@ Deploy notes:
   ORDER BY id;
   COMMIT;
   ```
+
+  Tried with `6f042c56` on a database that this version together with PR 36 had used (made-up tasks and a stand-in for the LLM):
+
+  - It starts, and the database stays as it is: 59 migrations before and after, none to undo. No task changed and no LLM call was
+    made by the start.
+  - The list of tasks shows a waiting task as paused, without a word about the target. Resume started one without a target, with a
+    call to the LLM. The query above listed the other one, and no longer the one that was started.
+  - A new task does not wait for a target, as before AR.
+  - A task with a confirmed target goes on after Resume. **Changing its host there (`POST /api/tasks/{id}/retarget`) leaves the confirmation of the old target in the
+    task.** When the newer image is back, a task of its agent for the old host would count as confirmed. So change the target of
+    such a task once more in the newer image, with the same old and new host: that removed the old confirmation.
+  - Back on the newer image, the task that nobody had touched waited again. The one that was resumed did not.
+  - `f302d6cc` did not start on this database (see the deploy above).
 - Patch D: no schema change, no migration, no new setting. When the provider refuses a request (stop reason
   `refusal` or `content_filter`, or an error with a refusal code such as HTTP 400 `content_policy_violation`),
   the request is not repeated and not sent to another profile. A refused goal decomposition ends the task with an
