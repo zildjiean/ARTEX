@@ -72,6 +72,7 @@ const waitingAdvice = "This is no error and nothing is lost: the task is stored 
 type startInput struct {
 	text           string   // taskText
 	later          []string // goals and constraints that were added while the task waited
+	parents        []string // those of the tasks whose agents led to this one, which it does not get itself
 	llm            []string // the hosts of the LLM gateway and of the LLM profiles, never a target
 	allow, block   []db.AssetInterceptRule
 	domains, cidrs []string    // the scope that the task has or will have
@@ -146,12 +147,11 @@ func (s *Server) propose(reading *textReading, rules []ruleTarget, in startInput
 			found = append([]foundHost{{fill, restricts(reading.raw), reading.excludes(canonicalTargetHost(host), nil), false}}, found...)
 		}
 	}
-	if examples := placeholders(in.full()); len(examples) > 0 {
-		example := func(target string) bool { return placeholderOf(examples, hostOf(target)) != "" }
-		found = slices.DeleteFunc(found, func(f foundHost) bool { return example(f.Target) })
-		if example(fill) {
-			fill = ""
-		}
+	examples := placeholders(in.full())
+	example := func(target string) bool { return placeholderOf(examples, hostOf(target)) != "" }
+	found = slices.DeleteFunc(found, func(f foundHost) bool { return example(f.Target) })
+	if inside, _ := inBrackets(in.full()); example(fill) || inside[hostOf(fill)] {
+		fill = ""
 	}
 	p := startPlan{reason: noTargetRead, found: s.offerable(slices.Clone(found), in)}
 	switch refused := cmp.Or(fill, firstTarget(found)); {
@@ -206,6 +206,9 @@ func (s *Server) refusedStart(host, raw, target string, in startInput) (startPla
 func (s *Server) offerable(found []foundHost, in startInput) []foundHost {
 	return slices.DeleteFunc(found, func(f foundHost) bool {
 		_, host, _, ok := parseTarget(f.Target)
+		if _, err := parseChosenTarget(f.Target); err != nil {
+			return true // "http://168364297/"
+		}
 		return !ok || slices.Contains(in.llm, canonicalTargetHost(host)) || s.blockedByRules(host, f.Target, in.block) != nil
 	})
 }
@@ -238,16 +241,25 @@ func (s *Server) isLLMGateway(host string) bool {
 // and of every stored profile, because a task can change to another one while it runs.
 func (s *Server) llmHosts(ctx context.Context) ([]string, error) {
 	hosts := []string{canonicalTargetHost(s.llmHost())}
+	add := func(cfg agent.Config) {
+		if u, err := url.Parse(cfg.EffectiveBaseURL()); err == nil {
+			hosts = append(hosts, canonicalTargetHost(u.Hostname()))
+		}
+	}
+	s.cfgMu.Lock()
+	global := s.llmCfg
+	s.cfgMu.Unlock()
+	if global.APIKey != "" {
+		add(global)
+	}
 	if s.m != nil && s.m.pg != nil {
 		profiles, err := s.m.pg.ListProfilesContext(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read the LLM profiles: %w", err)
 		}
 		for _, p := range profiles {
-			cfg, _ := s.profileConfig(p) // fills in the default address
-			if u, err := url.Parse(cfg.BaseURL); err == nil {
-				hosts = append(hosts, canonicalTargetHost(u.Hostname()))
-			}
+			cfg, _ := s.profileConfig(p)
+			add(cfg)
 		}
 	}
 	return slices.DeleteFunc(hosts, func(h string) bool { return h == "" }), nil
@@ -258,10 +270,10 @@ func (in startInput) full() string {
 	return strings.Join(append([]string{in.text}, in.later...), "\n\n"+goalMark)
 }
 
-// notes are the lines to compare the target with. What was added while the task waited is
-// always among them, and first.
+// notes are the lines to compare the target with. What was added while the task waited, or
+// to the task whose agent created it, is always among them. The line that names the target stands first and is never left out.
 func (in startInput) notes(target string) (lines []string, more int) {
-	for _, text := range in.later {
+	for _, text := range slices.Concat(in.later, in.parents) {
 		for line := range strings.Lines(newlines.Replace(text)) {
 			if line = strings.TrimSpace(line); line == "" {
 				continue
@@ -273,8 +285,17 @@ func (in startInput) notes(target string) (lines []string, more int) {
 			lines = append(lines, shortNote(line))
 		}
 	}
-	own, rest := textNotes(in.text, target)
-	return append(lines, own...), more + rest
+	all, first := readNotes(in.text, target)
+	if i := slices.Index(all, first); i >= 0 {
+		all = slices.Delete(all, i, i+1)
+	} else if inside, _ := inBrackets(in.full()); len(lines)+len(all) == 0 && !inside[target] {
+		first = "" // nothing to compare
+	}
+	own, rest := cutNotes(all)
+	if lines = append(lines, own...); first != "" {
+		lines = append([]string{shortNote(first)}, lines...)
+	}
+	return lines, more + rest
 }
 
 // chosenTarget is a target that a person typed: a host, an address or a URL.
@@ -353,6 +374,7 @@ const (
 	confirmRestricted = "restricted"      // several hosts, and the text refuses something
 	confirmLine       = "restricted_line" // one host, and a line that names it refuses something
 	confirmLater      = "later_note"      // goals or constraints were added while the task waited
+	confirmBracket    = "bracket"         // it stands only in brackets or quotes beside other words, or belongs to an example
 	confirmScope      = "out_of_scope"
 )
 
@@ -377,7 +399,9 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 		return startPlan{}, &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
 	}
 	examples := placeholders(in.full())
-	if example := placeholderOf(examples, c.host); example != "" {
+	example := placeholderOf(examples, c.host)
+	inside, outside := inBrackets(in.full())
+	if example != "" && !outside[c.host] {
 		return startPlan{}, &targetRefusal{Code: "target_placeholder", Target: target, Example: example,
 			Message: c.host + " stands in the placeholder " + example + " of the text; put the target in its place, without the words around it"}
 	}
@@ -398,6 +422,9 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 		reasons, why = append(reasons, confirmRestricted), append(why, "the text of the task names several hosts and has restrictions, which may be about "+c.host)
 	case reading.sameLine && reading.only() == c.host:
 		reasons, why = append(reasons, confirmLine), append(why, "a line of the text that names "+c.host+" has a restriction")
+	}
+	if example != "" || inside[c.host] {
+		reasons, why = append(reasons, confirmBracket), append(why, "the text has "+c.host+" in brackets or quotes or as an example, so it may be a placeholder")
 	}
 	if len(in.later) > 0 {
 		reasons, why = append(reasons, confirmLater), append(why, "goals or constraints were added while the task waited")
@@ -427,7 +454,7 @@ func (in startInput) mark(target string, reasons []string) string {
 			rules = append(rules, r.Action+" "+r.Kind+" "+r.Pattern)
 		}
 	}
-	raw, _ := json.Marshal([]any{newlines.Replace(in.full()), rules, in.domains, in.cidrs, target, reasons})
+	raw, _ := json.Marshal([]any{newlines.Replace(in.full()), rules, in.domains, in.cidrs, target, reasons, in.parents})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
 }
@@ -536,8 +563,8 @@ func (s *Server) planStart(ctx context.Context, n newTaskText, opts startOptions
 	return p, nil
 }
 
-// startTarget returns the target that a task started with, as far as the task still names it:
-// a retarget changes its text, but not how it started.
+// startTarget returns the target that a task started with, as far as the task still names it.
+// A move of the task takes it away (db.RetargetTask).
 func (s *Server) startTarget(ctx context.Context, id int64) (db.TaskStartTarget, error) {
 	t, ok := s.m.Task(strconv.FormatInt(id, 10))
 	if !ok || t.Store == nil {
@@ -689,6 +716,9 @@ func (s *Server) waitingInput(ctx context.Context, t *Task) (in startInput, err 
 	}
 	for _, n := range later {
 		in.later = append(in.later, n.text)
+	}
+	if in.parents, err = s.notesOfCreators(ctx, t); err != nil {
+		return in, err
 	}
 	if in.block, in.allow, err = s.m.Assets().TaskInterceptRulesSplitContext(ctx, taskID); err != nil {
 		return in, fmt.Errorf("read the rules of the task: %w", err)

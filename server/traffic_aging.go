@@ -185,6 +185,7 @@ type agingReport struct {
 	Unplaced []int64               `json:"unplaced"`
 	Unscoped []int64               `json:"unscoped"` // unfinished tasks that block every deletion
 	Unclear  []db.AgingHolder      `json:"unclear"`  // other work that does
+	Waiting  []int64               `json:"waiting"`  // the tasks in Unclear that wait for their target
 	// What is due and held only by Unscoped, Unclear and Unplaced.
 	BlockedHosts    int64      `json:"blocked_hosts"`
 	BlockedRequests int64      `json:"blocked_requests"`
@@ -852,7 +853,7 @@ func (a *trafficAging) preview(ctx context.Context, cfg agingConfig) (rep agingR
 		return rep, err
 	}
 	rep = agingReport{ID: fmt.Sprintf("%x", a.now().UnixNano()), Rules: agingRules, Clock: plan.Clock, At: a.now().Unix(), PackDays: cfg.PackDays, DeleteDays: cfg.DeleteDays,
-		File: est.File, Reserve: agingMinFree, Work: work, Nights: cfg.nights(work.Seconds), Hosts: map[string]int64{}, Requests: map[string]int64{}, Unplaced: plan.Unplaced, Unscoped: plan.Unscoped, Unclear: plan.Unclear}
+		File: est.File, Reserve: agingMinFree, Work: work, Nights: cfg.nights(work.Seconds), Hosts: map[string]int64{}, Requests: map[string]int64{}, Unplaced: plan.Unplaced, Unscoped: plan.Unscoped, Unclear: plan.Unclear, Waiting: plan.Waiting}
 	if clock.From != 0 {
 		rep.Jump = &clock
 	}

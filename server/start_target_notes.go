@@ -19,6 +19,26 @@ const (
 //
 // Of a long line only its sentences count. The lines that seem to be about hosts come first.
 func textNotes(text, target string) (lines []string, more int) {
+	lines, _ = readNotes(text, target)
+	return cutNotes(lines)
+}
+
+// cutNotes shortens the lines, and leaves out those behind the first ones.
+func cutNotes(all []string) (lines []string, more int) {
+	lines = []string{}
+	for i, line := range all {
+		if i == maxNotes {
+			return lines, len(all) - i
+		}
+		lines = append(lines, shortNote(line))
+	}
+	return lines, 0
+}
+
+// readNotes returns all lines of textNotes, and the line that names the target itself: the
+// one with a target label, else the first one.
+func readNotes(text, target string) (lines []string, names string) {
+	labelled := false
 	type note struct {
 		text string
 		rank int
@@ -49,6 +69,15 @@ func textNotes(text, target string) (lines []string, more int) {
 			other := reUnread.MatchString(raw) || unreadRange(raw, mentions) || slices.ContainsFunc(mentions, func(m hostMention) bool {
 				return m.last.IsValid() || slices.ContainsFunc(m.names, func(name string) bool { return name != target && !reCallback.MatchString(name) })
 			})
+			for _, m := range mentions {
+				if !slices.Contains(m.names, target) || labelled || m.last.IsValid() {
+					continue
+				}
+				labelled = reLabel.MatchString(strings.ToValidUTF8(spaced[max(0, m.start-300):m.start], " "))
+				if names == "" || labelled {
+					names = part
+				}
+			}
 			end := strings.TrimRight(part, " \t*_])")
 			if i == len(parts)-1 && (strings.HasSuffix(end, ":") || strings.HasSuffix(end, "：") || strings.HasPrefix(part, "#") || strings.HasPrefix(part, "[")) {
 				listed = refuses
@@ -64,14 +93,10 @@ func textNotes(text, target string) (lines []string, more int) {
 		}
 	}
 	slices.SortStableFunc(notes, func(a, b note) int { return a.rank - b.rank })
-	lines = []string{}
-	for i, n := range notes {
-		if i == maxNotes {
-			return lines, len(notes) - i
-		}
-		lines = append(lines, shortNote(n.text))
+	for _, n := range notes {
+		lines = append(lines, n.text)
 	}
-	return lines, 0
+	return lines, names
 }
 
 func shortNote(text string) string {

@@ -6,7 +6,7 @@ import (
 )
 
 // TaskLaunchOptions are the opt-in launch settings of a task. They live in the
-// payload of the task's origin node: that node is written once, in the transaction
+// payload of the task's origin node: that node is written in the transaction
 // that creates the task, and archive and restore carry it whole.
 type TaskLaunchOptions struct {
 	// EscalationLLMProfileID is the LLM profile of stall escalation. nil = the
@@ -23,6 +23,10 @@ type TaskLaunchOptions struct {
 	// skip_goal_decomposition of a task that waits for its target (AwaitTarget).
 	WaitingSeedIntent bool `json:"waiting_seed_intent,omitempty"`
 	WaitingSkipGoals  bool `json:"waiting_skip_goals,omitempty"`
+	// CreatedByTask is the task whose agent created this one, 0 = none.
+	CreatedByTask int64 `json:"created_by_task,omitempty"`
+	// Renamed tells that a person changed the name after the task started.
+	Renamed bool `json:"renamed,omitempty"`
 	TaskStartTarget
 }
 
@@ -31,7 +35,8 @@ type TaskLaunchOptions struct {
 type TaskStartTarget struct {
 	StartTarget string `json:"start_target,omitempty"`
 	// TargetConfirmed tells that a person confirmed it, for this task or for the task that
-	// started this one. Who that was and what was shown stands in the activity.
+	// started this one. Who that was and what was shown stands in the activity. It is taken
+	// back when the task moves or the host is taken out (withdrawConfirmedTargets).
 	TargetConfirmed bool `json:"start_target_confirmed,omitempty"`
 	// ConfirmedFor is the task whose agent started this one, 0 when a person confirmed the
 	// target for this task itself.

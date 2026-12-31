@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -59,24 +61,36 @@ func (d *DB) ListAssetInterceptRulesContext(ctx context.Context) ([]AssetInterce
 }
 
 // CreateAssetInterceptRule inserts a new user rule (builtin is always false here).
-func (d *DB) CreateAssetInterceptRule(kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := d.QueryRow(`
+func (d *DB) CreateAssetInterceptRule(kind, pattern, note string, enabled bool) (r AssetInterceptRule, err error) {
+	err = d.inTx(func(q scopeQuerier) (err error) {
+		r, err = scanAssetInterceptRule(q.QueryRow(`
 INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
 VALUES ($1, $2, $3, $4, false)
 RETURNING `+assetInterceptRuleCols,
-		enabled, kind, pattern, note)
-	return scanAssetInterceptRule(row)
+			enabled, kind, pattern, note))
+		if err != nil {
+			return err
+		}
+		return ruleChanged(q, nil, nil, &r)
+	})
+	return r, err
 }
 
 // UpdateAssetInterceptRule replaces the editable fields of an existing rule.
-func (d *DB) UpdateAssetInterceptRule(id int64, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := d.QueryRow(`
+func (d *DB) UpdateAssetInterceptRule(id int64, kind, pattern, note string, enabled bool) (r AssetInterceptRule, err error) {
+	err = d.inTx(func(q scopeQuerier) (err error) {
+		r, err = scanAssetInterceptRule(q.QueryRow(`
 UPDATE asset_intercept_rules
    SET enabled=$2, kind=$3, pattern=$4, note=$5
 WHERE id=$1
 RETURNING `+assetInterceptRuleCols,
-		id, enabled, kind, pattern, note)
-	return scanAssetInterceptRule(row)
+			id, enabled, kind, pattern, note))
+		if err != nil {
+			return err
+		}
+		return ruleChanged(q, nil, nil, &r)
+	})
+	return r, err
 }
 
 // DeleteAssetInterceptRule removes a rule (built-in rules are deletable too).
@@ -87,6 +101,14 @@ func (d *DB) DeleteAssetInterceptRule(id int64) error {
 
 // ToggleAssetInterceptRule flips the enabled state of a rule.
 func (d *DB) ToggleAssetInterceptRule(id int64, enabled bool) error {
-	_, err := d.Exec(`UPDATE asset_intercept_rules SET enabled=$2 WHERE id=$1`, id, enabled)
-	return err
+	return d.inTx(func(q scopeQuerier) error {
+		r, err := scanAssetInterceptRule(q.QueryRow(`UPDATE asset_intercept_rules SET enabled=$2 WHERE id=$1 RETURNING `+assetInterceptRuleCols, id, enabled))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return ruleChanged(q, nil, nil, &r)
+	})
 }

@@ -21,8 +21,8 @@ import (
 //   - shown: the target that the form fills in, and that a person confirms;
 //   - found and warns: the hosts to pick from, with a mark or a second question;
 //   - notes: the lines that the person compares the target with;
-//   - namesOnly and mayName: what keeps the task of an agent from starting on the target
-//     that a person confirmed for the task of that agent (target_spawn.go).
+//   - namesOnly: what keeps the task of an agent from starting on the target that a person
+//     confirmed for the task of that agent (target_spawn.go).
 //
 // No reading starts a task.
 
@@ -84,17 +84,6 @@ func (r *textReading) namesOnly(host string, port int) bool {
 	return true
 }
 
-// mayName reports that a text names the host, a domain above it or a range that holds it, or
-// something that is not read and may be it. What the text says about it does not count.
-func (r *textReading) mayName(host string) bool {
-	_, err := netip.ParseAddr(host)
-	short := func(n string) bool { return err == nil && reShortAddress.MatchString(n) }
-	return r.ranges || r.unread || reDotted.MatchString(r.raw) || slices.ContainsFunc(r.mentions, func(m hostMention) bool {
-		return wideExclusion{first: m.first, last: m.last}.covers(host) ||
-			slices.ContainsFunc(m.names, func(n string) bool { return n == twin(host) || short(n) || wideExclusion{parent: n}.covers(host) })
-	})
-}
-
 // siteURL returns where the only host of a text listens: its first URL says more than its
 // name. "" when two URLs differ or there is none.
 func (r *textReading) siteURL() string {
@@ -112,9 +101,6 @@ func (r *textReading) siteURL() string {
 	}
 	return rootTargetURL(at.scheme, at.host, at.port)
 }
-
-// reShortAddress matches a name that begins like an address: "10.0.0.xxx".
-var reShortAddress = regexp.MustCompile(`^\d{1,3}\.\d{1,3}\..*\pL`)
 
 // reDotted matches a name, an address or a version that is not read as a host, also one that
 // goes on with a host.

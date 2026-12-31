@@ -75,6 +75,7 @@ type agingPlan struct {
 	Unplaced  []int64          // findings that block every deletion
 	Unscoped  []int64          // unfinished tasks that nothing places, they block every deletion
 	Unclear   []db.AgingHolder // work with a name that cannot be read, it does too
+	Waiting   []int64          // the tasks among Unclear that wait for their target
 	Held      int              // hosts that are due and that an unfinished task keeps
 	HeldBy    []int64          // those tasks
 	Bound     map[string]bool
@@ -224,6 +225,9 @@ func planTrafficAging(facts db.AgingFacts, recorded []traffic.AgingHost, packAft
 	for _, h := range plan.Unclear {
 		if h.Kind == "task" && !tasks[h.ID].Done {
 			blockers = append(blockers, h.ID)
+			if tasks[h.ID].Waits {
+				plan.Waiting = append(plan.Waiting, h.ID)
+			}
 		}
 	}
 	for _, h := range recorded {

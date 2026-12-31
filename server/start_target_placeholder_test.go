@@ -23,7 +23,7 @@ func TestPlaceholderIsNoTarget(t *testing.T) {
 		{"Target: <https://shop.example.com|the shop>", "", shopURL, shopURL},
 		{"Test {S}. Report: <table> <time of the test>", "", shopURL, shopURL},
 		{"Test {S} with <img src=https://docs.example.org/x>", "", "", shopURL + " " + docsURL},
-		{`Send {"url": "https://shop.example.com"}`, "", shopURL, shopURL},
+		{`Send {"url": "https://shop.example.com"}`, "", "", shopURL},
 		{"Test {S} [the page of the shop]", "", shopURL, shopURL},
 	} {
 		p := (&Server{}).suggest(startInput{text: fill(c.text)})
@@ -35,12 +35,81 @@ func TestPlaceholderIsNoTarget(t *testing.T) {
 			t.Errorf("%q: placeholder %q, fills %q, offers %q", c.text, p.unfilled, p.fill, found)
 		}
 	}
-	for target, taken := range map[string]bool{"https://www.shop.example.com/": false, "shop.example.com": false, "http://shop.example.com:8080": false, "pay.shop.example.com": true, "https://pay.example.net": true} {
+	// shop.example.com stands behind the bracket as well.
+	for target, taken := range map[string]bool{"https://www.shop.example.com/": false, "shop.example.com": true, "http://shop.example.com:8080": true, "pay.shop.example.com": true, "https://pay.example.net": true} {
 		_, err := (&Server{}).check(startInput{text: thai}, startOptions{Target: target, ConfirmTarget: true})
 		refusal, _ := err.(*targetRefusal)
 		if taken != (err == nil) || !taken && (refusal == nil || refusal.Code != "target_placeholder" || !strings.HasPrefix(refusal.Example, "<TARGET URL")) {
 			t.Errorf("%s: %v", target, err)
 		}
+	}
+}
+
+// A host that stands only in brackets or quotes beside other words may be a placeholder in a
+// form that no list has. It is not filled in, and it needs the second confirmation. A person
+// can still choose it.
+func TestHostInBracketsIsDoubtful(t *testing.T) {
+	doubtful := []string{
+		"Target: <TARGET URL\nhttps://shop.example.com>",
+		"Target: ＜TARGET URL https://shop.example.com＞",
+		"Target: (TARGET URL https://shop.example.com)",
+		"Target: «TARGET URL https://shop.example.com»",
+		"Target: “TARGET URL https://shop.example.com”",
+		`Target: "TARGET URL https://shop.example.com"`,
+		"Target: 'TARGET URL https://shop.example.com'",
+		"Target: `TARGET URL https://shop.example.com`",
+		"Target: <TARGET URL | https://shop.example.com>",
+		"Target: ${TARGET_URL:-https://shop.example.com}",
+		"Target: «the shop [https://shop.example.com]»",
+		"Target: <<TARGET <URL> https://shop.example.com>>",
+		"Target: <" + strings.Repeat("the address of the shop ", 20) + "https://shop.example.com>",
+		"Target:\n[TARGET URL https://shop.example.com]",
+		strings.Repeat("＜", 200) + "TARGET URL https://shop.example.com＞",
+		"Contact: <admin of shop.example.com>",
+		"เป้าหมาย: [https://shop.example.com หน้าร้าน]",
+		"Target: 【https://shop.example.com 商店】",
+	}
+	for _, text := range doubtful {
+		in := startInput{text: text}
+		if p := (&Server{}).suggest(in); p.fill != "" {
+			t.Errorf("%q: fills in %q", text, p.fill)
+		}
+		_, err := (&Server{}).check(in, startOptions{Target: shopURL})
+		if refusal, _ := err.(*targetRefusal); refusal == nil || refusal.Code != "target_confirm" || !slices.Contains(refusal.Reasons, confirmBracket) {
+			t.Errorf("%q: %v", text, err)
+		}
+		plan, err := (&Server{}).check(in, startOptions{Target: shopURL, ConfirmTarget: true})
+		if err != nil {
+			t.Errorf("%q, confirmed: %v", text, err)
+		}
+		if len(plan.lines) == 0 {
+			t.Errorf("%q: no line to compare", text)
+		}
+	}
+	if _, err := (&Server{}).check(startInput{text: "Target: <TARGET URL [https://shop.example.com]>"}, startOptions{Target: shopURL, ConfirmTarget: true}); err == nil {
+		t.Error("a pure placeholder is accepted")
+	}
+	for _, text := range []string{
+		"Target: https://shop.example.com",
+		"Target: <https://shop.example.com>",
+		"Target: (https://shop.example.com)",
+		`Target: "https://shop.example.com/login?a=b"`,
+		"Target: [https://shop.example.com](https://shop.example.com)",
+		"Target: https://shop.example.com (the shop)",
+		"Target: https://shop.example.com\nIt's the customer's shop.",
+		"Target: shop.example.com และทุก subdomain ของ shop.example.com (ทั้งหมด)\nAccount: <มี (ใส่ไว้ใน credential ของ task) หรือ ไม่มี>",
+	} {
+		p := (&Server{}).suggest(startInput{text: text})
+		if _, err := (&Server{}).check(startInput{text: text}, startOptions{Target: p.fill}); hostOf(p.fill) != "shop.example.com" || p.unfilled != "" || err != nil {
+			t.Errorf("%q: fills in %q, placeholder %q, %v", text, p.fill, p.unfilled, err)
+		}
+	}
+}
+
+// An address that the creation refuses is not offered.
+func TestRefusedAddressIsNotOffered(t *testing.T) {
+	if p := (&Server{}).suggest(startInput{text: "Target: http://168364297/"}); p.fill != "" || len(p.found) != 0 {
+		t.Errorf("fills in %q, offers %v", p.fill, p.found)
 	}
 }
 

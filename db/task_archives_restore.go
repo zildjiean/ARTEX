@@ -441,6 +441,10 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
 		return nil, err
 	}
+	// A company, a scope or a rule can have changed while the task was in the archive.
+	if err := withdrawConfirmedTargets(tx, []int64{taskID}, func(string) bool { return true }); err != nil {
+		return nil, err
+	}
 	return warnings, tx.Commit()
 }
 

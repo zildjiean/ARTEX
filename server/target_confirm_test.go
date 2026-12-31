@@ -33,12 +33,12 @@ func TestShownTargetIsConfirmedByTheStart(t *testing.T) {
 	}{
 		{"one host", "Shop", "Find vulnerabilities in {S}.", "", shopURL, "[]"},
 		{"a restriction", "Shop", "ทดสอบ {S} ห้ามลบข้อมูล", "ทดสอบ {S} ห้ามลบข้อมูล", "", "[restricted_line]"},
-		{"a restriction elsewhere", "Shop", "ทดสอบ {S}\n\nห้ามลบข้อมูล", "ห้ามลบข้อมูล", shopURL, "[]"},
+		{"a restriction elsewhere", "Shop", "ทดสอบ {S}\n\nห้ามลบข้อมูล", "ทดสอบ {S}|ห้ามลบข้อมูล", shopURL, "[]"},
 		{"a note that is about nothing named", "Shop", "Target: {S}\n\nThis is cancelled.\n\nOut of scope: {D}", "This is cancelled.|Out of scope: {D}|Target: {S}", "", "[excluded]"},
-		{"a refusal in another field", "Target: {S}\nOut of scope: {D}", "This is cancelled.", "Out of scope: {D}|This is cancelled.", shopURL, "[]"},
-		{"a range in a form that no list has", "Shop", "Target: 10.0.0.5\nExclusions: 10.0.0.1 -- 10.0.0.9", "Exclusions: 10.0.0.1 -- 10.0.0.9", "http://10.0.0.5", "[]"},
+		{"a refusal in another field", "Target: {S}\nOut of scope: {D}", "This is cancelled.", "Target: {S}|Out of scope: {D}|This is cancelled.", shopURL, "[]"},
+		{"a range in a form that no list has", "Shop", "Target: 10.0.0.5\nExclusions: 10.0.0.1 -- 10.0.0.9", "Target: 10.0.0.5|Exclusions: 10.0.0.1 -- 10.0.0.9", "http://10.0.0.5", "[]"},
 		{"excluded", "Shop", "ห้ามทดสอบ {S}", "ห้ามทดสอบ {S}", "", "[excluded]"},
-		{"refused in another field", "Target: {S}", "do not test", "do not test", shopURL, "[excluded]"},
+		{"refused in another field", "Target: {S}", "do not test", "Target: {S}|do not test", shopURL, "[excluded]"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
@@ -185,7 +185,7 @@ func TestSourceTaskOffersItsTarget(t *testing.T) {
 }
 
 // What a person adds while the task waits is part of its text: it changes the mark, stands
-// first among the lines, and asks for the second confirmation, also in words that no list has.
+// among the lines, behind the one that names the target, and asks for the second confirmation, also in words that no list has.
 func TestNoteOfAWaitingTaskIsShown(t *testing.T) {
 	for _, c := range []struct{ kind, text, reasons string }{
 		{"constraint", "Do not test shop.example.com, it is out of scope.", "[excluded later_note]"},
@@ -214,7 +214,7 @@ func TestNoteOfAWaitingTaskIsShown(t *testing.T) {
 			}
 			body = map[string]any{"target": shopURL}
 			code, out := p.post(t, "/api/tasks/"+task.ID+"/target", body)
-			if lines, _ := out["lines"].([]any); code != 409 || out["code"] != "target_confirm" || fmt.Sprint(out["reasons"]) != c.reasons || len(lines) == 0 || lines[0] != c.text {
+			if lines, _ := out["lines"].([]any); code != 409 || out["code"] != "target_confirm" || fmt.Sprint(out["reasons"]) != c.reasons || len(lines) < 2 || !strings.Contains(fmt.Sprint(lines[0]), shopURL) || lines[1] != c.text {
 				t.Fatalf("%s: %d %v", c.text, code, out)
 			}
 			p.silent(t, task.ID, c.text)
@@ -238,6 +238,20 @@ func TestHostOfAnLLMProfileIsNoTarget(t *testing.T) {
 		code, out := p.post(t, "/api/tasks", map[string]any{"description": "Shop", "goal": noTargetGoal, "target": target, "confirm_target": true})
 		if code != 409 || out["code"] != "target_gateway" {
 			t.Errorf("%s: %d %v", target, code, out)
+		}
+	}
+	// Without an address a profile uses the default one of its provider.
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	for format, host := range map[string]string{"openai": "api.openai.com", "anthropic": "api.anthropic.com"} {
+		id, err := p.m.pg.SaveProfile(&db.LLMProfile{Name: "default-" + format, Format: format, Model: "m", APIKey: "test-key"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { dropRow(t, func(d *db.DB) error { return d.DeleteProfile(id) }) })
+		code, out := p.post(t, "/api/tasks/target-preview", map[string]any{"description": "Shop", "goal": noTargetGoal, "target": "https://" + host, "confirm_target": true})
+		if code != 409 || out["code"] != "target_gateway" {
+			t.Errorf("%s: %d %v", host, code, out)
 		}
 	}
 	task, out := p.create(t, map[string]any{"goal": "Targets: llm.example.com, shop.example.com" + proofs})

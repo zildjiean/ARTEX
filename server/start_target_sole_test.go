@@ -45,23 +45,6 @@ func TestTextNamesOnlyTheConfirmedHost(t *testing.T) {
 	}
 }
 
-// A later note may be about the host as soon as it names it, whatever it says.
-func TestNoteMayNameTheHost(t *testing.T) {
-	for text, want := range map[string]bool{
-		"The contract for shop.example.com has expired": true, "หมดสัญญา {S}/login แล้ว": true, "Leave www.shop.example.com": true, "Nothing below example.com": true, "*.example.com": true, "Only shop[.]example[.]com": true,
-		"No DoS": false, "Use docs.example.org": false, "pay.example.com is out of scope": false, "Stay below pay.shop.example.com": false, "10.0.0.0/24": false,
-	} {
-		if got := readText(fill(text), []ruleTarget{{host: "shop.example.com"}}).mayName("shop.example.com"); got != want {
-			t.Errorf("%q: %v", text, got)
-		}
-	}
-	for text, want := range map[string]bool{"10.0.0.0/24": true, "10.0.0.1-10.0.0.9": true, "10.0.0.6": false, "10.0.1.0/24": false, "10.0.0.xxx": true} {
-		if got := readText(text, []ruleTarget{{host: "10.0.0.5"}}).mayName("10.0.0.5"); got != want {
-			t.Errorf("%q: %v", text, got)
-		}
-	}
-}
-
 // The form fills in where the only host listens.
 func TestURLOfTheOnlyHostIsFilledIn(t *testing.T) {
 	allow := func(kind, pattern string) []db.AssetInterceptRule {
@@ -133,6 +116,18 @@ func TestTextNotes(t *testing.T) {
 	lines, more := textNotes(strings.Repeat("do not test\n", 100)+"never "+strings.Repeat("x", 2000), "shop.example.com")
 	if len(lines) != maxNotes || more != 101-maxNotes {
 		t.Errorf("%d lines, %d more", len(lines), more)
+	}
+}
+
+// The line that names the target stands first, however many others there are.
+func TestLineOfTheTargetIsFirst(t *testing.T) {
+	const line = "เป้าหมาย: shop.example.com และทุก subdomain ของ shop.example.com (asset อื่นจดว่า out-of-scope ห้ามทดสอบ)"
+	in := startInput{text: strings.Repeat("Do not test docs.example.org.\n", 60) + "Report on shop.example.com.\n" + line, later: slices.Repeat([]string{"No DoS"}, 50)}
+	if lines, more := in.notes("shop.example.com"); lines[0] != line || slices.Contains(lines[1:], line) || len(lines) != 2*maxNotes+1 || more != 30 {
+		t.Errorf("%d lines, %d more, first %q", len(lines), more, lines[0])
+	}
+	if lines, _ := (startInput{text: "Target: shop.example.com\nReport in English."}).notes("shop.example.com"); len(lines) != 0 {
+		t.Errorf("nothing to compare: %q", lines)
 	}
 }
 

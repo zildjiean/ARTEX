@@ -13,8 +13,8 @@ import (
 
 // An agent cannot confirm a target. A task that it creates starts by itself only on exactly
 // the target that a person confirmed for the task of the agent. The reading of a text can
-// only stop this start: another name in the text of the new task does, and so does a later
-// note of a person that names the target.
+// only stop this start: another name in the text of the new task does, and so does everything
+// that a person added to the task of the agent, whatever it says.
 
 // planSpawn is the plan of a task that an agent of the task parent creates.
 func (s *Server) planSpawn(ctx context.Context, in startInput, parent int64) (startPlan, error) {
@@ -29,7 +29,7 @@ func (s *Server) planSpawn(ctx context.Context, in startInput, parent int64) (st
 	case parent <= 0:
 		held = "A task that is created from a chat always waits: a person has to confirm its target."
 	case !ok:
-		held = "No person confirmed a target for your own task, so none can be taken over."
+		held = "Your own task has no target that a person confirmed, or its confirmation ended because the task moved to another host, the host was blocked or taken out of the scope, or the task was restored from the archive. So none can be taken over."
 	default:
 		target, in.sources = rootTargetURL(scheme, host, port), []foundHost{{Target: rootTargetURL(scheme, host, port)}}
 		if held, err = s.spawnHeld(ctx, in, chain, target, host); err != nil {
@@ -62,12 +62,12 @@ func (s *Server) spawnHeld(ctx context.Context, in startInput, chain []*Task, ta
 			return "", fmt.Errorf("read the block rules of task #%d: %w", id, err)
 		}
 		in.block = append(in.block, block...)
-		late, err := lateNote(t, host)
+		notes, err := t.laterNotes()
 		if err != nil {
 			return "", fmt.Errorf("read the goals and constraints of task #%d: %w", id, err)
 		}
-		if late != "" {
-			return fmt.Sprintf("A %s of task #%d that was added later may be about %s.", late, id, host), nil
+		if len(notes) > 0 { // whatever it says: the new task does not get it, and no list of words would be complete
+			return fmt.Sprintf("A person added a %s to task #%d, which the new task does not get.", notes[0].kind, id), nil
 		}
 	}
 	for _, r := range in.block {
@@ -76,7 +76,8 @@ func (s *Server) spawnHeld(ctx context.Context, in startInput, chain []*Task, ta
 		}
 	}
 	_, err := s.check(in, startOptions{Target: target})
-	if refusal, ok := err.(*targetRefusal); ok && slices.Equal(refusal.Reasons, []string{confirmLine}) {
+	if refusal, ok := err.(*targetRefusal); ok && refusal.Code == "target_confirm" &&
+		!slices.ContainsFunc(refusal.Reasons, func(r string) bool { return r != confirmLine && r != confirmBracket }) {
 		err = nil // "Test shop.example.com, but no brute force": a rule for the work
 	}
 	if err != nil {
@@ -109,23 +110,45 @@ func (s *Server) confirmedTarget(ctx context.Context, id int64) (target string, 
 	return target, chain, nil
 }
 
-// lateNote returns "goal" or "constraint" when one that did not come from the first text of
-// the task may name the host. What it says about the host does not count: no list of words
-// would be complete.
-func lateNote(t *Task, host string) (string, error) {
-	notes, err := t.laterNotes()
-	for _, n := range notes {
-		if readText(n.text, []ruleTarget{{host: host}}).mayName(host) {
-			return n.kind, nil
+// notesOfCreators returns what people added to the tasks whose agents led to this one. The
+// task does not get it itself, so the person who chooses its target has to see it.
+func (s *Server) notesOfCreators(ctx context.Context, t *Task) (out []string, err error) {
+	for seen := []*Task{t}; ; seen = append(seen, t) {
+		launch, err := t.Store.LaunchOptions(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read the creator of task #%s: %w", t.ID, err)
+		}
+		creator, ok := s.m.Task(strconv.FormatInt(launch.CreatedByTask, 10))
+		if !ok || slices.Contains(seen, creator) {
+			return out, nil
+		}
+		t = creator
+		notes, err := t.laterNotes()
+		if err != nil {
+			return nil, fmt.Errorf("read the goals and constraints of task #%s: %w", t.ID, err)
+		}
+		for _, n := range notes {
+			for line := range strings.Lines(newlines.Replace(n.text)) {
+				if line = strings.TrimSpace(line); line != "" {
+					out = append(out, "#"+t.ID+": "+line)
+				}
+			}
 		}
 	}
-	return "", err
 }
 
-// laterNote is a goal or a constraint that did not come from the first text of a task.
+// laterNote is a goal or a constraint that did not come from the first text of a task, or the
+// name that a person gave the task after its start.
 type laterNote struct{ kind, text string }
 
 func (t *Task) laterNotes() (out []laterNote, err error) {
+	launch, err := t.Store.LaunchOptions(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if launch.Renamed && !t.awaitsTarget() { // the name of a waiting task is a part of its text
+		out = append(out, laterNote{"name", t.lifecycleSnapshot().Name})
+	}
 	constraints, err := t.Store.ListConstraints()
 	if err != nil {
 		return nil, err

@@ -868,6 +868,10 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			// The call can have waited in a queue while a person paused the task.
+			if caller, ok := s.m.Task(strconv.FormatInt(confirmedFor, 10)); ctx.Err() != nil || ok && !caller.awaitsTarget() && caller.lifecycleSnapshot().Paused {
+				return actool.Errorf("your own task is paused, so no task was created; create it when your task goes on"), nil
+			}
 			opts := db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
@@ -880,6 +884,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TargetGate:           gate,
 			}
 			a.Goal = plan.prepareStart(a.Goal, &opts, a.SeedFirstIntent, false)
+			opts.Launch.CreatedByTask = callerID
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, opts)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

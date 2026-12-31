@@ -257,7 +257,8 @@ export function TrafficAgingReportDialog({
   const [sending, setSending] = React.useState(false);
   const unplaced = report.unplaced ?? [];
   const unscoped = report.unscoped ?? [];
-  const unclear = report.unclear ?? [];
+  const waiting = report.waiting ?? [];
+  const unclear = (report.unclear ?? []).filter((holder) => holder.kind !== "task" || !waiting.includes(holder.id));
   const rows = (report.rows ?? []).filter((r) => r.host.toLowerCase().includes(filter.trim().toLowerCase()));
 
   const release = (host: string, findings: number[]) => {
@@ -354,6 +355,15 @@ export function TrafficAgingReportDialog({
             {t(
               "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.",
             )}
+          </p>
+        )}
+        {waiting.length > 0 && (
+          <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+            {t(
+              "Nothing is deleted, because the text of a task that waits for its target does not say clearly which host it is about:",
+            )}{" "}
+            <RefLinks ids={waiting} path="/function/tasks/detail" limit={waiting.length} />.{" "}
+            {t("Add a scope by hand under Overview, or delete the task.")}
           </p>
         )}
         {unclear.length > 0 && (

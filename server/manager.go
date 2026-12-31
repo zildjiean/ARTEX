@@ -2184,7 +2184,7 @@ func (m *Manager) EndTargetWait(ctx context.Context, id, note string, target pgd
 	), copied AS (
 	  UPDATE explorations e SET goal=chosen.goal FROM chosen WHERE e.id=chosen.exploration_id
 	), origin AS (
-	  UPDATE exploration_nodes o SET payload=o.payload||$3::jsonb FROM chosen
+	  UPDATE exploration_nodes o SET payload=(o.payload-'renamed')||$3::jsonb FROM chosen
 	  WHERE o.exploration_id=chosen.exploration_id AND o.kind='fact' AND o.state='origin'
 	)
 	SELECT goal FROM chosen`, n, note, string(launch)).Scan(&goal)

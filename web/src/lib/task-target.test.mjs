@@ -151,4 +151,8 @@ test("the example of a template is refused for good, and the new reasons have wo
     confirmText("a.example.com", ["restricted_line", "later_note"]),
     "A line of the text that names a.example.com has a restriction. Goals or constraints were added while the task waited.",
   );
+  assert.equal(
+    confirmText("a.example.com", ["bracket"]),
+    "The text has a.example.com in brackets or quotes or as an example. It may be a placeholder.",
+  );
 });

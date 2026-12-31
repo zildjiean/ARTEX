@@ -119,11 +119,12 @@ export function TargetSuggestions({
   if (suggestions.length === 0 || (suggestions.length === 1 && suggestions[0].target === picked)) return null;
   const likely = suggestions.filter((suggestion) => !suggestion.lookup);
   const lookups = suggestions.filter((suggestion) => suggestion.lookup);
+  const all = commonMark(suggestions); // stands once, also above the folded ones
   const list = (hosts: TargetSuggestion[], label: string) => {
-    const common = commonMark(hosts);
+    const common = all || commonMark(hosts);
     return (
       <>
-        {common && <p className={cn("text-xs", REFUSAL_TEXT)}>{COMMON_MARKS[common]}</p>}
+        {common && !all && <p className={cn("text-xs", REFUSAL_TEXT)}>{COMMON_MARKS[common]}</p>}
         <ul aria-labelledby={label} className="flex flex-wrap gap-1.5">
           {hosts.map((suggestion) => {
             const mark = common ? "" : suggestionMark(suggestion);
@@ -148,6 +149,7 @@ export function TargetSuggestions({
       </>
     );
   };
+  const allMark = all && <p className={cn("text-xs", REFUSAL_TEXT)}>{COMMON_MARKS[all]}</p>;
   return (
     <div className="grid gap-1.5">
       {likely.length > 0 && (
@@ -157,6 +159,7 @@ export function TargetSuggestions({
               ? t("Is this the target?")
               : t("Hosts in the text. Click the one that is the target.")}
           </p>
+          {allMark}
           {list(likely, id)}
         </>
       )}
@@ -168,7 +171,10 @@ export function TargetSuggestions({
           >
             {t("Other hosts in the text ({count})", { count: lookups.length })}
           </summary>
-          <div className="mt-1.5 grid gap-1.5">{list(lookups, `${id}-other`)}</div>
+          <div className="mt-1.5 grid gap-1.5">
+            {likely.length === 0 && allMark}
+            {list(lookups, `${id}-other`)}
+          </div>
         </details>
       )}
     </div>

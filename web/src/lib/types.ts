@@ -1135,6 +1135,7 @@ export interface TrafficAgingReport {
   unplaced?: number[] | null;
   unscoped?: number[] | null; // unfinished tasks without a scope
   unclear?: TrafficAgingHolder[] | null;
+  waiting?: number[] | null; // the tasks in unclear that wait for their target
   clock?: boolean; // the clocks contradict each other
   jump?: { from: number; to: number } | null; // Unix seconds
   // Due, and held only by unscoped, unclear and unplaced.

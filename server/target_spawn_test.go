@@ -114,9 +114,9 @@ func TestSpawnedTaskTakesOnlyTheConfirmedTarget(t *testing.T) {
 	}
 }
 
-// What a person adds after the confirmation stops the tasks of the agents as soon as it names
-// the target, also for a task whose agent was itself started by an agent. A note about
-// another host does not start that host either.
+// What a person adds after the confirmation stops the tasks of the agents, whatever it says,
+// also for a task whose agent was itself started by an agent. The page of the new task shows
+// it, and names the task that it belongs to.
 func TestLaterNoteStopsSpawnedTasks(t *testing.T) {
 	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
 	onShop := map[string]any{"goal": "Look for SQL injection in https://shop.example.com/login."}
@@ -131,17 +131,23 @@ func TestLaterNoteStopsSpawnedTasks(t *testing.T) {
 		{"goal", "POST", "goals", `{"text":"shop.example.com is out of scope."}`, true},
 		{"block rule", "", "domain_suffix", "example.com", true},
 		{"block rule for a page", "", "exact_url", shopURL + "/admin", true},
-		{"constraint for another host", "POST", "constraints", `{"kind":"deny","text":"Do not test pay.example.com."}`, false},
-		{"goal for another host", "POST", "goals", `{"text":"pay.example.com is out of scope."}`, false},
+		{"constraint that names no host", "POST", "constraints", `{"kind":"deny","text":"Stop testing the shop."}`, true},
+		{"constraint for another host", "POST", "constraints", `{"kind":"deny","text":"Do not test pay.example.com."}`, true},
+		{"goal that says nothing about the target", "POST", "goals", `{"text":"Write the report in Thai."}`, true},
+		{"new name", "PATCH", "", `{"name":"Do not test shop.example.com"}`, true},
+		{"the same name again", "PATCH", "", `{"name":"Shop test"}`, false},
+		{"block rule for another host", "", "exact_domain", "pay.example.com", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			parent, _ := p.create(t, map[string]any{"target": shopURL})
+			parent, _ := p.create(t, map[string]any{"name": "Shop test", "target": shopURL})
 			child, answer := p.spawn(t, parent, "planner", onShop)
 			if child.awaitsTarget() {
 				t.Fatalf("before the note: %s", answer)
 			}
+			var note map[string]string
 			if c.method != "" {
-				if code, out := p.do(t, c.method, "/api/tasks/"+parent.ID+"/"+c.path, c.body); code != 200 {
+				_ = json.Unmarshal([]byte(c.body), &note)
+				if code, out := p.do(t, c.method, strings.TrimSuffix("/api/tasks/"+parent.ID+"/"+c.path, "/"), c.body); code != 200 {
 					t.Fatalf("%d %v", code, out)
 				}
 			} else {
@@ -151,14 +157,44 @@ func TestLaterNoteStopsSpawnedTasks(t *testing.T) {
 				}
 			}
 			for _, caller := range []*Task{parent, child} {
-				if task, answer := p.spawn(t, caller, "planner", onShop); task.awaitsTarget() != c.stops {
+				task, answer := p.spawn(t, caller, "planner", onShop)
+				if task.awaitsTarget() != c.stops {
 					t.Errorf("from task %s: %s", caller.ID, answer)
+				}
+				if note != nil && c.stops {
+					_, out := p.do(t, "GET", "/api/tasks/"+task.ID+"/target", "")
+					if lines, _ := out["lines"].([]any); !slices.Contains(lines, any("#"+parent.ID+": "+note["text"]+note["name"])) {
+						t.Errorf("task %s, created by %s, shows %v", task.ID, caller.ID, lines)
+					}
 				}
 				if task, answer := p.spawn(t, caller, "planner", onPay); !task.awaitsTarget() {
 					t.Errorf("the other host from task %s: %s", caller.ID, answer)
 				}
 			}
 		})
+	}
+}
+
+// A call of spawn_task that waited in a queue while a person paused the task creates nothing.
+func TestPausedTaskCreatesNoTask(t *testing.T) {
+	p := newWaitPanel(t, t.TempDir(), 0, newStartModel(t, ""))
+	parent, _ := p.create(t, map[string]any{"target": shopURL})
+	control := func(action string) {
+		t.Helper()
+		if code, out := p.do(t, "POST", "/api/tasks/"+parent.ID+"/control", `{"action":"`+action+`"}`); code != 200 {
+			t.Fatalf("%s: %d %v", action, code, out)
+		}
+	}
+	control("pause")
+	ctx := intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), parent.ID, "planner", nil), parent.targetScope(time.Minute))
+	before := len(p.m.List())
+	res, err := p.s.toolSpawnTask().Call(ctx, json.RawMessage(`{"description":"Part of the test","goal":"Look for SQL injection in https://shop.example.com/login."}`), nil)
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "paused") || len(p.m.List()) != before {
+		t.Fatalf("%v %v", err, res)
+	}
+	control("resume")
+	if task, answer := p.spawn(t, parent, "planner", map[string]any{"goal": noTargetGoal}); task.awaitsTarget() {
+		t.Fatalf("after resume: %s", answer)
 	}
 }
 
@@ -176,7 +212,12 @@ func TestDecomposedGoalsAreNoLaterNote(t *testing.T) {
 	}
 	want := func(want string) {
 		t.Helper()
-		if got, err := lateNote(task, "shop.example.com"); err != nil || got != want {
+		notes, err := task.laterNotes()
+		got := make([]string, len(notes))
+		for i, n := range notes {
+			got[i] = n.kind
+		}
+		if err != nil || strings.Join(got, " ") != want {
 			t.Fatalf("%q, %v, want %q", got, err, want)
 		}
 	}
@@ -191,7 +232,7 @@ func TestDecomposedGoalsAreNoLaterNote(t *testing.T) {
 	if _, err := task.Store.AddConstraint("deny", "Leave shop.example.com", "human"); err != nil {
 		t.Fatal(err)
 	}
-	want("constraint")
+	want("constraint goal")
 }
 
 // The sweep: whatever stands in the texts and the rules, a task without a target waits. Only

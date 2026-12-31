@@ -845,7 +845,15 @@ func recordTurboChange(d *DB, tx queryRower, explorationID, taskID int64, before
 }
 
 func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
-	task, err := scanTask(q.QueryRow(`UPDATE tasks SET
+	// The agents of the task start no further task by themselves after a new name: it can say
+	// anything about the target (TaskLaunchOptions.Renamed).
+	task, err := scanTask(q.QueryRow(`WITH old AS (
+	SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL AND $2::boolean AND name IS DISTINCT FROM $3::text
+), renamed AS (
+	UPDATE exploration_nodes o SET payload=o.payload||'{"renamed":true}' FROM old
+	WHERE o.exploration_id=old.exploration_id AND o.kind='fact' AND o.state='origin'
+)
+UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
 		WHEN $4::boolean IS NULL THEN pinned_at
