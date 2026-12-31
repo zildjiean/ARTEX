@@ -37,7 +37,7 @@ const (
 
 	// agingRules is the version of the rules for deletion. A dry run of other rules does not
 	// count: raise it with every change after which more or other traffic may be deleted.
-	agingRules = 7
+	agingRules = 8
 
 	// agingMinFree ends a run on a filesystem with less free space.
 	agingMinFree = 5 << 30
@@ -282,10 +282,20 @@ type agingLastRun struct {
 	// Unchecked: nothing was deleted because nobody has seen a dry run.
 	Unchecked bool `json:"unchecked"`
 	Listed    int  `json:"listed"` // hosts that this run listed for deletion
+	// Held are hosts past the last limit that unfinished tasks keep, HeldBy the first of these
+	// tasks. Such a run did all it could, but it is not complete.
+	Held        int     `json:"held"`
+	HeldBy      []int64 `json:"held_by"`
+	HeldByCount int     `json:"held_by_count"`
 	// Nights is how many more daily windows the rest takes.
 	Nights int64 `json:"nights"`
 	traffic.AgingResult
 }
+
+// ended says that the run did not stop early, so that the next one is due tomorrow.
+func (r agingLastRun) ended() bool { return !r.Error && r.Stopped == "" && r.Finished != 0 }
+
+const agingHeldRefs = 20
 
 type trafficAging struct {
 	pg    *db.DB
@@ -306,6 +316,7 @@ type trafficAging struct {
 	reuse  int
 	plans  int // of the present run
 	listed int
+	held   agingPlan     // only Held and HeldBy, of the last plan of the run
 	wait   time.Duration // agingWait
 	// maxPlans is agingMaxPlans.
 	maxPlans int
@@ -432,7 +443,7 @@ func (a *trafficAging) due() bool {
 	if _, err := a.load(settingAgingRun, &last); err != nil {
 		return false
 	}
-	return !last.Complete || time.Unix(last.Started, 0).Before(cfg.started(now))
+	return !last.ended() || time.Unix(last.Started, 0).Before(cfg.started(now))
 }
 
 // watchClock notes the time now and then. After a jump the last dry run no longer counts:
@@ -596,9 +607,10 @@ func (a *trafficAging) run(ctx context.Context, manual bool) {
 	a.mu.Lock()
 	a.manual = manual
 	a.mu.Unlock()
-	a.plans, a.listed = 0, 0
+	a.plans, a.listed, a.held = 0, 0, agingPlan{}
 	res, hosts, unchecked, err := a.work(ctx, tr, manual)
-	last := agingLastRun{Started: started.Unix(), Finished: a.now().Unix(), Hosts: hosts, Unchecked: unchecked, Listed: a.listed, AgingResult: res, Error: err != nil, Complete: err == nil && res.Stopped == ""}
+	last := agingLastRun{Started: started.Unix(), Finished: a.now().Unix(), Hosts: hosts, Unchecked: unchecked, Listed: a.listed, AgingResult: res, Error: err != nil, Complete: err == nil && res.Stopped == "" && a.held.Held == 0,
+		Held: a.held.Held, HeldBy: a.held.HeldBy[:min(len(a.held.HeldBy), agingHeldRefs)], HeldByCount: len(a.held.HeldBy)}
 	if cfg, err := a.config(); err == nil {
 		last.Nights = cfg.nights(res.Progress.Seconds)
 	}
@@ -606,12 +618,12 @@ func (a *trafficAging) run(ctx context.Context, manual bool) {
 		// The error may carry the text of an SQL error, never a host.
 		slog.Error("[traffic] aging run failed", "err", err)
 	}
-	if !last.Complete {
+	if !last.ended() {
 		a.mu.Lock()
 		a.waitTil = a.now().Add(agingRetry)
 		a.mu.Unlock()
 	}
-	slog.Info("[traffic] aging run", "complete", last.Complete, "stopped", res.Stopped, "hosts", hosts, "plans", a.plans, "listed", a.listed, "needs_dry_run", unchecked,
+	slog.Info("[traffic] aging run", "complete", last.Complete, "stopped", res.Stopped, "hosts", hosts, "plans", a.plans, "listed", a.listed, "held_by_tasks", last.Held, "tasks", last.HeldBy, "needs_dry_run", unchecked,
 		"compressed", res.Packed, "skipped", res.Skipped, "raw_bytes", res.RawBytes, "packed_bytes", res.PackedBytes,
 		"reindexed", res.Reindexed, "step", res.Progress.Step, "step_done", res.Progress.Done, "step_total", res.Progress.Total, "seconds_left", res.Progress.Seconds, "nights_left", last.Nights, "deleted", res.Deleted, "kept_as_evidence", res.KeptBound,
 		"file_before", res.FileBefore, "file_after", res.FileAfter, "longest_lock_ms", res.LongestMS,
@@ -638,6 +650,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 			return err
 		}
 		plan = next
+		a.held = agingPlan{Held: next.Held, HeldBy: next.HeldBy}
 		a.plans++
 		goodFor = time.Now().Add(time.Duration(a.reuse) * time.Since(start))
 		a.step("planned")

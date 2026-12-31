@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "任務將在沒有目標的情況下開始。",
   "Change the target": "變更目標",
   "Name the target": "填寫目標",
-  "The target of the text is filled in for you. Check it, then start.": "已為您填入文字中的目標。請核對後再開始。"
+  "The target of the text is filled in for you. Check it, then start.": "已為您填入文字中的目標。請核對後再開始。",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "未完成：{count} 個超過期限的主機因未結束的任務而保留",
+  "Held up by the tasks:": "被以下任務阻止："
 }

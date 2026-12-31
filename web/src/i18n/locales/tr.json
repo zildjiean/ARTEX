@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "Görev hedefsiz başlar.",
   "Change the target": "Hedefi değiştir",
   "Name the target": "Hedefi belirtin",
-  "The target of the text is filled in for you. Check it, then start.": "Metindeki hedef sizin için dolduruldu. Kontrol edin, sonra başlatın."
+  "The target of the text is filled in for you. Check it, then start.": "Metindeki hedef sizin için dolduruldu. Kontrol edin, sonra başlatın.",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "tamamlanmadı: süresi geçen {count} ana makine bitmemiş görevler yüzünden kalıyor",
+  "Held up by the tasks:": "Şu görevler tutuyor:"
 }

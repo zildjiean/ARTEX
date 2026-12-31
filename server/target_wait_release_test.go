@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -38,9 +39,10 @@ func TestWaitingTaskTakesNoPictures(t *testing.T) {
 	}
 }
 
-// The clean-up of the traffic takes a waiting task for unfinished work, however old it is:
-// what is recorded for the hosts of its text stays.
-func TestTrafficAgingKeepsWhatAWaitingTaskNames(t *testing.T) {
+// The clean-up of the traffic keeps what a waiting task names, and says so. It does not hold
+// back the other hosts, as it has no traffic of its own. That ends with its first step or its
+// start: then it is an unfinished task without a scope like any other.
+func TestTrafficAgingAndAWaitingTask(t *testing.T) {
 	f := newAgingFixture(t)
 	t.Setenv("ARTEX_PG_DSN", f.dsn)
 	t.Setenv("ARTEX_CONFIG", t.TempDir()+"/absent.json")
@@ -50,31 +52,55 @@ func TestTrafficAgingKeepsWhatAWaitingTaskNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	f.subdomain("old.example.com", f.task("old", 60))
-	f.capture("old.example.com", 6, 60)
-	waiting, err := m.CreateTaskWithOptions("waits", "Targets: old.example.com, shop.example.com", db.TaskCreateOptions{AwaitTarget: true})
+	hosts := []string{"named.example.com", "one.example.net", "two.example.org"}
+	for _, host := range hosts[:2] {
+		f.subdomain(host, f.task("old", 60))
+		f.capture(host, 6, 60)
+	}
+	waiting, err := m.CreateTaskWithOptions("waits", "Targets: named.example.com, shop.example.com", db.TaskCreateOptions{AwaitTarget: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(`UPDATE tasks SET created_at=now()-interval '90 days' WHERE id=$1::bigint`, waiting.ID)
+	id, _ := strconv.ParseInt(waiting.ID, 10, 64)
+	f.exec(`UPDATE tasks SET created_at=now()-interval '90 days' WHERE id=$1`, id)
 	row := func() (s string) {
-		if err := f.pg.QueryRow(`SELECT concat_ws(',',status,paused,queued,queue_mode,completed_at,deleted_at,goal) FROM tasks WHERE id=$1::bigint`, waiting.ID).Scan(&s); err != nil {
+		if err := f.pg.QueryRow(`SELECT concat_ws(',',status,paused,queued,queue_mode,completed_at,deleted_at,goal) FROM tasks WHERE id=$1`, id).Scan(&s); err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
 	before := row()
+	check := func(step string, deleted int64, held int, by ...int64) {
+		t.Helper()
+		last := f.run()
+		if last.Error || last.Deleted != deleted || last.Held != held || !slices.Equal(last.HeldBy, by) || last.HeldByCount != len(by) || last.Complete != (held == 0) || !last.ended() {
+			t.Fatalf("%s: %+v", step, last)
+		}
+		if held > 0 && f.s.aging.now().Before(f.s.aging.waitTil) {
+			t.Fatalf("%s: the run is tried again at once", step)
+		}
+	}
 	f.on()
-	if last := f.run(); last.Error || last.Deleted != 0 || len(f.exchanges("old.example.com")) != 6 {
-		t.Fatalf("%+v, %d left", last, len(f.exchanges("old.example.com")))
+	check("it waits", 6, 1, id)
+	if len(f.exchanges(hosts[0])) != 6 || len(f.exchanges(hosts[1])) != 0 {
+		t.Fatal("the wrong host went")
 	}
 	if got := row(); got != before {
 		t.Fatalf("the clean-up changed the task: %q, was %q", got, before)
 	}
-	// Without the waiting task the same traffic goes.
-	f.exec(`UPDATE tasks SET status='done', paused=false, queue_mode='', completed_at=now()-interval '60 days' WHERE id=$1::bigint`, waiting.ID)
-	f.on()
-	if last := f.run(); last.Deleted != 6 {
-		t.Fatalf("the case is not real: %+v", last)
+
+	f.subdomain(hosts[2], f.task("old", 60))
+	f.capture(hosts[2], 6, 60)
+	f.exec(`UPDATE tasks SET first_run_at=now() WHERE id=$1`, id)
+	check("it ran a step", 0, 2, id)
+	f.exec(`UPDATE tasks SET first_run_at=NULL WHERE id=$1`, id)
+	if err := m.EndTargetWait(t.Context(), waiting.ID, "", db.TaskStartTarget{}); err != nil {
+		t.Fatal(err)
 	}
+	check("its target is chosen", 0, 2, id)
+	if r := f.preview(); !slices.Equal(r.Unscoped, []int64{id}) || r.BlockedHosts != 1 {
+		t.Fatalf("the dry run lists %v, %d hosts", r.Unscoped, r.BlockedHosts)
+	}
+	f.exec(`UPDATE tasks SET status='done', paused=false, queue_mode='', completed_at=now()-interval '60 days' WHERE id=$1`, id)
+	check("it is done", 12, 0)
 }

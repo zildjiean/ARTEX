@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "Die Aufgabe startet ohne Ziel.",
   "Change the target": "Ziel ändern",
   "Name the target": "Ziel angeben",
-  "The target of the text is filled in for you. Check it, then start.": "Das Ziel aus dem Text ist für Sie eingetragen. Prüfen Sie es und starten Sie dann."
+  "The target of the text is filled in for you. Check it, then start.": "Das Ziel aus dem Text ist für Sie eingetragen. Prüfen Sie es und starten Sie dann.",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "nicht vollständig: {count} Hosts über der Frist bleiben wegen nicht abgeschlossener Aufgaben",
+  "Held up by the tasks:": "Aufgehalten durch die Aufgaben:"
 }

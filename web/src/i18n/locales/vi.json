@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "Tác vụ bắt đầu mà không có mục tiêu.",
   "Change the target": "Đổi mục tiêu",
   "Name the target": "Nêu mục tiêu",
-  "The target of the text is filled in for you. Check it, then start.": "Mục tiêu trong văn bản đã được điền sẵn. Hãy kiểm tra rồi bắt đầu."
+  "The target of the text is filled in for you. Check it, then start.": "Mục tiêu trong văn bản đã được điền sẵn. Hãy kiểm tra rồi bắt đầu.",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "chưa hoàn tất: {count} máy chủ quá hạn được giữ lại vì các tác vụ chưa kết thúc",
+  "Held up by the tasks:": "Bị giữ bởi các tác vụ:"
 }

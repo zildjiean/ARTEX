@@ -1045,8 +1045,6 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
-                    <TableHead>{t("Goal")}</TableHead>
                     <SortableTaskHead
                       field="status"
                       label={t("Status")}
@@ -1054,6 +1052,8 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
+                    <TableHead>{t("Description")}</TableHead>
+                    <TableHead>{t("Goal")}</TableHead>
                     <TableHead className="text-center">{t("Goal progress")}</TableHead>
                     <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
                       {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
@@ -1356,16 +1356,6 @@ const TaskRow = React.memo(function TaskRow({
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
       </TableCell>
-      <TableCell className="max-w-40 text-muted-foreground">
-        <Link
-          href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-          className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title={task.description}
-        >
-          {task.description}
-        </Link>
-      </TableCell>
-      <GoalCell task={task} />
       <TableCell>
         {task.awaiting_target ? (
           <>
@@ -1381,6 +1371,16 @@ const TaskRow = React.memo(function TaskRow({
           <StatusBadge domain="task" value={task.status} dot />
         )}
       </TableCell>
+      <TableCell className="max-w-40 text-muted-foreground">
+        <Link
+          href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+          className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          title={task.description}
+        >
+          {task.description}
+        </Link>
+      </TableCell>
+      <GoalCell task={task} />
       <TableCell className="text-center text-muted-foreground text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
           `${task.goals_met}/${task.goals_total}`
@@ -1609,8 +1609,8 @@ function TaskPinAction({
   );
 }
 
-// WaitingTasksNote names the tasks that wait for a target above the table: up to 1440 pixels
-// the status column is out of view or below the column of the actions.
+// WaitingTasksNote names the tasks that wait for a target above the table: on a phone the
+// status column is out of view.
 function WaitingTasksNote({ tasks }: { tasks: Task[] }) {
   const waiting = tasks.filter((task) => task.awaiting_target);
   if (waiting.length === 0) return null;

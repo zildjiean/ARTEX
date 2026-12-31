@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "任务将在没有目标的情况下开始。",
   "Change the target": "更改目标",
   "Name the target": "填写目标",
-  "The target of the text is filled in for you. Check it, then start.": "已为您填入文本中的目标。请核对后再开始。"
+  "The target of the text is filled in for you. Check it, then start.": "已为您填入文本中的目标。请核对后再开始。",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "未完成：{count} 个超过期限的主机因未结束的任务而保留",
+  "Held up by the tasks:": "被以下任务阻止："
 }

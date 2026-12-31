@@ -17,7 +17,8 @@ type AgingTask struct {
 	Name string
 	// Done is false for a created, queued, running or paused task.
 	Done bool
-	// Placed: a person said which hosts it is about, see agingPlaced.
+	// Placed: a person said which hosts it is about, see agingPlaced. Also true for a task that
+	// waits for its target, see agingWaits.
 	Placed bool
 	// Since is when it ended, or when its archive was restored.
 	Since time.Time
@@ -150,6 +151,11 @@ func MarkTargetApproval(tx *sql.Tx, taskID int64, value string) error {
 	return err
 }
 
+// agingWaits is true for a task that waits for a person to choose its target and never ran a
+// step. It has made no request, so there is no traffic of its own that an unknown host could
+// hide. What its text names is held like the names of any other unfinished task.
+const agingWaits = `(t.paused AND t.queue_mode='` + QueueModeTarget + `' AND t.first_run_at IS NULL)`
+
 // agingPlaced is true for a task when a person said which hosts it is about, and a column
 // proves that it was a person. Everything else places nothing and only adds holds: rows of
 // agents, imports and the product itself, a source value that nobody has decided on, and
@@ -270,7 +276,7 @@ ON CONFLICT(key) DO UPDATE SET value=(settings.value::bigint+1)::text, updated_a
 // A highest id alone is no mark: a lower one that is committed later would never be
 // seen, nor with the count when another one is deleted meanwhile.
 var agingMark = `SELECT concat_ws('/',
- (SELECT md5(COALESCE(string_agg(concat_ws(',',id,status,paused,queued,completed_at,deleted_at,company_id,parent_ref,exploration_id,hashtext(concat_ws(E'\n',name,description,goal))),';' ORDER BY id),'')) FROM tasks),
+ (SELECT md5(COALESCE(string_agg(concat_ws(',',id,status,paused,queued,queue_mode='target',completed_at,deleted_at,company_id,parent_ref,exploration_id,hashtext(concat_ws(E'\n',name,description,goal))),';' ORDER BY id),'')) FROM tasks),
  (SELECT sum(hashtext(agent_triggers::text)) FROM (SELECT id,enabled,interval_message,finding_message,goal_message,task_timeout_message,tool_call_message,task_create_message FROM agent_triggers) agent_triggers),
  (SELECT sum(hashtext(x::text)) FROM (SELECT id,enabled,name,note,matchers,actions FROM traffic_rewrite_rules) x),
  (SELECT sum(hashtext(x::text)) FROM (SELECT id,enabled,name,note,matchers FROM traffic_tamper_hooks) x),
@@ -343,7 +349,7 @@ func (d *DB) TrafficAgingFacts(ctx context.Context, cutoff time.Time) (f AgingFa
 
 	tasks := map[int64]int{}
 	err = eachRow(ctx, tx, `SELECT t.id, COALESCE(NULLIF(t.name,''),left(t.description,80)),
- `+agingDone+`, `+agingEnd+`, `+agingDone+` OR `+agingPlaced+`
+ `+agingDone+`, `+agingEnd+`, `+agingDone+` OR `+agingWaits+` OR `+agingPlaced+`
 FROM tasks t LEFT JOIN traffic_aging_restarts r ON r.task_id=t.id ORDER BY t.id`, func(rows *sql.Rows) error {
 		var t AgingTask
 		if err := rows.Scan(&t.ID, &t.Name, &t.Done, &t.Since, &t.Placed); err != nil {

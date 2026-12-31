@@ -31,7 +31,7 @@ const actions: Record<TrafficAgingRow["action"], { label: string; className: str
   delete: { label: t("Delete"), className: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400" },
 };
 
-function RefLinks({ ids, path, limit = 5 }: { ids: number[]; path: string; limit?: number }) {
+export function RefLinks({ ids, path, limit = 5 }: { ids: number[]; path: string; limit?: number }) {
   return (
     <>
       {ids.slice(0, limit).map((id, i) => (
@@ -201,7 +201,17 @@ function Why({ row, report }: { row: TrafficAgingRow; report: TrafficAgingReport
         work: holderList(report.holder_lists?.[row.holder_list - 1] ?? []),
       });
     case "unclear":
-      return t("Not deleted: it is not clear whether unfinished or recent work needs this host, see above.");
+      return (
+        <>
+          {t("Not deleted: it is not clear whether unfinished or recent work needs this host, see above.")}
+          {!!report.unscoped?.length && (
+            <>
+              {" "}
+              {t("Held up by the tasks:")} <RefLinks ids={report.unscoped} path="/function/tasks/detail" />
+            </>
+          )}
+        </>
+      );
     case "derived":
       return t(
         "Not deleted: no task named this host, only a domain above it or an address that ARTEX found by itself.",

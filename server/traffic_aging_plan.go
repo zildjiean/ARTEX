@@ -75,6 +75,8 @@ type agingPlan struct {
 	Unplaced  []int64          // findings that block every deletion
 	Unscoped  []int64          // unfinished tasks that nothing places, they block every deletion
 	Unclear   []db.AgingHolder // work with a name that cannot be read, it does too
+	Held      int              // hosts that are due and that an unfinished task keeps
+	HeldBy    []int64          // those tasks
 	Bound     map[string]bool
 	Mark      db.AgingMark
 	Archiving bool
@@ -217,6 +219,13 @@ func planTrafficAging(facts db.AgingFacts, recorded []traffic.AgingHost, packAft
 		}
 	}
 
+	held := map[int64]bool{}
+	blockers := slices.Clone(plan.Unscoped) // the tasks that hold back every deletion
+	for _, h := range plan.Unclear {
+		if h.Kind == "task" && !tasks[h.ID].Done {
+			blockers = append(blockers, h.ID)
+		}
+	}
 	for _, h := range recorded {
 		host := normalAgingHost(h.Host)
 		n := lookup.id[host]
@@ -259,7 +268,25 @@ func planTrafficAging(facts db.AgingFacts, recorded []traffic.AgingHost, packAft
 		}
 		p.Blocked = (p.Reason == agingUnclear || p.Reason == agingUnplaced) && readableHost(host) && len(p.Findings) == 0
 		plan.Hosts[h.Host] = p
+		var heldBy []int64
+		switch {
+		case p.Reason == agingUnclear && p.Blocked:
+			heldBy = blockers
+		case p.Reason == agingNamedBy:
+			for _, by := range p.Holders {
+				if by.Kind == "task" && !tasks[by.ID].Done {
+					heldBy = append(heldBy, by.ID)
+				}
+			}
+		}
+		if len(heldBy) > 0 {
+			plan.Held++
+			for _, id := range heldBy {
+				held[id] = true
+			}
+		}
 	}
+	plan.HeldBy = slices.Sorted(maps.Keys(held))
 	return plan
 }
 

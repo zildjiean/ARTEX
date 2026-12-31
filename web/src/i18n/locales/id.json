@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "Tugas dimulai tanpa target.",
   "Change the target": "Ubah target",
   "Name the target": "Sebutkan target",
-  "The target of the text is filled in for you. Check it, then start.": "Target dari teks sudah diisikan. Periksa, lalu mulai."
+  "The target of the text is filled in for you. Check it, then start.": "Target dari teks sudah diisikan. Periksa, lalu mulai.",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "belum lengkap: {count} host yang melewati batas tetap ada karena tugas yang belum selesai",
+  "Held up by the tasks:": "Tertahan oleh tugas:"
 }

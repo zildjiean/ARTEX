@@ -3438,5 +3438,7 @@
   "The task starts without a target.": "La tarea empieza sin objetivo.",
   "Change the target": "Cambiar el objetivo",
   "Name the target": "Indicar el objetivo",
-  "The target of the text is filled in for you. Check it, then start.": "El objetivo del texto ya está rellenado. Compruébelo y luego inicie."
+  "The target of the text is filled in for you. Check it, then start.": "El objetivo del texto ya está rellenado. Compruébelo y luego inicie.",
+  "not complete: {count} hosts past the limit stay because of unfinished tasks": "incompleto: {count} hosts que superan el plazo se conservan por tareas sin terminar",
+  "Held up by the tasks:": "Retenido por las tareas:"
 }

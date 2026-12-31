@@ -1154,6 +1154,9 @@ export interface TrafficAgingRun {
   packed: number;
   deleted: number;
   listed: number; // hosts listed for deletion
+  held?: number; // hosts past the limit that unfinished tasks keep
+  held_by?: number[] | null; // the first of held_by_count tasks
+  held_by_count?: number;
   file_before: number;
   file_after: number;
   progress?: TrafficAgingProgress; // where it ended
