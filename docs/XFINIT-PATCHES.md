@@ -182,7 +182,9 @@ Deploy notes:
   always did. Changed for callers: a goal that names no target is no 400
   any more, the task is created and waits; the minimum length of a goal stays. **A caller that creates tasks over the
   API without `target` waits as soon as its text names a second host or has any word of a refusal ("no DoS", "never")**:
-  it has to send `target`, or `start_without_target`. The target that a task started with, and whether a person confirmed
+  it has to send `target`, or `start_without_target`. **An engine adapter that is pinned to an ARTEX commit has to send
+  one of them before its pin moves to a commit with AR**: `target` for a single target, `start_without_target: true` for
+  a list of targets. Else each of its tasks waits, and `resume` does not lift the wait. The target that a task started with, and whether a person confirmed
   it, stand in the payload of its origin fact (`start_target`, `start_target_confirmed`); a task from before AR has none,
   so it gives a linked or spawned task no target. `[targetless]` in the goal still starts at once. The panel knows an Android
   task only by the coverage profile `android_apk`; such a task starts without a web target. An app test in another mode
