@@ -721,6 +721,9 @@ func (s *Server) Wait(ctx context.Context) error {
 			s.dreamer.wg.Wait()
 		}
 		s.dnslogWG.Wait()
+		if s.browser != nil {
+			<-s.browser.ended
+		}
 		close(done)
 	}()
 	select {

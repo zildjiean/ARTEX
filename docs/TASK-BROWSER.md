@@ -91,6 +91,18 @@ The profile (cookies with an end date, storage) stays with the task. **Cookies w
 Chromium**, as in every browser: after a browser was closed the task may have to sign in again. A crash can lose
 the cookies of the last half minute.
 
+### When a browser or the panel stops
+
+Chromium is told to close and writes its cookies first. It has 5 seconds for it, then it is killed; several close
+side by side. This holds for a place that goes to another task, for fewer places, for a browser nobody used, and for
+the stop or restart of the panel (SIGTERM, `docker stop`, a new image). Three browsers closed in 0.3 seconds, and
+with one that hangs the stop took 5.1, within the 10 seconds that Docker gives by default. A shorter time than
+6 seconds (`docker stop -t`) can cut it off.
+
+What a hard kill (SIGKILL, power, out of memory, a stop that ran out of time) still loses, and a browser that hangs:
+the cookies of the last half minute. The next start of the panel deletes the temporary folders that were left and
+closes the profiles to everybody but root; until then a profile belongs to the user of its browser.
+
 Turning the option off takes effect at the next browser call. A task made by an agent (`spawn_task`) has it off.
 
 ## Separation
@@ -144,7 +156,9 @@ The page shows the memory of each Chromium without its MCP process.
 
 ## Tests
 
-`server/browserpool_test.go` covers queue, limits, crash and settings without a browser and runs in CI.
+`server/browserpool_test.go` covers queue, limits, crash and settings without a browser and runs in CI, as does
+`server/browserpool_stop_test.go` with a stand-in for Chromium: the stop of the panel, one that hangs, fewer places.
+`server/browserpool_stop_chromium_linux_test.go` stops with real browsers and is run like the next one.
 `server/browserpool_chromium_linux_test.go` opens real browsers for three tasks on invented sites and looks for ways
 from one into another. It needs root, a database, `playwright-mcp` and Chromium, so it is skipped in CI, and so is
 `server/sharedbrowser_input_chromium_linux_test.go` (the tools work, pages stay in the scope, runs take

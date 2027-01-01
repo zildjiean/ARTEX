@@ -94,6 +94,8 @@ type browserPool struct {
 	waits   map[int64]*browserWait
 	closing map[string]chan struct{} // scopes whose Chromium is ending
 	lastErr string
+
+	ended chan struct{} // closed when the panel stops and all browsers are gone
 }
 
 func newBrowserPool(parent context.Context, cfg sharedBrowserConfig) *browserPool {
@@ -103,12 +105,54 @@ func newBrowserPool(parent context.Context, cfg sharedBrowserConfig) *browserPoo
 		places:  map[string]*browserPlace{},
 		waits:   map[int64]*browserWait{},
 		closing: map[string]chan struct{}{},
+		ended:   make(chan struct{}),
 	}
 	if cfg.ProfileDir != "" {
-		_ = os.RemoveAll(p.tempRoot()) // of a panel that did not end in order
+		// Of a panel that did not end in order.
+		_ = os.RemoveAll(p.tempRoot())
+		p.lockProfiles()
 	}
 	go p.loop()
+	context.AfterFunc(parent, p.shutdown)
 	return p
+}
+
+// lockProfiles closes all profiles to everybody but root. No browser runs yet.
+func (p *browserPool) lockProfiles() {
+	root := &browserIdentity{Priv: p.cfg.Priv}
+	entries, _ := os.ReadDir(p.cfg.ProfileDir)
+	for _, e := range entries {
+		if e.IsDir() && sanitizeProfileScope(e.Name()) == e.Name() {
+			root.leaveProfile(p.cfg.ProfileDir, e.Name())
+		}
+	}
+}
+
+// shutdown closes all browsers when the panel stops. Server.Wait waits for it.
+func (p *browserPool) shutdown() {
+	defer close(p.ended)
+	start := time.Now()
+	p.mu.Lock()
+	var all []*browserPlace
+	var before []chan struct{} // ending already
+	for _, pl := range p.places {
+		all = append(all, pl)
+	}
+	for _, ch := range p.closing {
+		before = append(before, ch)
+	}
+	end := p.evictLocked(all)
+	p.mu.Unlock()
+	end()
+	for _, ch := range before {
+		<-ch
+	}
+	if p.cfg.ProfileDir != "" {
+		_ = os.RemoveAll(p.tempRoot())
+	}
+	if n := len(all) + len(before); n > 0 {
+		log.Printf("[browser] %d browsers closed in %d ms, the server stops", n, time.Since(start).Milliseconds())
+	}
 }
 
 func (p *browserPool) tempRoot() string {
@@ -413,11 +457,16 @@ func (p *browserPool) evictLocked(list []*browserPlace) func() {
 	for _, pl := range list {
 		ends = append(ends, p.closeLocked(pl))
 	}
-	return func() {
-		for _, end := range ends {
-			end()
-		}
+	return func() { sideBySide(ends) }
+}
+
+// sideBySide ends several browsers at once: each may take browserCloseWait.
+func sideBySide(ends []func()) {
+	var wg sync.WaitGroup
+	for _, end := range ends {
+		wg.Go(end)
 	}
+	wg.Wait()
 }
 
 // closeLocked removes a browser for good. Its runs are refused from now on.
@@ -566,9 +615,7 @@ func (p *browserPool) tidy() {
 		p.offerLocked(l, now)
 	}
 	p.mu.Unlock()
-	for _, end := range ends {
-		end()
-	}
+	sideBySide(ends)
 }
 
 // offerLocked keeps the places that are free for the tasks that wait longest. One
