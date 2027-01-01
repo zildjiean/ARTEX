@@ -107,7 +107,7 @@ func newStartModel(t *testing.T, page string) *startModel {
 func TestStartContactsNothing(t *testing.T) {
 	const real = "เป้าหมาย: http://shop.example.com/\n\nข้อห้าม:\n- ห้ามทำ DoS\n- ห้ามลบหรือแก้ไขข้อมูล\n\nห้ามทดสอบ:\n- http://docs.example.org/"
 	const unclear = "Give http://docs.example.org/ a miss, we do not own it. The shop at http://shop.example.com/ is ours."
-	const plain = "Find vulnerabilities in http://shop.example.com/ and read http://docs.example.org/"
+	const plain = "Target: http://shop.example.com/\n\nLog in with the test account and report every finding with a proof."
 	for _, c := range []struct {
 		name, goal  string
 		gate, turbo bool
@@ -164,7 +164,13 @@ func TestStartContactsNothing(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.pg.DeleteProfile(profile) })
 
-			body, _ := json.Marshal(map[string]any{"description": "Shop", "goal": c.goal, "target_gate": c.gate, "turbo": c.turbo, "llm_profile_ids": []int64{profile}})
+			fields := map[string]any{"description": "Shop", "goal": c.goal, "target_gate": c.gate, "turbo": c.turbo, "llm_profile_ids": []int64{profile}}
+			if c.root {
+				fields["target"], fields["confirm_target"] = "http://shop.example.com", true
+			} else {
+				fields["start_without_target"] = true // the task would wait
+			}
+			body, _ := json.Marshal(fields)
 			code, out := g.do(t, http.MethodPost, "/api/tasks", string(body))
 			if code != http.StatusCreated {
 				t.Fatalf("create: %d %v", code, out)
@@ -225,7 +231,7 @@ func TestStartContactsNothing(t *testing.T) {
 			}
 			model.mu.Lock()
 			defer model.mu.Unlock()
-			if !strings.Contains(model.read, "http://docs.example.org/") {
+			if !strings.Contains(model.read, strings.Fields(c.goal)[len(strings.Fields(c.goal))-1]) {
 				t.Errorf("the planner did not read the whole goal: %.600s", model.read)
 			}
 			if !strings.Contains(model.read, firstRequestRule) {

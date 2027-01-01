@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -86,41 +88,82 @@ func normalizeRuleAction(action string) string {
 }
 
 // CreateTaskInterceptRule inserts a rule under a task.
-func (s *AssetStore) CreateTaskInterceptRule(taskID int64, action, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := s.db.QueryRow(`
+func (s *AssetStore) CreateTaskInterceptRule(taskID int64, action, kind, pattern, note string, enabled bool) (r AssetInterceptRule, err error) {
+	err = s.inTx(func(q scopeQuerier) (err error) {
+		r, err = scanTaskInterceptRule(q.QueryRow(`
 INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note)
 VALUES ($1,$2,$3,$4,$5,$6)
 RETURNING `+taskInterceptRuleCols,
-		taskID, enabled, normalizeRuleAction(action), kind, pattern, note)
-	return scanTaskInterceptRule(row)
+			taskID, enabled, normalizeRuleAction(action), kind, pattern, note))
+		if err != nil {
+			return err
+		}
+		return ruleChanged(q, []int64{taskID}, nil, &r)
+	})
+	return r, err
+}
+
+// taskRule reads a rule of the task to change it, nil = there is none.
+func taskRule(q scopeQuerier, taskID, ruleID int64) (*AssetInterceptRule, error) {
+	r, err := scanTaskInterceptRule(q.QueryRow(`SELECT `+taskInterceptRuleCols+` FROM task_intercept_rules WHERE id=$1 AND task_id=$2 FOR UPDATE`, ruleID, taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &r, err
 }
 
 // UpdateTaskInterceptRule replaces the editable fields of a task's rule (scoped
 // by task_id so a rule can only be edited through its owning task).
-func (s *AssetStore) UpdateTaskInterceptRule(taskID, ruleID int64, action, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
-	row := s.db.QueryRow(`
+func (s *AssetStore) UpdateTaskInterceptRule(taskID, ruleID int64, action, kind, pattern, note string, enabled bool) (r AssetInterceptRule, err error) {
+	err = s.inTx(func(q scopeQuerier) error {
+		before, err := taskRule(q, taskID, ruleID)
+		if err != nil {
+			return err
+		}
+		r, err = scanTaskInterceptRule(q.QueryRow(`
 UPDATE task_intercept_rules
    SET enabled=$3, action=$4, kind=$5, pattern=$6, note=$7
 WHERE id=$1 AND task_id=$2
 RETURNING `+taskInterceptRuleCols,
-		ruleID, taskID, enabled, normalizeRuleAction(action), kind, pattern, note)
-	return scanTaskInterceptRule(row)
+			ruleID, taskID, enabled, normalizeRuleAction(action), kind, pattern, note))
+		if err != nil {
+			return err
+		}
+		return ruleChanged(q, []int64{taskID}, before, &r)
+	})
+	return r, err
 }
 
 // DeleteTaskInterceptRule removes a task's rule. Returns false if not found.
-func (s *AssetStore) DeleteTaskInterceptRule(taskID, ruleID int64) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM task_intercept_rules WHERE id=$1 AND task_id=$2`, ruleID, taskID)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+func (s *AssetStore) DeleteTaskInterceptRule(taskID, ruleID int64) (deleted bool, err error) {
+	err = s.inTx(func(q scopeQuerier) error {
+		before, err := taskRule(q, taskID, ruleID)
+		if err != nil || before == nil {
+			return err
+		}
+		if _, err := q.Exec(`DELETE FROM task_intercept_rules WHERE id=$1`, ruleID); err != nil {
+			return err
+		}
+		deleted = true
+		return ruleChanged(q, []int64{taskID}, before, nil)
+	})
+	return deleted && err == nil, err
 }
 
 // ToggleTaskInterceptRule flips the enabled state of a task's rule.
 func (s *AssetStore) ToggleTaskInterceptRule(taskID, ruleID int64, enabled bool) error {
-	_, err := s.db.Exec(`UPDATE task_intercept_rules SET enabled=$3 WHERE id=$1 AND task_id=$2`, ruleID, taskID, enabled)
-	return err
+	return s.inTx(func(q scopeQuerier) error {
+		before, err := taskRule(q, taskID, ruleID)
+		if err != nil || before == nil {
+			return err
+		}
+		if _, err := q.Exec(`UPDATE task_intercept_rules SET enabled=$2 WHERE id=$1`, ruleID, enabled); err != nil {
+			return err
+		}
+		after := *before
+		after.Enabled = enabled
+		return ruleChanged(q, []int64{taskID}, before, &after)
+	})
 }
 
 // insertTaskInterceptRules inserts task-level rules within the task-creation

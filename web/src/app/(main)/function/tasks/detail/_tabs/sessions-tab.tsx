@@ -479,10 +479,12 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 export function SessionsTab({
   taskId,
   taskPaused = false,
+  awaitingTarget = false,
   pendingIntercepts,
 }: {
   taskId: string;
   taskPaused?: boolean;
+  awaitingTarget?: boolean; // the server refuses a turn until the target is chosen
   pendingIntercepts: InterceptPendingSummary["agents"];
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
@@ -1952,12 +1954,14 @@ export function SessionsTab({
                     rows={1}
                     aria-label={t("Message the main agent")}
                     placeholder={
-                      mainBusy
-                        ? t("The main agent is running; type /btw to ask a side question…")
-                        : t("Message the main agent; @ to reference findings, assets, and more…")
+                      awaitingTarget
+                        ? t("The chat opens when the target is chosen.")
+                        : mainBusy
+                          ? t("The main agent is running; type /btw to ask a side question…")
+                          : t("Message the main agent; @ to reference findings, assets, and more…")
                     }
                     value={input}
-                    disabled={sending}
+                    disabled={sending || awaitingTarget}
                     onValueChange={(value) => dispatch({ type: "inputChanged", input: value })}
                     onKeyDown={(e) => {
                       if (!shouldSubmitOnKey(e, sendMode)) return;
@@ -1971,7 +1975,7 @@ export function SessionsTab({
                       size="icon-xs"
                       variant="ghost"
                       onClick={() => fileInputRef.current?.click()}
-                      disabled={mainBusy || uploading}
+                      disabled={mainBusy || uploading || awaitingTarget}
                       title={t("Upload file")}
                       aria-label={t("Upload file")}
                     >
@@ -2000,7 +2004,7 @@ export function SessionsTab({
                         size="icon-xs"
                         variant="default"
                         onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || sending}
+                        disabled={(!input.trim() && attachments.length === 0) || sending || awaitingTarget}
                         title={t("Send message")}
                         aria-label={t("Send message")}
                       >

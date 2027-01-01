@@ -53,6 +53,7 @@ import { type Poller, startPolling } from "@/lib/polling";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { TargetWaitBanner } from "./_components/target-wait-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -278,6 +279,7 @@ function TaskDetailInner() {
   }, [id]);
 
   const pollerRef = React.useRef<Poller | null>(null);
+  const heading = React.useRef<HTMLHeadingElement>(null);
   const load = React.useCallback(() => void pollerRef.current?.refresh(), []);
   React.useEffect(() => {
     const poller = startPolling({
@@ -392,6 +394,7 @@ function TaskDetailInner() {
     !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
       ? task.planning
       : null;
+  const awaitingTarget = !terminal && task.awaiting_target === true;
   const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
@@ -430,7 +433,12 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            className="min-w-0 flex-1 truncate rounded-sm text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title={task.name || task.description}
+          >
             {task.name || task.description}
           </h1>
           <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
@@ -438,7 +446,11 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
-          <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          {awaitingTarget ? (
+            <StatusBadge domain="task" value="awaiting_target" dot />
+          ) : (
+            <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
+          )}
           {planning && (
             <>
               <Tooltip>
@@ -507,12 +519,26 @@ function TaskDetailInner() {
           >
             {t("+15m")}
           </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
-            {controlIcon}
-            {controlLabel}
-          </Button>
+          {/* Only the banner below starts a task that waits for its target. */}
+          {!awaitingTarget && (
+            <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+              {controlIcon}
+              {controlLabel}
+            </Button>
+          )}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        {/* The key differs from the one of the scope banner: with equal ones React keeps this in the page. */}
+        {awaitingTarget && (
+          <TargetWaitBanner
+            key={`target-${id}`}
+            taskId={id}
+            onStarted={() => {
+              heading.current?.focus(); // the banner goes, and the focus with it
+              load();
+            }}
+          />
+        )}
         {paused && task.pause_reason && (
           <Alert variant="destructive">
             <CircleAlertIcon />
@@ -540,7 +566,12 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
+          <SessionsTab
+            taskId={id}
+            taskPaused={task?.status === "paused"}
+            awaitingTarget={awaitingTarget}
+            pendingIntercepts={pendingSummary.agents}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
           <OverviewTab taskId={id} />

@@ -535,6 +535,7 @@ class TargetAndScopeTests(unittest.TestCase):
                     company_call = api.post.call_args_list[0]
                     self.assertEqual(company_call.args[0], "/api/companies")
                     self.assertEqual(company_call.args[1]["scope"], [expected_scope])
+                    self.assertEqual(api.post.call_args_list[1].args[1]["target"], corpus_url)
 
     def test_create_task_rejects_invalid_company_scope(self):
         api = self._api({"scope_added": 0, "scope_invalid": 1, "scope_errors": ['"127.0.0.1" is not a valid domain scope']})

@@ -253,8 +253,9 @@ func affinityBaseURL(format llm.Format, base string) string {
 	return fallback
 }
 
-// CachePolicy resolves the same endpoint and options as provider construction.
-func (c Config) CachePolicy() (llmpolicy.Policy, error) {
+// endpoint returns the wire format and the address that calls with this configuration use,
+// also when it names no address.
+func (c Config) endpoint() (llm.Format, string) {
 	format, base := c.Format, c.BaseURL
 	if format == FormatOllama {
 		format = llm.FormatOpenAI
@@ -265,7 +266,18 @@ func (c Config) CachePolicy() (llmpolicy.Policy, error) {
 	if format == FormatBedrockGateway {
 		format = llm.FormatAnthropic
 	}
-	effective := affinityBaseURL(format, base)
+	return format, affinityBaseURL(format, base)
+}
+
+// EffectiveBaseURL is the address that calls with this configuration go to.
+func (c Config) EffectiveBaseURL() string {
+	_, base := c.endpoint()
+	return base
+}
+
+// CachePolicy resolves the same endpoint and options as provider construction.
+func (c Config) CachePolicy() (llmpolicy.Policy, error) {
+	format, effective := c.endpoint()
 	options := c.Options
 	if options == (llmpolicy.Options{}) {
 		options = llmpolicy.Options{SessionHeaderMode: llmpolicy.Off, SessionRecoveryMode: llmpolicy.Off, PromptCacheKeyMode: llmpolicy.Off}

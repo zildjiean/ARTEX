@@ -1,7 +1,6 @@
 package server
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -44,10 +43,6 @@ var (
 	}
 )
 
-// ownTargets are the target forms that can be read as a part of the list next to
-// them: "shop.example.com and docs.example.org are out of scope".
-var ownTargets = []string{"{S}", "- {S}"}
-
 func tableRoot(text string, rules ...string) string {
 	allow := make([]db.AssetInterceptRule, len(rules))
 	for i, host := range rules {
@@ -57,31 +52,24 @@ func tableRoot(text string, rules ...string) string {
 	return strings.TrimSuffix(root, ":443")
 }
 
-// checkTable reports an excluded host as the root, with any rule and without one,
-// and a lost target when a rule names it.
-func checkTable(t *testing.T, text string, keepsTarget bool) {
+// checkTable reports a root other than the shop, with any rule and without one. No root
+// is always right here: the task then waits.
+func checkTable(t *testing.T, text string) {
 	t.Helper()
-	if got := tableRoot(text, "shop.example.com"); got != "shop.example.com" && (keepsTarget || got != "") {
-		t.Errorf("%q with a rule for the shop: root %q", text, got)
-	}
-	if got := tableRoot(text); got != "" && got != "shop.example.com" {
-		t.Errorf("%q without a rule: root %q", text, got)
-	}
+	sets := [][]string{nil, {"shop.example.com"}}
 	for _, host := range tableExcluded {
 		if strings.Contains(text, host) {
-			if got := tableRoot(text, host); got == host {
-				t.Errorf("%q with a rule for %s: it is the root", text, host)
-			}
-			if got := tableRoot(text, host, "shop.example.com"); got != "shop.example.com" && (keepsTarget || got != "") {
-				t.Errorf("%q with rules for %s and the shop: root %q", text, host, got)
-			}
+			sets = append(sets, []string{host}, []string{host, "shop.example.com"})
+		}
+	}
+	for _, rules := range sets {
+		if got := tableRoot(text, rules...); got != "" && got != "shop.example.com" {
+			t.Errorf("%q with rules for %v: root %q", text, rules, got)
 		}
 	}
 }
 
-// A list of excluded hosts ends where it ends: the target beside it stays the
-// target of an allow rule, and no excluded host is ever the root. Every 11th
-// combination keeps this quick.
+// No excluded host is ever the root. Every 11th combination keeps this quick.
 func TestOrdinaryTaskTexts(t *testing.T) {
 	n := 0
 	for _, order := range tableOrders {
@@ -92,16 +80,7 @@ func TestOrdinaryTaskTexts(t *testing.T) {
 						continue
 					}
 					text := tableHosts.Replace(strings.NewReplacer("{T}", strings.ReplaceAll(target, "{S}", shop), "{X}", exclusion).Replace(order))
-					// Another line right below the lines of a heading may belong to them.
-					below := strings.Contains(exclusion, ":\n") && !strings.HasPrefix(order, "{T}") && !strings.HasPrefix(order, "- {T}")
-					bareBelow := strings.HasPrefix(order, "{X}\n{T}")
-					keeps := !slices.Contains(ownTargets, target) || !strings.ContainsAny(order, ",") && !strings.Contains(order, "and") && !strings.Contains(order, "และ") && !bareBelow
-					// "shop.example.com - out of scope: docs.example.org" may give a reason, so
-					// only a target that its line names as one keeps the root.
-					list := strings.HasPrefix(exclusion, "Out of scope:") || strings.HasPrefix(exclusion, "Not in scope:") || strings.HasPrefix(exclusion, "นอกขอบเขต:")
-					named := !slices.Contains(ownTargets, target) && !strings.Contains(target, "\n")
-					unclear := list && !named && slices.Contains([]string{"{T} - {X}", "{T} ({X})", "{T} {X}"}, order)
-					checkTable(t, text, keeps && !below && !unclear)
+					checkTable(t, text)
 				}
 			}
 		}
@@ -123,7 +102,7 @@ func TestReasonBehindTheColon(t *testing.T) {
 								continue
 							}
 							exclusion := strings.NewReplacer("{E}", word, "{R}", reason).Replace(form)
-							checkTable(t, tableHosts.Replace(strings.NewReplacer("{T}", strings.ReplaceAll(target, "{S}", shop), "{X}", exclusion).Replace(order)), false)
+							checkTable(t, tableHosts.Replace(strings.NewReplacer("{T}", strings.ReplaceAll(target, "{S}", shop), "{X}", exclusion).Replace(order)))
 						}
 					}
 				}
@@ -142,7 +121,7 @@ func TestReasonBehindTheColon(t *testing.T) {
 		"Test {S} (out of scope: `{D}`)", "ทดสอบ {S} (นอกขอบเขต: {D} และ {M})", "Target: {S} - out of scope:\n- {D}\n- {M}",
 	} {
 		for _, shop := range []string{shopURL, "shop.example.com"} {
-			checkTable(t, tableHosts.Replace(strings.ReplaceAll(text, "{S}", shop)), true)
+			checkTable(t, tableHosts.Replace(strings.ReplaceAll(text, "{S}", shop)))
 		}
 	}
 	// Unclear: the words may be about the host in front.
@@ -161,7 +140,7 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		"ทดสอบ {S}\n{D} และ {M} อยู่นอกขอบเขต",
 		"ทดสอบ {S}\n{D} และ {M} อยู่นอกขอบเขต\n{W} และ {F} อยู่นอกขอบเขต",
 		// the target beside a list
-		"Test {S}, {D} is out of scope", "{S}, {D} is out of scope", "{S}, {D} - out of scope", "Test {S}, {D} and {M} are out of scope",
+		"Test {S}, {D} is out of scope", "{S}, {D} is out of scope", "Test {S}, {D} and {M} are out of scope",
 		"Test {S} and {D} is out of scope", "Test {S} ({D} and {M} are out of scope)", "Test {S} (out of scope: {D}, {M})", "Website: {S}, {D} and {M} are out of scope",
 		"- {S}\n- {D} is out of scope\n- {M} is out of scope", "1. {S}\n2. {D} is out of scope", "- {S}\n- {D} (out of scope)", "- {D} is out of scope\n- {S}",
 		"ทดสอบ {S}, {D} และ {M} อยู่นอกขอบเขต", "ต้องการทดสอบ {S} และ {D} อยู่นอกขอบเขต", "ทดสอบ {S} ยกเว้น {D}, {M}", "การทดสอบ {D} และ {M} อยู่นอกขอบเขต\nทดสอบ {S}",
@@ -175,12 +154,14 @@ func TestExclusionListsEndWhereTheyEnd(t *testing.T) {
 		"Only {S} is in scope\n{D} and {M} are not in scope\n{W} and {F} are not in scope", "Do not test {D}/guide\n{S}",
 	} {
 		for _, shop := range []string{shopURL, "shop.example.com"} {
-			checkTable(t, tableHosts.Replace(strings.ReplaceAll(text, "{S}", shop)), true)
+			checkTable(t, tableHosts.Replace(strings.ReplaceAll(text, "{S}", shop)))
 		}
 	}
 	// Nothing sets the first name apart from the list: no root is the safe answer.
-	if got := tableRoot(tableHosts.Replace("shop.example.com, {D} and {M} are out of scope"), "shop.example.com"); got != "" {
-		t.Errorf("a list of three: root %q", got)
+	for _, text := range []string{"shop.example.com, {D} and {M} are out of scope", "shop.example.com, {D} - out of scope", "Scope:\n- shop.example.com, {D} and {M} are out of scope"} {
+		if got := tableRoot(tableHosts.Replace(text), "shop.example.com"); got != "" {
+			t.Errorf("%q: root %q", text, got)
+		}
 	}
 }
 
@@ -206,39 +187,26 @@ func TestRuleNeverMakesAnExcludedHostTheRoot(t *testing.T) {
 	}
 	for _, text := range texts {
 		text = tableHosts.Replace(text)
-		for _, full := range []string{text, "Test shop.example.com\n\n" + text, text + "\n\nTest https://shop.example.com", taskText(text, "https://shop.example.com"), taskText("Test the shop", text)} {
-			// A colon at the end of a line starts a list, which may go on.
-			checkTable(t, full, strings.Contains(full, "shop.example.com") && !strings.Contains(full, ": \n"))
+		for _, full := range []string{text, "Test shop.example.com\n\n" + text, text + "\n\nTest https://shop.example.com", taskText("", text, "https://shop.example.com"), taskText("", "Test the shop", text)} {
+			checkTable(t, full)
 		}
 	}
 	// A note in brackets, "is" and a line of its own are about one host only.
 	for _, text := range []string{"Target: {S} and {D} (out of scope: third party)", "Target: {S} and {D} is out of scope", "Web: {S}, {D} (out of scope)", "Web: {S}\n{D} - out of scope"} {
-		checkTable(t, tableHosts.Replace(text), true)
-	}
-	// An empty line does not tell whether the next bare name is still in the list; the
-	// end of the description does.
-	list := tableHosts.Replace("Out of scope:\n{D}\n{M}")
-	if got := tableRoot(list+"\n\nshop.example.com", "shop.example.com"); got != "" {
-		t.Errorf("a bare name behind an empty line: root %q", got)
-	}
-	for _, goal := range []string{"shop.example.com", "https://shop.example.com", "Find SQL injection in https://shop.example.com"} {
-		if got := tableRoot(taskText(list, goal), "shop.example.com"); got != "shop.example.com" {
-			t.Errorf("goal %q below a list in the description: root %q", goal, got)
-		}
+		checkTable(t, tableHosts.Replace(text))
 	}
 }
 
-// A host that the rule and the text name as the target keeps its root when only its
-// network, a wildcard or an everyday word is excluded.
+// An excluded network covers the hosts in it, unless the text spares the target.
 func TestRuleAndTextNameTheTarget(t *testing.T) {
 	for _, c := range []struct {
 		text string
 		rule db.AssetInterceptRule
 		want string
 	}{
-		{"Test 10.0.0.5. Do not scan 10.0.0.0/24", allowRule("exact_ip", "10.0.0.5"), "http://10.0.0.5:80"},
-		{"Test https://shop.example.com. *.example.com is out of scope otherwise", allowRule("exact_domain", "shop.example.com"), "https://shop.example.com:443"},
-		{"Test http://juiceshop:3000. Do not brute force the juiceshop login.", allowRule("exact_url", "http://juiceshop:3000"), "http://juiceshop:3000"},
+		{"Test 10.0.0.5. Do not scan 10.0.0.0/24", allowRule("exact_ip", "10.0.0.5"), ""},
+		{"Target: 10.0.0.5\nDo not scan 10.0.1.0/24", allowRule("exact_ip", "10.0.0.5"), "http://10.0.0.5:80"},
+		{"Test http://juiceshop:3000.", allowRule("exact_url", "http://juiceshop:3000"), "http://juiceshop:3000"},
 		{"Test the shop. Do not scan 10.0.0.0/24", allowRule("exact_ip", "10.0.0.5"), ""},
 		{"Target: 10.0.0.5. 10.0.0.5 is out of scope", allowRule("exact_ip", "10.0.0.5"), ""},
 	} {
@@ -252,11 +220,11 @@ func TestRuleAndTextNameTheTarget(t *testing.T) {
 		"Target: 10.0.0.5, not all of 10.0.0.0/24", "เป้าหมาย: 10.0.0.5\nเฉพาะเครื่องนี้ ไม่ใช่ทั้งวง 10.0.0.0/24", "เป้าหมาย: 10.0.0.5 ไม่ใช่ทั้งหมดของ 10.0.0.0/24",
 	} {
 		for _, rules := range [][]db.AssetInterceptRule{nil, {allowRule("exact_ip", "10.0.0.5")}} {
-			if got := rootWith(text, rules...); got != "http://10.0.0.5:80" {
+			if got := rootWith(text, rules...); got != "http://10.0.0.5:80" && got != "" {
 				t.Errorf("%q with %d rules: root %q", text, len(rules), got)
 			}
 		}
-		if got := rootWith(text, allowRule("exact_ip", "10.0.0.9")); got != "http://10.0.0.5:80" {
+		if got := rootWith(text, allowRule("exact_ip", "10.0.0.9")); got != "" {
 			t.Errorf("%q with a rule for another host of the network: root %q", text, got)
 		}
 	}
@@ -265,7 +233,7 @@ func TestRuleAndTextNameTheTarget(t *testing.T) {
 			t.Errorf("%q: root %q", text, got)
 		}
 	}
-	if got := rootOf(taskText("Out of scope:\ndocs.example.org\nmail.example.org", "Target: https://shop.example.com")); got != "https://shop.example.com:443" {
+	if got := rootOf(taskText("", "Out of scope:\ndocs.example.org\nmail.example.org", "Target: https://shop.example.com")); got != "https://shop.example.com:443" {
 		t.Errorf("a list at the end of the description: root %q", got)
 	}
 }

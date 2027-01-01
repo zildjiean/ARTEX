@@ -113,7 +113,8 @@ func hostLabelByte(c byte) bool {
 }
 
 // RetargetTask updates tasks.goal, explorations.goal, open goal node payloads,
-// task_constraints, and task_scope from oldHost to newBaseURL in a single
+// task_constraints, and task_scope from oldHost to newBaseURL, and withdraws the
+// confirmed target of the task (TaskStartTarget), in a single
 // transaction (no schema migration).
 func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL string) (*RetargetResult, error) {
 	u, err := url.Parse(strings.TrimSpace(newBaseURL))
@@ -147,6 +148,14 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE explorations SET goal=$1 WHERE id=$2`, newGoal, expID); err != nil {
+		return nil, err
+	}
+
+	// Whatever old_host says, the task is about another host now: what a person confirmed at
+	// its start holds no more, neither for the tasks of its agents nor as a suggestion.
+	if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+SET payload=payload-'start_target'-'start_target_confirmed'-'start_target_confirmed_for'
+WHERE exploration_id=$1 AND kind='fact' AND state='origin' AND payload ? 'start_target'`, expID); err != nil {
 		return nil, err
 	}
 

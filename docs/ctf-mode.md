@@ -12,6 +12,7 @@ Select it as **CTF / lab** in the task form, or create the task through the API:
 {
   "description": "lab box",
   "goal": "Read the flag of the lab application at http://10.0.0.5:8080/ and record it as evidence of the exploited flaw.",
+  "target": "http://10.0.0.5:8080",
   "task_mode": "ctf"
 }
 ```

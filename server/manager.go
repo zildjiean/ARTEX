@@ -86,6 +86,7 @@ type Task struct {
 	notify               chan struct{}
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
 	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
+	targetChoiceMu       sync.Mutex                // one choice of the target at a time (chooseTarget)
 	lifecycleMu          sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
@@ -2082,6 +2083,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
 	  AND (NOT paused OR $8)
+	  AND queue_mode<>'target' -- see EndTargetWait
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
 	                           AND g.kind = 'goal' AND g.state = 'open'))
@@ -2158,6 +2160,44 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 				state.DeadlineAt = deadlineAt.Time.Unix()
 			}
 		})
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// EndTargetWait lets a task that waits for its target start: the row becomes that of an
+// ordinary paused task that never ran. note is added to the goal, and target to the launch
+// options.
+func (m *Manager) EndTargetWait(ctx context.Context, id, note string, target pgdb.TaskStartTarget) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return err
+	}
+	launch, _ := json.Marshal(target)
+	var goal string
+	err = m.pg.QueryRowContext(ctx, `WITH chosen AS (
+	  UPDATE tasks SET queue_mode='bootstrap', goal=goal||$2
+	  WHERE id=$1 AND deleted_at IS NULL AND paused AND queue_mode='target'
+	  RETURNING goal, exploration_id
+	), copied AS (
+	  UPDATE explorations e SET goal=chosen.goal FROM chosen WHERE e.id=chosen.exploration_id
+	), origin AS (
+	  UPDATE exploration_nodes o SET payload=(o.payload-'renamed')||$3::jsonb FROM chosen
+	  WHERE o.exploration_id=chosen.exploration_id AND o.kind='fact' AND o.state='origin'
+	)
+	SELECT goal FROM chosen`, n, note, string(launch)).Scan(&goal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errNotAwaitingTarget
+	}
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.setGoal(goal)
+		t.updateLifecycle(func(state *taskLifecycleState) { state.QueueMode = "bootstrap" })
 	}
 	m.mu.Unlock()
 	return nil

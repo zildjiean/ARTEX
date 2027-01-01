@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -282,11 +281,7 @@ func TestCreateTaskGivesNoScopeFromTheGoal(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("spawn_task failed: res=%q err=%v", res.Flatten(), err)
 	}
-	spawnedID, ok := strings.CutPrefix(res.Flatten(), "task created: ")
-	if !ok || strings.TrimSpace(spawnedID) == "" {
-		t.Fatalf("could not parse spawned task id from %q", res.Flatten())
-	}
-	spawnedID = strings.TrimSpace(spawnedID)
+	spawnedID := spawnedTaskID(t, res.Flatten())
 	g.cleanupTask(t, spawnedID)
 	if got := listManual(spawnedID); len(got) != 0 {
 		t.Fatalf("LLM spawn_task must never seed manual operator scope, got %+v", got)
@@ -296,4 +291,44 @@ func TestCreateTaskGivesNoScopeFromTheGoal(t *testing.T) {
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+// A block rule, global or of the task, beats the target that the goal names.
+func TestBlockedHostIsNoRoot(t *testing.T) {
+	g := newGateServer(t)
+	host := "blocked-" + strconv.FormatInt(time.Now().UnixNano(), 36) + ".example.com"
+	as := g.m.pg.Assets()
+	task, err := g.m.pg.CreateTaskWithOptions("blocked root", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteTask(task.ID) })
+	root := rootText("Target: " + host)
+	blocked := func(host string) bool {
+		block, _, err := as.TaskInterceptRulesSplit(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.s.blockedByRules(host, "https://"+host, block) != nil
+	}
+	if root == "" || blocked(host) {
+		t.Fatalf("root %q is blocked without a rule", root)
+	}
+	if _, err := as.CreateTaskInterceptRule(task.ID, "block", "exact_domain", host, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if !blocked(host) {
+		t.Error("a block rule of the task does not cover the root")
+	}
+	if blocked("other-" + host) {
+		t.Error("the rule covers another host")
+	}
+	rule, err := g.m.pg.CreateAssetInterceptRule("domain_suffix", "*.other-"+host, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteAssetInterceptRule(rule.ID) })
+	if !blocked("www.other-" + host) {
+		t.Error("a global block rule does not cover the root")
+	}
 }

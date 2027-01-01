@@ -11,10 +11,12 @@ export function getToken(): string | null {
 // failures apart.
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  details: Record<string, unknown>; // the other fields of the error response
+  constructor(message: string, status: number, details: Record<string, unknown> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -31,13 +33,15 @@ export class ForbiddenError extends ApiError {
 // errorMessage returns the server's {error} text, or fallback for an empty or
 // non-JSON error response.
 export async function errorMessage(r: Response, fallback: string): Promise<string> {
-  try {
-    const payload = (await r.json()) as { error?: unknown };
-    if (typeof payload.error === "string" && payload.error.trim()) return payload.error.trim();
-  } catch {
-    // Keep the fallback.
-  }
-  return fallback;
+  return (await responseError(r, fallback)).message;
+}
+
+// responseError is the ApiError of an error response, with its fields as details.
+export async function responseError(r: Response, fallback: string): Promise<ApiError> {
+  const payload: unknown = await r.json().catch(() => null);
+  const details = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const message = typeof details.error === "string" ? details.error.trim() : "";
+  return new ApiError(message || fallback, r.status, details);
 }
 
 // apiFetch sends a request to /api<path> with the session token. Every API

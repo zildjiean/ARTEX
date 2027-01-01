@@ -719,10 +719,10 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
 		return false, err
 	}
-	var kind string
+	var kind, domain, network string
 	var companyID sql.NullInt64
-	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id`, scopeID, taskID).
-		Scan(&kind, &companyID)
+	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id, COALESCE(domain,''), COALESCE(net::text,'')`, scopeID, taskID).
+		Scan(&kind, &companyID, &domain, &network)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -733,6 +733,9 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 		if _, err := tx.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND company_id=$2`, taskID, companyID.Int64); err != nil {
 			return false, err
 		}
+	}
+	if err := withdrawConfirmedTargets(tx, []int64{taskID}, func(target string) bool { return scopeRowHolds(kind, domain, network, target) }); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

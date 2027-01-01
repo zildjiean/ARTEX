@@ -242,6 +242,14 @@ func (s *CompanyStore) DeleteCompanyWithAssets(id int64, deleteAssets bool) (ass
 			return 0, err
 		}
 	}
+	// The scope rows of its tasks go with it.
+	linked, err := companyTaskIDs(tx, id)
+	if err != nil {
+		return 0, err
+	}
+	if err := withdrawConfirmedTargets(tx, linked, func(string) bool { return true }); err != nil {
+		return 0, err
+	}
 	res, err := tx.Exec(`DELETE FROM companies WHERE id = $1`, id)
 	if err != nil {
 		return 0, err

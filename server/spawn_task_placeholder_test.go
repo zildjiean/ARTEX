@@ -272,12 +272,9 @@ func TestSpawnTaskRejectsUnapprovedRFC2606PlaceholderDomain(t *testing.T) {
 	if err != nil || okRes.IsError {
 		t.Fatalf("real-target spawn_task failed: res=%q err=%v", okRes.Flatten(), err)
 	}
-	childID, ok := strings.CutPrefix(okRes.Flatten(), "task created: ")
-	if !ok || strings.TrimSpace(childID) == "" {
-		t.Fatalf("could not parse spawned task id from %q", okRes.Flatten())
-	}
-	g.cleanupTask(t, strings.TrimSpace(childID))
-	if child, ok := g.m.Task(strings.TrimSpace(childID)); !ok || child.turbo.Load() {
+	childID := spawnedTaskID(t, okRes.Flatten())
+	g.cleanupTask(t, childID)
+	if child, ok := g.m.Task(childID); !ok || child.turbo.Load() {
 		t.Fatalf("child of a Turbo task: found %v, Turbo must stay off until an operator switches it on", ok)
 	}
 
@@ -302,9 +299,5 @@ func TestSpawnTaskRejectsUnapprovedRFC2606PlaceholderDomain(t *testing.T) {
 	if err != nil || labRes.IsError {
 		t.Fatalf("in-scope example.com spawn_task failed: res=%q err=%v", labRes.Flatten(), err)
 	}
-	labChildID, ok := strings.CutPrefix(labRes.Flatten(), "task created: ")
-	if !ok || strings.TrimSpace(labChildID) == "" {
-		t.Fatalf("could not parse lab child task id from %q", labRes.Flatten())
-	}
-	g.cleanupTask(t, strings.TrimSpace(labChildID))
+	g.cleanupTask(t, spawnedTaskID(t, labRes.Flatten()))
 }

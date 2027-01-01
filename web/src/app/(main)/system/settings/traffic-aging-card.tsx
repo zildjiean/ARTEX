@@ -27,7 +27,14 @@ import { formatBytes, formatDurationMs, formatShortDateTime } from "@/lib/format
 import type { TrafficAging, TrafficAgingConfig, TrafficAgingProgress, TrafficAgingRun } from "@/lib/types";
 
 import { TrafficAgingListedDialog } from "./traffic-aging-listed";
-import { BlockedNote, NoRoomNote, RoomAndTime, TrafficAgingReportDialog, workText } from "./traffic-aging-report";
+import {
+  BlockedNote,
+  NoRoomNote,
+  RefLinks,
+  RoomAndTime,
+  TrafficAgingReportDialog,
+  workText,
+} from "./traffic-aging-report";
 
 const phases: Record<string, string> = {
   compress: t("Compressing"),
@@ -68,6 +75,7 @@ function progressText(p: TrafficAgingProgress, nights: number): string {
 }
 
 function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: boolean; noRoom: boolean }) {
+  const ended = !run.error && !run.stopped;
   const took = formatDurationMs((run.finished - run.started) * 1000);
   return (
     <div className="flex flex-col gap-1 text-muted-foreground text-xs">
@@ -81,9 +89,15 @@ function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: b
           ? t("failed, see the system log")
           : run.complete
             ? t("complete")
-            : enabled
-              ? t("stopped early: {reason}; it goes on in the next run", { reason: stops[run.stopped] ?? run.stopped })
-              : t("stopped early: {reason}", { reason: stops[run.stopped] ?? run.stopped })}
+            : ended
+              ? t("not complete: {count} hosts past the limit stay because of unfinished tasks", {
+                  count: (run.held ?? 0).toLocaleString(),
+                })
+              : enabled
+                ? t("stopped early: {reason}; it goes on in the next run", {
+                    reason: stops[run.stopped] ?? run.stopped,
+                  })
+                : t("stopped early: {reason}", { reason: stops[run.stopped] ?? run.stopped })}
       </p>
       <p className="tabular-nums">
         {t("{packed} requests compressed, {deleted} deleted, file {before} → {after}", {
@@ -94,7 +108,17 @@ function RunSummary({ run, enabled, noRoom }: { run: TrafficAgingRun; enabled: b
         })}
         {run.listed > 0 && ` · ${t("{count} hosts listed for deletion", { count: run.listed.toLocaleString() })}`}
       </p>
-      {!run.complete && !run.index_needs && !!run.progress?.step && (
+      {!!run.held_by?.length && (
+        <p>
+          {t("Held up by the tasks:")} <RefLinks ids={run.held_by} path="/function/tasks/detail" limit={20} />
+          {(run.held_by_count ?? 0) > run.held_by.length && ` +${(run.held_by_count ?? 0) - run.held_by.length}`}
+          {". "}
+          {t(
+            "To free the rest, finish or delete such a task, or add its hosts to its scope by hand. A confirmed target is no scope.",
+          )}
+        </p>
+      )}
+      {!ended && !run.index_needs && !!run.progress?.step && (
         <p className="tabular-nums">{t("It got to: {step}", { step: progressText(run.progress, run.nights) })}</p>
       )}
       {noRoom && !!run.index_needs && (
@@ -155,7 +179,7 @@ export function TrafficAgingCard() {
   const run = data?.last_run;
   const runIsNewer = !!run && run.finished >= (report?.at ?? 0);
   const noRoomInRun = runIsNewer && !!run?.index_needs;
-  const noRoomInReport = !!report?.no_room && !noRoomInRun && !(runIsNewer && run?.complete);
+  const noRoomInReport = !!report?.no_room && !noRoomInRun && !(runIsNewer && run && !run.error && !run.stopped);
   const noRoom = noRoomInRun || noRoomInReport;
 
   const act = (work: Promise<unknown>, done?: string) => {

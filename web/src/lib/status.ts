@@ -53,6 +53,8 @@ const task: Record<string, StatusMeta> = {
   queued: { label: t("Queued"), tone: "amber" },
   running: { label: t("Running"), tone: "blue" },
   paused: { label: t("Paused"), tone: "amber" },
+  // a paused task with awaiting_target
+  awaiting_target: { label: t("Waiting for a target"), tone: "amber" },
   done: { label: t("Completed"), tone: "green" },
   failed: { label: t("Failed"), tone: "red" },
   timeout: { label: t("Timed out"), tone: "amber" },

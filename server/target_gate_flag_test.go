@@ -355,10 +355,7 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			childID, found := strings.CutPrefix(res.Flatten(), "task created: ")
-			if !found {
-				t.Fatalf("spawn_task result: %q", res.Flatten())
-			}
+			childID := spawnedTaskID(t, res.Flatten())
 			g.cleanupTask(t, childID)
 			if child, _ := g.m.Task(childID); child == nil || child.ParentRef != tc.parentRef {
 				t.Fatalf("spawned task = %+v, want parent_ref %q", child, tc.parentRef)

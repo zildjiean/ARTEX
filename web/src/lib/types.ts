@@ -50,6 +50,8 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   pause_reason?: string; // why a paused task paused and what to do; task detail only, absent when the pause recorded none
+  awaiting_target?: boolean; // paused because it has no target; only a choice of the target starts it
+  waiting_reason?: string;
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   use_browser?: boolean; // the task may drive the shared browser (off by default)
   turbo?: boolean; // Turbo mode (off by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
@@ -1133,6 +1135,7 @@ export interface TrafficAgingReport {
   unplaced?: number[] | null;
   unscoped?: number[] | null; // unfinished tasks without a scope
   unclear?: TrafficAgingHolder[] | null;
+  waiting?: number[] | null; // the tasks in unclear that wait for their target
   clock?: boolean; // the clocks contradict each other
   jump?: { from: number; to: number } | null; // Unix seconds
   // Due, and held only by unscoped, unclear and unplaced.
@@ -1152,6 +1155,9 @@ export interface TrafficAgingRun {
   packed: number;
   deleted: number;
   listed: number; // hosts listed for deletion
+  held?: number; // hosts past the limit that unfinished tasks keep
+  held_by?: number[] | null; // the first of held_by_count tasks
+  held_by_count?: number;
   file_before: number;
   file_after: number;
   progress?: TrafficAgingProgress; // where it ended

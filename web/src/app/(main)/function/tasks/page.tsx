@@ -142,6 +142,7 @@ import {
   shownGoal,
   startTaskSearch,
 } from "@/lib/task-list";
+import { refusalText, targetRefusal } from "@/lib/task-target";
 import type {
   ArchiveBatchItem,
   Company,
@@ -159,6 +160,7 @@ import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 import { TaskArchiveOverview } from "./_components/task-archive-overview";
+import { TaskTargetField, targetIsReady, useTargetCheck } from "./_components/task-target-field";
 import {
   type ArchiveOperation,
   archiveDeleteControls,
@@ -265,7 +267,8 @@ const UNCATEGORIZED_VALUE = "uncategorized";
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running"]);
 const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
 
-function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
+function taskControlAction({ status, awaiting_target }: Task): "pause" | "resume" | null {
+  if (awaiting_target) return null; // only a choice of the target starts it
   if (status === "paused") return "resume";
   if (PAUSABLE_STATUSES.has(status)) return "pause";
   return null;
@@ -740,11 +743,11 @@ export default function TasksPage() {
 
   const selectedTasks = React.useMemo(() => tasks.filter((task) => selectedIds.has(task.id)), [tasks, selectedIds]);
   const pausableTaskIDs = React.useMemo(
-    () => selectedTasks.filter((task) => taskControlAction(task.status) === "pause").map((task) => task.id),
+    () => selectedTasks.filter((task) => taskControlAction(task) === "pause").map((task) => task.id),
     [selectedTasks],
   );
   const resumableTaskIDs = React.useMemo(
-    () => selectedTasks.filter((task) => taskControlAction(task.status) === "resume").map((task) => task.id),
+    () => selectedTasks.filter((task) => taskControlAction(task) === "resume").map((task) => task.id),
     [selectedTasks],
   );
   const archivableTaskIDs = React.useMemo(
@@ -1011,6 +1014,8 @@ export default function TasksPage() {
               />
             </div>
 
+            <WaitingTasksNote tasks={filtered} />
+
             {tasks.length === 0 ? (
               <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                 {(listFailure && searchNote) || t('No tasks yet. Click "New task" at the top right to start.')}
@@ -1040,8 +1045,6 @@ export default function TasksPage() {
                       onSort={sortTasksBy}
                     />
                     <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
-                    <TableHead>{t("Goal")}</TableHead>
                     <SortableTaskHead
                       field="status"
                       label={t("Status")}
@@ -1049,6 +1052,8 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
+                    <TableHead>{t("Description")}</TableHead>
+                    <TableHead>{t("Goal")}</TableHead>
                     <TableHead className="text-center">{t("Goal progress")}</TableHead>
                     <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
                       {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
@@ -1345,11 +1350,26 @@ const TaskRow = React.memo(function TaskRow({
         <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{task.id}</code>
       </TableCell>
       <TableCell className="font-medium">
-        <div className="flex max-w-xs items-center gap-2">
+        <div className="flex max-w-52 items-center gap-2 xl:max-w-xs">
           <TaskNameEditor task={task} onRename={onRename} />
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
+      </TableCell>
+      <TableCell>
+        {task.awaiting_target ? (
+          <>
+            <StatusBadge domain="task" value="awaiting_target" dot />
+            <Link
+              href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+              className="mt-1 block max-w-48 whitespace-normal rounded-sm text-muted-foreground text-xs underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("Choose the target to start the task.")}
+            </Link>
+          </>
+        ) : (
+          <StatusBadge domain="task" value={task.status} dot />
+        )}
       </TableCell>
       <TableCell className="max-w-40 text-muted-foreground">
         <Link
@@ -1361,9 +1381,6 @@ const TaskRow = React.memo(function TaskRow({
         </Link>
       </TableCell>
       <GoalCell task={task} />
-      <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
-      </TableCell>
       <TableCell className="text-center text-muted-foreground text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
           `${task.goals_met}/${task.goals_total}`
@@ -1592,6 +1609,33 @@ function TaskPinAction({
   );
 }
 
+// WaitingTasksNote names the tasks that wait for a target above the table: on a phone the
+// status column is out of view.
+function WaitingTasksNote({ tasks }: { tasks: Task[] }) {
+  const waiting = tasks.filter((task) => task.awaiting_target);
+  if (waiting.length === 0) return null;
+  return (
+    <div className="mx-4 grid gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-900 text-xs dark:text-amber-200">
+      <div>
+        <StatusBadge domain="task" value="awaiting_target" dot />
+      </div>
+      <p>{t("Choose the target to start the task.")}</p>
+      <ul className="grid max-h-32 gap-1 overflow-y-auto">
+        {waiting.map((task) => (
+          <li key={task.id} className="min-w-0">
+            <Link
+              href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+              className="block truncate rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              #{task.id} {task.name || task.description}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // The three-state icon is written as separate branches instead of a nested ternary: the repo's Biome baseline bans noNestedTernary.
 function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
   if (pending) return <Loader2Icon className="animate-spin" />;
@@ -1611,8 +1655,21 @@ function TaskControlButton({
   onControl: (id: string, action: "pause" | "resume") => Promise<void>;
 }) {
   const [pending, setPending] = React.useState(false);
-  const action = taskControlAction(task.status);
-  const label = action === "resume" ? t("Resume task") : t("Pause task");
+  const action = taskControlAction(task);
+  const label = action === "resume" || task.awaiting_target ? t("Resume task") : t("Pause task");
+  if (task.awaiting_target) {
+    // Not disabled, so that the keyboard reaches the reason.
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button size="icon" variant="ghost" aria-label={label} aria-disabled className="opacity-50">
+            {taskControlIcon(false, "resume")}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t("The task waits for a target; choose it on the task page")}</TooltipContent>
+      </Tooltip>
+    );
+  }
   return (
     <Button
       size="icon"
@@ -3584,6 +3641,9 @@ function CreateTaskSheet({
     interceptRules,
     targetGateMode,
     turbo,
+    target,
+    confirmTarget,
+    startWithoutTarget,
     useBrowser,
     credentials,
   } = form;
@@ -3626,6 +3686,23 @@ function CreateTaskSheet({
       );
     });
   }, []);
+
+  const rules = interceptRules.map((r) => ({ ...r, pattern: r.pattern.trim() })).filter((r) => r.pattern !== "");
+  const targetCheck = useTargetCheck(
+    open && goal.trim()
+      ? {
+          name: name.trim(),
+          description: description.trim(),
+          goal: goal.trim(),
+          sourceTaskIds: sourceTaskIDs,
+          companyIds: companyIDs,
+          interceptRules: rules,
+          coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
+          target: target === null ? null : target.trim(),
+        }
+      : null,
+    api.previewTaskTarget,
+  );
 
   // Refresh capabilities each time the new-task drawer opens; ignore stale
   // responses when the drawer closes or reopens.
@@ -3676,7 +3753,7 @@ function CreateTaskSheet({
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
-      await api.createTask({
+      const created = await api.createTask({
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3695,9 +3772,11 @@ function CreateTaskSheet({
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
         useBrowser,
         turbo, // always sent explicitly because the server defaults omitted turbo to true
-        interceptRules: interceptRules
-          .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-          .filter((r) => r.pattern !== ""),
+        interceptRules: rules,
+        target: targetCheck.target,
+        targetShown: targetCheck.shown,
+        confirmTarget,
+        startWithoutTarget: startWithoutTarget && targetCheck.target === "",
         credentials: credentials
           .map((c) => ({
             domain: c.domain.trim(),
@@ -3707,7 +3786,8 @@ function CreateTaskSheet({
           }))
           .filter((c) => c.domain !== "" && c.username !== ""),
       });
-      toast.success(t("Task created"));
+      if (created.awaiting_target) toast.warning(t("Task created. It waits until you choose its target."));
+      else toast.success(t("Task created"));
       dispatch({
         type: "taskCreated",
         submitted: form,
@@ -3716,11 +3796,15 @@ function CreateTaskSheet({
       draftIdRef.current = "";
       onCreated();
     } catch (e) {
+      const refused = targetRefusal(e);
+      const message = refused ? refusalText(refused) : (e as Error).message;
       toast.error(
-        e instanceof UnconfirmedTaskCreationError
-          ? e.message
-          : t("Create failed: {error}", { error: (e as Error).message }),
+        e instanceof UnconfirmedTaskCreationError ? e.message : t("Create failed: {error}", { error: message }),
       );
+      if (refused) {
+        dispatch({ type: "formFieldChanged", patch: { confirmTarget: false } });
+        targetCheck.retry();
+      }
       // Reopening may have verified the draft before this failure arrived.
       if (workerMemoryProfile === "heavy" && heavyDraftOpen.current) {
         void refreshWorkerMemoryProfiles();
@@ -3852,6 +3936,13 @@ function CreateTaskSheet({
                 )}
                 value={goal}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
+              />
+              <TaskTargetField
+                check={targetCheck}
+                asked={goal.trim() !== ""}
+                choice={{ target, confirmTarget, startWithoutTarget }}
+                disabled={creating}
+                onChange={(patch) => dispatch({ type: "formFieldChanged", patch })}
               />
             </div>
             <Field>
@@ -4201,7 +4292,10 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading || verifyingHeavy}>
+          <Button
+            onClick={createTask}
+            disabled={creating || uploading || verifyingHeavy || !targetIsReady(targetCheck, confirmTarget)}
+          >
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : t("Create")}
           </Button>

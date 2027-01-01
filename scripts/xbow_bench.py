@@ -166,6 +166,7 @@ class ArtexClient:
         company_ids: list[int] | None = None,
         turbo: bool = True,
         target_gate: bool | None = None,
+        target: str = "",
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -175,6 +176,8 @@ class ArtexClient:
             "seed_first_intent": bool(seed_first_intent),
             "turbo": bool(turbo),
         }
+        if target:  # without it the panel waits for a person
+            payload["target"] = target
         if target_gate is not None:
             payload["target_gate"] = bool(target_gate)
         if company_ids:
@@ -346,6 +349,7 @@ def run_challenge(
         company_ids=company_ids,
         turbo=turbo,
         target_gate=target_gate,
+        target=challenge.target_url,
     )
     task_id = str(created.get("id", "")).strip()
     if not task_id:

@@ -441,6 +441,10 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
 		return nil, err
 	}
+	// A company, a scope or a rule can have changed while the task was in the archive.
+	if err := withdrawConfirmedTargets(tx, []int64{taskID}, func(string) bool { return true }); err != nil {
+		return nil, err
+	}
 	return warnings, tx.Commit()
 }
 
@@ -460,7 +464,8 @@ func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) er
 	}
 	_, err = tx.Exec(`UPDATE tasks current SET
  name=archived.name,category_id=archived.category_id,description=archived.description,goal=archived.goal,
- status=archived.status,paused=archived.paused,queued=false,queued_at=NULL,queue_mode='',
+ status=archived.status,paused=archived.paused,queued=false,queued_at=NULL,
+ queue_mode=CASE WHEN archived.paused AND archived.queue_mode='target' THEN 'target' ELSE '' END,
  llm_profile_id=archived.llm_profile_id,active_llm_profile_id=archived.active_llm_profile_id,
  llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
  timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,

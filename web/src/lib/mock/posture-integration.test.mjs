@@ -24,7 +24,13 @@ test("mock task mutations refresh truthful posture", async () => {
 
   const created = await http("/tasks", {
     method: "POST",
-    body: JSON.stringify({ name: "gate demo", description: "gate demo", goal: "fixture", target_gate: false }),
+    body: JSON.stringify({
+      name: "gate demo",
+      description: "gate demo",
+      goal: "fixture",
+      target_gate: false,
+      start_without_target: true,
+    }),
   });
   let posture = await http("/target-gate/posture");
   assert.equal(posture.ungated_unfinished_tasks, 2);

@@ -106,7 +106,7 @@ func TestCreateTaskCTFAndSkippedDecomposition(t *testing.T) {
 		{`,"task_mode":"ctf"`, "ctf", true, false, false},
 		{`,"task_mode":"ctf","skip_goal_decomposition":false,"coverage_enabled":true,"plan_quiet_mode":true,"target_gate":true`, "ctf", false, true, true},
 	} {
-		code, body := g.do(t, "POST", "/api/tasks", `{"description":"ctf create","goal":"`+gateTestGoal+`"`+tc.fields+`}`)
+		code, body := g.do(t, "POST", "/api/tasks", `{"description":"ctf create","start_without_target":true,"goal":"`+gateTestGoal+`"`+tc.fields+`}`)
 		id, _ := body["id"].(string)
 		if code != 201 || id == "" {
 			t.Fatalf("create %q: %d %v", tc.fields, code, body)

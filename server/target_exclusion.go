@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -78,6 +79,8 @@ type hostMention struct {
 	candidateEnd int
 }
 
+const subdomains = `sub-?\s?domains?|ซับ\s?โดเมน|โดเมนย่อย|子域名?|子網域`
+
 var (
 	reIPv6Token = regexp.MustCompile(`[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*`)
 	// reIPv6End matches the bracket, port and slash behind an address.
@@ -85,19 +88,17 @@ var (
 	reNameToken = regexp.MustCompile(`[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)*`)
 	rePort      = regexp.MustCompile(`^:\d{1,5}\b`)
 	reNetBits   = regexp.MustCompile(`^/\d{1,3}\b`)
-	// reRangeEnd matches the rest of an IPv4 range: "-10.0.0.20", "-20".
-	reRangeEnd = regexp.MustCompile(`^(?:\s*[-–]\s*((?:\d{1,3}\.){3}\d{1,3})|-(\d{1,3}))\b`)
-	rePath     = regexp.MustCompile(`^/[^\s,;'"]*`)
-	// reNotUsed matches text that ends by telling not to use the URL after it. Not
-	// to use a page means not to use its host.
-	reNotUsed = regexp.MustCompile(`(?i)(?:\b(?:not|never|don['’]?t)\s+use\b|(?:ห้าม|อย่า|ไม่ต้อง|ไม่ให้|ไม่)\s*ใช้)[^.;\n]*$`)
-	// reOthers matches words that spare the addresses the text names itself: "the
+	// reRangeEnd matches the rest of an IPv4 range: "-10.0.0.20", " to 10.0.0.20", "-20".
+	reRangeEnd = regexp.MustCompile(`(?i)^(?:\s*(?:[-–—~～]|\.{2,3}|…|to|through|thru|until|ถึง|至|到)\s*((?:\d{1,3}\.){3}\d{1,3})|\s*[-–—]\s*(\d{1,3}))\b`)
+	// reSuffixBefore and reSuffixBehind match what makes a name stand for all below it:
+	// "*.example.org", ".example.org", "all subdomains of example.org", "example.org and all
+	// its subdomains".
+	reSuffixBefore = regexp.MustCompile(`(?i)(?:(?:^|[^\pL\pM\pN_-])\.|\*\.|(?:` + subdomains + `)\s*(?:of|under|below|in|ของ|ภายใต้|ใน)?\s*(?:the\s+)?(?:domain\s+)?)$`)
+	reSuffixBehind = regexp.MustCompile(`(?i)^[^\n` + hostMark + `]{0,40}(?:` + subdomains + `)`)
+	rePath         = regexp.MustCompile(`^/[^\s,;'"]*`)
+	// reOtherAddresses matches words that spare the addresses the text names itself: "the
 	// rest of 10.0.0.0/24", "only this host, not the whole 10.0.0.0/24".
-	reOthers = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
-	// rePluralAfter and reConjunction show that what stands behind the last name of
-	// a list is about the names before it too.
-	rePluralAfter = regexp.MustCompile(`(?i)^(?:[^\p{L}\n]*(?:are|were|both|all)\b|[ \t:*"'` + "`" + `]*(?:excluded|out[ -]of[ -]scope|off[ -]limits)\b)`)
-	reConjunction = regexp.MustCompile(`(?i)\b(?:and|or)\b|[&+]|และ|หรือ|กับ`)
+	reOtherAddresses = regexp.MustCompile(`(?i)\b(?:others?|else|rest|remaining|not\s+(?:the\s+)?(?:whole|entire|all))\b|อื่น|เหลือ|ไม่ใช่ทั้ง`)
 )
 
 // hostMentions returns the hosts of a text by position. It also finds the given
@@ -109,6 +110,10 @@ func hostMentions(text string, hosts []string) []hostMention {
 		m := hostMention{start: c.start, end: c.end, partial: c.partial, candidate: &c, candidateEnd: c.end}
 		host, wildcard := strings.CutPrefix(c.host, "*.")
 		m.names, m.wildcard = []string{canonicalTargetHost(host)}, wildcard
+		if c.fragment { // it keeps its place in a list, but is not a target
+			m.names = []string{canonicalTargetHost(strings.ToLower(text[c.start:c.end])), m.names[0]}
+			m.candidate = nil
+		}
 		if c.url {
 			if u, err := url.Parse(text[c.start:c.end]); err == nil && hasPage(u) {
 				m.page = u
@@ -129,7 +134,7 @@ func hostMentions(text string, hosts []string) []hostMention {
 		}
 		m := hostMention{start: loc[0], end: loc[0] + len(token), names: []string{canonicalTargetHost(addr.String())}}
 		m.extendNetwork(text)
-		m.end += len(reIPv6End.FindString(text[m.end:]))
+		m.end += len(reIPv6End.FindString(firstBytes(text[m.end:])))
 		all = append(all, m)
 	}
 	if len(hosts) > 0 {
@@ -138,7 +143,7 @@ func hostMentions(text string, hosts []string) []hostMention {
 			token := text[loc[0]:loc[1]]
 			for _, name := range []string{token, strings.TrimLeftFunc(token, thai)} { // Thai has no space before a name
 				if host := canonicalTargetHost(name); name != "" && slices.Contains(hosts, host) {
-					end := loc[1] + len(rePort.FindString(text[loc[1]:]))
+					end := loc[1] + len(rePort.FindString(firstBytes(text[loc[1]:])))
 					all = append(all, hostMention{start: loc[1] - len(name), end: end, names: []string{host}})
 					break
 				}
@@ -172,7 +177,9 @@ func hostMentions(text string, hosts []string) []hostMention {
 		}
 		suffix := ""
 		if i+1 == len(merged) || merged[i+1].start != m.end+1 || namesFile(merged[i+1].names[0]) {
-			suffix = trimURLTail(rePath.FindString(text[m.end:]))
+			if strings.HasPrefix(text[m.end:], "/") {
+				suffix = trimURLTail(rePath.FindString(text[m.end:]))
+			}
 		}
 		m.end += len(suffix)
 		if u, err := url.Parse(suffix); err == nil && hasPage(u) {
@@ -183,8 +190,75 @@ func hostMentions(text string, hosts []string) []hostMention {
 	return out
 }
 
+// maxNameLen bounds the walk back to the start of a name: a DNS name has at most 253
+// letters, of up to four bytes.
+const maxNameLen = 253 * utf8.UTFMax
+
+// nameStart returns where the name begins whose ASCII end is at text[start:end]:
+// at the "b" of "bücher.example" for "cher.example", else at start. A letter that is
+// not Latin, or an emoji, is often written right against a name that it does not
+// belong to: "ทดสอบexample.com", "ข้อ ก.example.com".
+func nameStart(text string, start, end int) int {
+	at := start
+	for at > 0 && start-at < maxNameLen {
+		r, size := utf8.DecodeLastRuneInString(text[:at])
+		if !unicode.In(r, unicode.L, unicode.M, unicode.N) && r != '-' && r != '.' && r != '_' || size == 1 && r == utf8.RuneError {
+			break
+		}
+		at -= size
+	}
+	at += len(text[at:start]) - len(strings.TrimLeft(text[at:start], "-._"))
+	before := text[at:start]
+	label, isLabel := strings.CutSuffix(before, ".")
+	label = label[strings.LastIndexByte(label, '.')+1:]
+	switch {
+	case label == "":
+		return start
+	case strings.ContainsFunc(label, func(r rune) bool { return r >= utf8.RuneSelf && unicode.Is(unicode.Latin, r) }), hasAccent(label):
+		return at // "bücher.example", "bücher.shop.example"
+	case isLabel && utf8.RuneCountInString(label) > 2 && strings.Count(text[start:end], ".") == 1 && strings.ContainsFunc(label, isForeignLetter):
+		return at // "ธนาคาร.example", a label of its own below the last two
+	}
+	return start
+}
+
+// nameEnd returns where the name ends whose ASCII start ends at text[end]: behind
+// "www.grün.example" for "www.gr", else end. Other letters than Latin ones are
+// often written right behind a name: "example.comด้วย".
+func nameEnd(text string, end int) int {
+	at := end
+	for at < len(text) && at-end < maxNameLen {
+		r, size := utf8.DecodeRuneInString(text[at:])
+		if at == end && !(r >= utf8.RuneSelf && (unicode.Is(unicode.Latin, r) || unicode.Is(unicode.Mn, r) && r < 0x0370)) ||
+			!unicode.In(r, unicode.L, unicode.M, unicode.N) && r != '-' && r != '.' {
+			break
+		}
+		at += size
+	}
+	return end + len(strings.TrimRight(text[end:at], "-."))
+}
+
+func isForeignLetter(r rune) bool { return r >= utf8.RuneSelf && unicode.IsLetter(r) }
+
+// hasAccent reports a Latin letter with a combining mark behind it: "u\u0308".
+func hasAccent(label string) bool {
+	latin := false
+	for _, r := range label {
+		if latin && unicode.Is(unicode.Mn, r) && !unicode.Is(unicode.Variation_Selector, r) {
+			return true
+		}
+		latin = unicode.Is(unicode.Latin, r)
+	}
+	return false
+}
+
 func namesFile(host string) bool {
 	return looksLikeFileName(host) || pageSuffixes[host[strings.LastIndexByte(host, '.')+1:]]
+}
+
+// namesSuffix reports a mention that stands for all names below it.
+func (m *hostMention) namesSuffix(raw string) bool {
+	return m.wildcard || reSuffixBefore.MatchString(raw[max(0, m.start-60):m.start]) || reSuffixBehind.MatchString(firstBytes(raw[m.end:]))
 }
 
 // extendNetwork takes the rest of a network or a range into the mention of its
@@ -195,7 +269,7 @@ func (m *hostMention) extendNetwork(text string) {
 		return
 	}
 	rest := text[m.end:]
-	if bits := reNetBits.FindString(rest); bits != "" && !strings.HasPrefix(rest[len(bits):], "/") {
+	if bits := reNetBits.FindString(firstBytes(rest)); bits != "" && !strings.HasPrefix(rest[len(bits):], "/") {
 		if p, err := netip.ParsePrefix(m.names[0] + bits); err == nil {
 			last := p.Masked().Addr().AsSlice()
 			for i := p.Bits(); i < len(last)*8; i++ {
@@ -207,7 +281,7 @@ func (m *hostMention) extendNetwork(text string) {
 		}
 		return
 	}
-	if r := reRangeEnd.FindStringSubmatch(rest); r != nil && first.Is4() {
+	if r := reRangeEnd.FindStringSubmatch(firstBytes(rest)); r != nil && first.Is4() {
 		end := cmp.Or(r[1], m.names[0][:strings.LastIndexByte(m.names[0], '.')+1]+r[2])
 		if last, err := netip.ParseAddr(end); err == nil && first.Compare(last) <= 0 {
 			m.first, m.last = first, last
@@ -216,77 +290,9 @@ func (m *hostMention) extendNetwork(text string) {
 	}
 }
 
-// exclusions are the hosts, networks and pages that a text excludes.
-type exclusions struct {
-	names, parents map[string]bool // parents stand for all hosts below them
-	spoken         map[string]bool // hosts that the text names without excluding them
-	named          map[string]bool // those that a label or a verb names as the target
-	pages          map[string][]excludedPage
-	nets           []excludedNet
-}
-
-type excludedPage struct {
-	url  *url.URL
-	host bool // the text says not to use it, which means its host
-}
-
-type excludedNet struct {
-	first, last netip.Addr
-	others      bool // "the rest of 10.0.0.0/24"
-}
-
-func newExclusions() *exclusions {
-	return &exclusions{names: map[string]bool{}, parents: map[string]bool{}, spoken: map[string]bool{}, named: map[string]bool{}, pages: map[string][]excludedPage{}}
-}
-
-// host reports whether the text excludes a host that it names itself.
-func (x *exclusions) host(host string) bool {
-	host = canonicalTargetHost(host)
-	if x.names[host] {
-		return true
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return slices.ContainsFunc(x.nets, func(n excludedNet) bool {
-			return n.first.Compare(addr) <= 0 && addr.Compare(n.last) <= 0 && !(n.others && x.spoken[host])
-		})
-	}
-	return anyParent(host, x.parents)
-}
-
-func anyParent(host string, set map[string]bool) bool {
-	if len(host) > 253 { // not a DNS name; keeps the walk short
-		return false
-	}
-	for more := true; more; {
-		if _, host, more = strings.Cut(host, "."); set[host] {
-			return true
-		}
-	}
-	return false
-}
-
-// rule reports whether the text excludes the target of an allow rule. When the
-// text does not name that host otherwise, nothing in it speaks for the host and
-// doubt counts against it: "example.com" then excludes its subdomains too, and
-// "*.example.com" example.com itself.
-//
-// A host that both the rule and the text name as the target stays the target when
-// only its network or a wildcard is excluded. So does one without a dot, which can be
-// any word: "Test http://shop:3000. Do not brute force the shop login."
-func (x *exclusions) rule(r ruleTarget) bool {
-	kept := x.named[r.host] && (!x.names[r.host] || !strings.ContainsAny(r.host, ".:"))
-	if !kept && x.host(r.host) {
-		return true
-	}
-	spoken := x.spoken[r.host]
-	if slices.ContainsFunc(x.pages[r.host], func(p excludedPage) bool {
-		return p.host && !spoken || r.page != nil && coversPage(p.url, r.page)
-	}) {
-		return true
-	}
-	_, err := netip.ParseAddr(r.host)
-	return !spoken && err != nil && (x.parents[r.host] || anyParent(r.host, x.names))
-}
+// firstBytes returns the start of text. A pattern that is tied to the start takes time
+// for the whole text, which would be done again for every host.
+func firstBytes(text string) string { return text[:min(200, len(text))] }
 
 // coversPage reports whether page is the excluded one or below it. An excluded
 // page with a query is only that one.

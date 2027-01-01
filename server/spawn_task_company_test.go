@@ -73,7 +73,7 @@ func TestSpawnTaskCompanyIDsScopeAndFilter(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("spawn_task with company_ids failed: err=%v res=%s", err, res.Flatten())
 	}
-	taskID := strings.TrimSpace(strings.TrimPrefix(res.Flatten(), "task created:"))
+	taskID, _, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(res.Flatten(), "task created:")), "\n") // it waits for its target
 	if taskID == "" {
 		t.Fatalf("unexpected spawn_task output: %q", res.Flatten())
 	}

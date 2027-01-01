@@ -31,7 +31,7 @@ const actions: Record<TrafficAgingRow["action"], { label: string; className: str
   delete: { label: t("Delete"), className: "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400" },
 };
 
-function RefLinks({ ids, path, limit = 5 }: { ids: number[]; path: string; limit?: number }) {
+export function RefLinks({ ids, path, limit = 5 }: { ids: number[]; path: string; limit?: number }) {
   return (
     <>
       {ids.slice(0, limit).map((id, i) => (
@@ -157,8 +157,10 @@ export function BlockedNote({ report }: { report: TrafficAgingReport }) {
         )}
         {!!unclear?.length && (
           <li>
-            {t("Work that names a host ARTEX cannot read. Settled when the name is corrected or removed")}:{" "}
-            <HolderLinks holders={unclear.slice(0, 20)} />
+            {t(
+              "Work that may name a host ARTEX cannot read. Settled when the name is corrected or removed; for a task that waits for its target also by a scope set by a person, or when it ends",
+            )}
+            : <HolderLinks holders={unclear.slice(0, 20)} />
             {unclear.length > 20 && ` +${unclear.length - 20}`}
           </li>
         )}
@@ -201,7 +203,17 @@ function Why({ row, report }: { row: TrafficAgingRow; report: TrafficAgingReport
         work: holderList(report.holder_lists?.[row.holder_list - 1] ?? []),
       });
     case "unclear":
-      return t("Not deleted: it is not clear whether unfinished or recent work needs this host, see above.");
+      return (
+        <>
+          {t("Not deleted: it is not clear whether unfinished or recent work needs this host, see above.")}
+          {!!report.unscoped?.length && (
+            <>
+              {" "}
+              {t("Held up by the tasks:")} <RefLinks ids={report.unscoped} path="/function/tasks/detail" />
+            </>
+          )}
+        </>
+      );
     case "derived":
       return t(
         "Not deleted: no task named this host, only a domain above it or an address that ARTEX found by itself.",
@@ -245,7 +257,8 @@ export function TrafficAgingReportDialog({
   const [sending, setSending] = React.useState(false);
   const unplaced = report.unplaced ?? [];
   const unscoped = report.unscoped ?? [];
-  const unclear = report.unclear ?? [];
+  const waiting = report.waiting ?? [];
+  const unclear = (report.unclear ?? []).filter((holder) => holder.kind !== "task" || !waiting.includes(holder.id));
   const rows = (report.rows ?? []).filter((r) => r.host.toLowerCase().includes(filter.trim().toLowerCase()));
 
   const release = (host: string, findings: number[]) => {
@@ -342,6 +355,15 @@ export function TrafficAgingReportDialog({
             {t(
               "Add a scope by hand under Overview, wait until the task ends, or delete it. A keyword is not enough. A scope or a company rule that an agent entered, and a company rule from before this version, count once you add the same one yourself.",
             )}
+          </p>
+        )}
+        {waiting.length > 0 && (
+          <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+            {t(
+              "Nothing is deleted, because the text of a task that waits for its target does not say clearly which host it is about:",
+            )}{" "}
+            <RefLinks ids={waiting} path="/function/tasks/detail" limit={waiting.length} />.{" "}
+            {t("Add a scope by hand under Overview, or delete the task.")}
           </p>
         )}
         {unclear.length > 0 && (

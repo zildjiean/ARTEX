@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 func TestPlannerDefaultHasTheFirstRequestRule(t *testing.T) {
@@ -155,7 +159,7 @@ func TestPromptDefaultInTheEditor(t *testing.T) {
 // description does not swallow the label at the start of the goal.
 func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 	g := newGateServer(t)
-	in := map[string]any{"description": "Do not run DoS", "goal": "Target https://shop.example.com\nFind every vulnerability of the shop and prove each one with a request and its response."}
+	in := map[string]any{"description": "Report in English", "goal": "Target https://shop.example.com\nFind every vulnerability of the shop and prove each one with a request and its response."}
 	body, _ := json.Marshal(in)
 	code, out := g.do(t, "POST", "/api/tasks", string(body))
 	created, _ := out["id"].(string)
@@ -163,15 +167,19 @@ func TestDescriptionAndGoalAreSeparateLines(t *testing.T) {
 		t.Fatalf("create: %d %v", code, out)
 	}
 	g.cleanupTask(t, created)
-	res, err := g.s.toolSpawnTask().Call(context.Background(), body, nil)
+	if choice, _ := out["target_choice"].(map[string]any); choice["fill"] != "https://shop.example.com" {
+		t.Errorf("the target of the text: %v", out)
+	}
+	parent := g.newTask(t, db.TaskCreateOptions{Launch: db.TaskLaunchOptions{TaskStartTarget: db.TaskStartTarget{StartTarget: "https://shop.example.com", TargetConfirmed: true}}})
+	parent.Goal = "Test https://shop.example.com"
+	caller := intercept.WithTargetScope(context.Background(), parent.targetScope(time.Minute))
+	res, err := g.s.toolSpawnTask().Call(caller, body, nil)
 	if err != nil || res.IsError {
 		t.Fatalf("spawn_task: %v %s", err, res.Flatten())
 	}
 	spawned := strings.TrimSpace(strings.TrimPrefix(res.Flatten(), "task created:"))
 	g.cleanupTask(t, spawned)
-	for _, id := range []string{created, spawned} {
-		if traces(t, g.m.pg, id, "shop.example.com", "assets") == 0 {
-			t.Errorf("task %s has no root asset", id)
-		}
+	if traces(t, g.m.pg, spawned, "shop.example.com", "assets") == 0 {
+		t.Errorf("task %s has no root asset", spawned)
 	}
 }
