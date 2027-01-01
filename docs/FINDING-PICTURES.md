@@ -64,7 +64,7 @@ read; in doubt the finding is asked for a picture.
 - **The picture goes to the stored finding**, in one of two ways: `capture_evidence` with its `finding_id`, or the same
   report again with a picture or a reason. Such a repeat makes no second finding, also by force, in another run or after a
   restart. It is the same one when class and name are equal (case, spaces and punctuation do not count, and all names of XSS
-  are one class) and the texts and assets name no different host, path or parameter. Where the name says only the kind
+  are one class) and the texts and assets name no different host, path, parameter, HTTP method or action. Where the name says only the kind
   ("Reflected XSS"), and when the report is forced, the summary must be equal too. Anything else is another finding, or
   goes to the check for duplicates as before.
 - **A finding that is complete is not stored twice either.** A report with the same class, name, summary and assets is that

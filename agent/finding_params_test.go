@@ -158,6 +158,23 @@ func TestOnePageAsksTheModel(t *testing.T) {
 		{"XSS", "Stored XSS in the review", "GET /product?id=5 runs it", "Stored XSS in the question", "GET /product?id=5 runs it"},
 		// Another class than XSS.
 		{"IDOR", "IDOR อ่านคำสั่งซื้อ", "GET /orders ของคนอื่น", "IDOR ลบคำสั่งซื้อ", "DELETE /orders ของคนอื่น"},
+		// The parameter stands only in the address: two operations on one order.
+		{"IDOR", "IDOR in order view", "GET /orders?id=1 reads another user's order", "IDOR in order cancellation", "POST /orders?id=1 cancels another user's order"},
+		{"IDOR", "IDOR in order cancellation", "POST /orders?id=1 action cancel", "IDOR in order refund", "POST /orders?id=1 action refund"},
+		{"IDOR", "IDOR ยกเลิกคำสั่งซื้อ", "POST /orders?id=1", "IDOR คืนเงินคำสั่งซื้อ", "POST /orders?id=1"},
+		{"IDOR", "IDOR", "POST /orders?id=1 cancels an order", "IDOR", "POST /orders?id=1 refunds an order"},
+		{"IDOR", "IDOR: cancel through the id parameter", "POST /orders?id=1", "IDOR: refund through the id parameter", "POST /orders?id=1"},
+		// Another method or action is never certain, also under one name.
+		{"IDOR", "IDOR in orders", "GET /orders?id=1 is not checked", "IDOR in orders", "POST /orders?id=1 is not checked"},
+		{"IDOR", "IDOR in orders", "DELETE https://example.com/orders is not checked", "IDOR in orders", "/orders takes a PUT request of anyone"},
+		{"IDOR", "IDOR in orders", "POST /orders?id=1&action=cancel", "IDOR in orders", "POST /orders?id=1&action=refund"},
+		{"SQL Injection", "SQLi in the id parameter", "GET /orders?id=1", "SQLi in the id parameter", "POST /orders?id=1"},
+		{"XSS", "Stored XSS in the comment", "GET /profile shows it", "Stored XSS in the comment", "POST /profile returns it"},
+		// Names of two things with one parameter, or two parameters in one address.
+		{"XSS", "Reflected XSS ในพารามิเตอร์ q", "พารามิเตอร์ q บน /search สะท้อนค่า", "Stored XSS in the history", "GET /search?q=1 shows it"},
+		{"XSS", "Reflected XSS ในพารามิเตอร์ q", "พารามิเตอร์ q บน /search สะท้อนค่า", "XSS ในหน้าค้นหา", "GET /search?q=1 รันสคริปต์"},
+		{"XSS", "XSS in the q parameter", "GET /search?q=1&lang=en", "XSS in the lang parameter", "GET /search?q=1&lang=en"},
+		{"SQL Injection", "SQLi in the search", "GET /search?q=1", "Confirmed again", "GET /search?q=2"},
 	} {
 		for _, m := range []struct {
 			name  string
@@ -206,8 +223,13 @@ func TestOnePageCertain(t *testing.T) {
 		{"IDOR", "IDOR อ่านคำสั่งซื้อ", "GET /orders ของคนอื่น", "IDOR อ่านคำสั่งซื้อ", "/orders ไม่ตรวจเจ้าของ"},
 		{"XSS", "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "พบช่องโหว่ Stored XSS", "พารามิเตอร์ name ของ /profile ไม่ถูกกรอง"},
 		{"XSS", "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "Stored XSS in the name field", "The name field on /profile is stored"},
-		{"XSS", "Reflected XSS ในพารามิเตอร์ q", "พารามิเตอร์ q บน /search สะท้อนค่า", "XSS ในหน้าค้นหา", "GET /search?q=1 รันสคริปต์"},
-		{"SQL Injection", "SQLi in the search", "GET /search?q=1", "Confirmed again", "GET /search?q=2"},
+		{"XSS", "Reflected XSS", "the q parameter on /search is reflected", "Reflected XSS", "GET /search?q=1 runs script"},
+		// One parameter, one method, nearly the same name.
+		{"SQL Injection", "SQLi in the search", "GET /search?q=1", "SQL injection in search (confirmed)", "GET /search?q=2 again"},
+		{"SQL Injection", "SQL injection in the id parameter", "GET /orders?id=1", "SQLi: id parameter", "GET /orders?id=2 is injectable"},
+		{"SQL Injection", "SQL injection", "GET /orders?id=1", "SQLi", "GET /orders?id=2 is injectable"},
+		{"IDOR", "IDOR in order view", "GET /orders?id=1", "Re-verified IDOR in the order view", "curl https://example.com/orders?id=2"},
+		{"IDOR", "IDOR in orders", "POST /orders?id=1&action=cancel", "IDOR in orders", "POST /orders?id=7&action=cancel again"},
 	} {
 		model := &pageTriage{conf: 0.9}
 		p := newPage(t, model)
@@ -228,6 +250,31 @@ func TestOnePageCertain(t *testing.T) {
 		p.stored(p.say("XSS", tc[0], tc[1]))
 		if p.stored(p.say("XSS", tc[2], tc[3])); p.findings() != 2 {
 			t.Error(tc)
+		}
+	}
+}
+
+// A refused asset id and a name of a missing header are no way around the question.
+func TestSystemicRepeatNeedsTheSameHeader(t *testing.T) {
+	t.Parallel()
+	in := func(name string) db.RecordFindingInput {
+		return db.RecordFindingInput{VulnClass: "misconfiguration", Name: name, Summary: "https://example.com/login", DroppedAssetIDs: []int64{9}}
+	}
+	if !certainRepeat(in("Missing HSTS header"), in("HSTS is not set")) || certainRepeat(in("Missing HSTS header"), in("Missing CSP header")) {
+		t.Error("a missing header is one finding, two headers are two")
+	}
+}
+
+// The rule for pictures compares before the question: another method is not completed.
+func TestAnotherMethodCompletesNothing(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		p := newPage(t, nil)
+		for _, method := range []string{"GET", "POST"} {
+			p.stored(p.call("XSS", "Stored XSS in the comment", "the comment on the profile page", map[string]any{
+				"force_register": forced, "asset_ids": []int64{p.asset}, "evidence": method + " /profile"}))
+		}
+		if p.findings() != 2 {
+			t.Error(forced, p.findings())
 		}
 	}
 }

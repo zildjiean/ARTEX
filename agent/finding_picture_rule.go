@@ -429,7 +429,8 @@ func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput
 	for _, f := range stored {
 		old := findingClaim{class: f.VulnClass, name: f.Name, summary: f.Summary}
 		if !sameClaim(old, c, force) || !sameAssets(f.AssetIDs, in.AssetIDs) ||
-			!samePlace([2]string{f.Name + "\n" + f.Summary, f.Evidence}, [2]string{in.Name + "\n" + in.Summary, in.Evidence}) {
+			!samePlace([2]string{f.Name + "\n" + f.Summary, f.Evidence}, [2]string{in.Name + "\n" + in.Summary, in.Evidence}) ||
+			otherOperation(db.RecordFindingInput{Name: f.Name, Summary: f.Summary, Evidence: f.Evidence}, in) {
 			continue
 		}
 		named := false
