@@ -218,7 +218,7 @@ func (s *Server) putPictureCheck(w http.ResponseWriter, r *http.Request) {
 	review := db.PictureReview{Version: *body.Version, State: body.State, Edits: body.Edits, URL: body.URL, Title: body.Title, Role: body.Role}
 	var err error
 	if body.State == db.PictureChecked {
-		review.ReadTexts, err = s.confirmedTexts(ctx, id, pid, review, body.TextsDigest)
+		review.ReadTexts, err = s.confirmedTexts(ctx, who.UserID, id, pid, review, body.TextsDigest)
 	}
 	if err == nil {
 		err = s.evidenceStore().ReviewPicture(ctx, id, pid, db.PictureReviewer{ID: who.UserID, Name: who.Username}, review)
@@ -277,7 +277,8 @@ func (s *Server) postPictureTexts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "edits and a valid request body are required")
 		return
 	}
-	list, err := s.textsToRead(r.Context(), id, pid, body.Edits, [3]string{body.URL, body.Title, body.Role})
+	who, _ := requestPrincipal(r)
+	list, err := s.textsToRead(r.Context(), who.UserID, id, pid, body.Edits, [3]string{body.URL, body.Title, body.Role})
 	if errors.Is(err, errPictureEdits) {
 		writeErr(w, 400, err.Error())
 		return
@@ -296,7 +297,8 @@ var (
 )
 
 // textsToRead is the list for one state of the boxes and texts. The digest is of
-// exactly this list, the hide boxes and the picture.
+// exactly this list, the hide boxes, the picture and the signed-in user who asked: a
+// list that somebody else has read confirms nothing.
 type textsToRead struct {
 	texts  []maskedText
 	check  *db.PictureCheck
@@ -306,8 +308,8 @@ type textsToRead struct {
 
 // confirmedTexts compares the digest that a person sent with the list as it is now. It
 // returns the texts of the finding, which must still be the same when the check is saved.
-func (s *Server) confirmedTexts(ctx context.Context, findingID, id int64, in db.PictureReview, digest string) ([]db.FindingText, error) {
-	list, err := s.textsToRead(ctx, findingID, id, in.Edits, [3]string{in.URL, in.Title, in.Role})
+func (s *Server) confirmedTexts(ctx context.Context, userID, findingID, id int64, in db.PictureReview, digest string) ([]db.FindingText, error) {
+	list, err := s.textsToRead(ctx, userID, findingID, id, in.Edits, [3]string{in.URL, in.Title, in.Role})
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +324,7 @@ func (s *Server) confirmedTexts(ctx context.Context, findingID, id int64, in db.
 	return list.beside, nil
 }
 
-func (s *Server) textsToRead(ctx context.Context, findingID, id int64, edits []db.PictureEdit, own [3]string) (*textsToRead, error) {
+func (s *Server) textsToRead(ctx context.Context, userID, findingID, id int64, edits []db.PictureEdit, own [3]string) (*textsToRead, error) {
 	p, err := s.m.pg.GetFindingPicture(ctx, findingID, id)
 	if err != nil {
 		return nil, err
@@ -365,7 +367,7 @@ func (s *Server) textsToRead(ctx context.Context, findingID, id int64, edits []d
 		add(t.Kind, t.Step, mask(t.Text))
 	}
 	boxes := slices.DeleteFunc(slices.Clone(edits), func(e db.PictureEdit) bool { return e.Kind != db.EditHide })
-	raw, err := json.Marshal([]any{id, boxes, out.texts})
+	raw, err := json.Marshal([]any{userID, id, boxes, out.texts})
 	if err != nil {
 		return nil, err
 	}

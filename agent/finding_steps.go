@@ -46,6 +46,7 @@ func stripStepTrafficID(props map[string]any) {
 
 type findingStepsStore interface {
 	SaveAgentFindingSteps(ctx context.Context, findingID int64, steps []db.FindingStep) (bool, error)
+	RequestIsBound(ctx context.Context, findingID int64, trafficID string) (bool, error)
 }
 
 // SaveFindingSteps stores the steps a model sent for a finding that exists. It
@@ -70,7 +71,11 @@ func SaveFindingSteps(ctx context.Context, store findingStepsStore, findingID in
 			if step.TrafficID == "" || exists == nil {
 				continue
 			}
-			if there, err := exists(ctx, step.TrafficID); err == nil && !there {
+			if there, err := exists(ctx, step.TrafficID); err != nil || there {
+				continue
+			}
+			// A bound request is evidence, also when the live traffic has lost it.
+			if bound, err := store.RequestIsBound(ctx, findingID, step.TrafficID); err == nil && !bound {
 				gone = append(gone, strconv.Itoa(i+1))
 			}
 		}
