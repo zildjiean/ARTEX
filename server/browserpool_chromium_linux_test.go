@@ -42,7 +42,8 @@ type poolWorld struct {
 	f    *execRootFixture
 	exe  string
 	mu   sync.Mutex
-	hits []string // host and path of each request that reached a site
+	hits []string                                            // host and path of each request that reached a site
+	more map[string]func(http.ResponseWriter, *http.Request) // pages of a test, by path
 }
 
 func newPoolWorld(t *testing.T) *poolWorld {
@@ -108,7 +109,12 @@ func inventedLookup(_ context.Context, host string) ([]netip.Addr, error) {
 func (w *poolWorld) site(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	w.hits = append(w.hits, r.Host+r.URL.Path)
+	page := w.more[r.URL.Path]
 	w.mu.Unlock()
+	if page != nil {
+		page(rw, r)
+		return
+	}
 	v := r.URL.Query().Get("v")
 	html := func(body string) {
 		rw.Header().Set("Content-Type", "text/html; charset=utf-8")

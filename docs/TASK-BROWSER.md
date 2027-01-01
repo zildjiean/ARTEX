@@ -127,13 +127,31 @@ The page shows the memory of each Chromium without its MCP process.
 
 `server/browserpool_test.go` covers queue, limits, crash and settings without a browser and runs in CI.
 `server/browserpool_chromium_linux_test.go` opens real browsers for three tasks on invented sites and looks for ways
-from one into another. It needs root, a database, `playwright-mcp` and Chromium, so it is skipped in CI. Run it in
-the image:
+from one into another. It needs root, a database, `playwright-mcp` and Chromium, so it is skipped in CI, and so is
+`server/sharedbrowser_input_chromium_linux_test.go` (the tools work, and no way out of the scope). Run them in the image:
 
 ```
 go test -race -c -o server.test ./server
 ARTEX_TEST_CHROMIUM=<path of chrome> ARTEX_PG_DSN=<test database> ./server.test -test.v -test.run TestPoolChromium
 ```
+
+## Clicks, forms and the sandbox
+
+With `ARTEX_SANDBOX=required` two things keep a browser in the scope of its task:
+
+- The **address** that an agent gives to a tool is checked before the call. Playwright MCP names an element of the
+  page with `target` ("e12" or a selector), and text fields take any text, so those are not addresses for the tools
+  in `browserPageTools` (`server/sharedbrowser_input.go`). An element written as an address, every `url`, and every
+  tool that is not in the list are checked as before. Look at the list when Playwright MCP is updated.
+- Where a click, a form, a redirect or a script of the page **leads to** is decided by the recording proxy of the
+  task, for each connection. WebRTC would send UDP past it, so the browser starts with
+  `--webrtc-ip-handling-policy=disable_non_proxied_udp`: a site that needs UDP for calls does not get it here.
+
+The schema that agents see has no file names, which are always refused, and nothing is required that has a default.
+
+A click that opens a tab or a dialog is answered by Chromium only after Playwright has dealt with it. The CDP proxy
+therefore passes commands on without waiting for the reply before. Each tab gets focus emulation, or a click on a
+tab behind another one would time out.
 
 ## Lines about a GPU in the log
 

@@ -177,3 +177,60 @@ func TestSharedBrowserCDPConcurrentShutdown(t *testing.T) {
 	wg.Wait()
 	requireProxyClosed(t, ws)
 }
+
+// Chromium answers a click that opened a dialog only after the dialog was answered, which
+// is a later command of the same client.
+func TestSharedBrowserCDPReplyNeedsLaterCommand(t *testing.T) {
+	t.Parallel()
+	b, ep, _ := proxyTestEndpoint(t)
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	peer := newPipeCDPTransport(respW, reqR)
+	b.mu.Lock()
+	b.conn = newPipeCDP(reqW, respR, nil)
+	b.mu.Unlock()
+	defer b.conn.Close()
+	defer peer.Close()
+	go func() {
+		var click *cdpMessage
+		answer := func(c *cdpMessage, result string) {
+			reply, _ := json.Marshal(cdpMessage{ID: c.ID, SessionID: c.SessionID, Result: json.RawMessage(result)})
+			_ = peer.WriteMessage(reply)
+		}
+		for {
+			raw, err := peer.ReadMessage()
+			var command cdpMessage
+			if err != nil || json.Unmarshal(raw, &command) != nil {
+				return
+			}
+			switch command.Method {
+			case "Target.attachToBrowserTarget":
+				answer(&command, `{"sessionId":"browser"}`)
+			case "Input.dispatchMouseEvent":
+				click = &command
+			case "Page.handleJavaScriptDialog":
+				answer(&command, `{}`)
+				if click != nil { // else the order was lost
+					answer(click, `{}`)
+				}
+			}
+		}
+	}()
+	ws := openProxyWS(t, ep, nil)
+	for i, method := range []string{"Input.dispatchMouseEvent", "Page.handleJavaScriptDialog"} {
+		if err := ws.WriteJSON(map[string]any{"id": i + 1, "method": method}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[int64]bool{}
+	for range 2 {
+		var msg cdpMessage
+		if err := ws.ReadJSON(&msg); err != nil {
+			t.Fatalf("answered so far: %v, then %v", got, err)
+		}
+		got[msg.ID] = true
+	}
+	if !got[1] || !got[2] {
+		t.Fatalf("answered: %v", got)
+	}
+}

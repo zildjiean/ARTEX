@@ -223,6 +223,9 @@ func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// cdpOpenCommands is how many commands of one client may wait for a reply at a time.
+const cdpOpenCommands = 1024
+
 // A dedicated flattened browser target gives each socket its own auto-attach
 // events. The shared connection also carries unrelated panel and run sessions.
 func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holder string, conn *cdpConn, epoch uint64) {
@@ -338,6 +341,10 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 		}
 	}()
 
+	// A reply can depend on a later command: a click that opens a tab or a dialog is
+	// answered only after the client let the new tab run or answered the dialog. So
+	// commands go on in order, and nobody waits for a reply before the next one.
+	open := make(chan struct{}, cdpOpenCommands)
 	for authorized(false) {
 		var req cdpMessage
 		if json.Unmarshal(msg, &req) != nil || req.Method == "" {
@@ -358,10 +365,25 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 				return
 			}
 		}
-		reply, err := conn.ForwardRaw(ctx, msg)
-		if err != nil || len(reply) > 0 && deliver(reply, req.Method) != nil {
+		select {
+		case open <- struct{}{}:
+		case <-ctx.Done():
 			return
 		}
+		wait, err := conn.SendRaw(msg)
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { <-open }()
+			if wait == nil {
+				return
+			}
+			if reply, err := wait(ctx); err != nil || deliver(reply, req.Method) != nil {
+				cancel()
+				_ = ws.Close()
+			}
+		}()
 		_, msg, err = ws.ReadMessage()
 		if err != nil {
 			return

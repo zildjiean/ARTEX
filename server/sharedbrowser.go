@@ -401,6 +401,8 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args,
 			"--proxy-server="+proxy,
 			"--proxy-bypass-list=<-loopback>",
+			// WebRTC sends UDP past a proxy, to any address a page names.
+			"--webrtc-ip-handling-policy=disable_non_proxied_udp",
 		)
 	}
 	if caSPKI != "" {
@@ -1042,6 +1044,9 @@ func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *
 	b.mu.Lock()
 	b.sessions[targetID] = r.SessionID
 	b.mu.Unlock()
+	// A tab behind another one draws nothing, and Playwright then waits in vain for
+	// the element of a click. In browsers that it starts itself it sets the same.
+	conn.Send(r.SessionID, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true})
 	return r.SessionID, conn, nil
 }
 

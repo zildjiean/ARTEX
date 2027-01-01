@@ -412,6 +412,7 @@ func extractBrowserInputURLs(toolName string, raw json.RawMessage) []string {
 	navTool := strings.Contains(strings.ToLower(toolName), "navigat") ||
 		strings.Contains(strings.ToLower(toolName), "goto") ||
 		strings.Contains(strings.ToLower(toolName), "open")
+	pageTool := browserPageTools[sharedBrowserToolBaseName(toolName)]
 	var walk func(key string, v any)
 	walk = func(key string, v any) {
 		switch x := v.(type) {
@@ -426,6 +427,12 @@ func extractBrowserInputURLs(toolName string, raw json.RawMessage) []string {
 		case string:
 			s := strings.TrimSpace(x)
 			if s == "" {
+				return
+			}
+			if pageTool {
+				if browserPageAddress(key, s) {
+					add(s)
+				}
 				return
 			}
 			if key == "url" || key == "href" || key == "uri" || key == "target_url" || key == "target" {
