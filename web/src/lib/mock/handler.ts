@@ -161,6 +161,19 @@ const mockFindingSteps: Record<string, Pick<FindingSteps, "version" | "updated_b
       },
     ],
   },
+  "f-4": {
+    version: 1,
+    updated_by: "agent",
+    steps: [
+      {
+        action: "Search for a script tag",
+        url: "https://www.acme.com/search?q=<script>document.title='artex-'+(1234*5678)</script>",
+        expected: "The text is escaped",
+        seen: "The tag comes back unescaped in the result title",
+        no_picture: "The page stays empty in the browser, a bot check blocks it",
+      },
+    ],
+  },
 };
 
 const mockFindingTraffic: Record<string, FindingTrafficBinding[]> = {};
@@ -2348,7 +2361,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         return binding ? { ...step, evidence: { id: binding.id, role: binding.role } } : step;
       }),
       pictures: [],
-      no_picture_reason: "not_taken",
+      no_picture_reason: ({ "f-2": "missing", "f-4": "given", "f-7": "missing" } as const)[findingID] ?? "not_taken",
+      severity_limit:
+        findingID === "f-4" && mockFindings.find((x) => x.id === findingID)?.severity === "medium"
+          ? { reported: "high", script_ran: false, browser_off: false }
+          : undefined,
     } satisfies FindingSteps;
   }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).

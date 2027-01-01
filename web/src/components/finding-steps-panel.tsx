@@ -43,7 +43,15 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import type { FindingPicture, FindingStep, FindingStepInput, FindingSteps, FindingTrafficBinding } from "@/lib/types";
+import { statusMeta } from "@/lib/status";
+import type {
+  FindingPicture,
+  FindingStep,
+  FindingStepInput,
+  FindingSteps,
+  FindingTrafficBinding,
+  SeverityLimit,
+} from "@/lib/types";
 
 // Every text of a step can come from a model or from the target. It is shown as
 // plain text only: no Markdown, no HTML, and an address is not a link.
@@ -175,9 +183,30 @@ export function AddFindingStepsButton({ steps, readOnly }: { steps: FindingSteps
   );
 }
 
+/** Why the severity is lower than the agent reported it. */
+export function severityLimitText({ reported, script_ran, browser_off }: SeverityLimit) {
+  const label = statusMeta("severity", reported).label;
+  if (script_ran)
+    return t(
+      'Reported as "{label}". A picture now shows that the script of the XSS runs. Raise the severity if it fits.',
+      {
+        label,
+      },
+    );
+  if (browser_off)
+    return t(
+      'Reported as "{label}", but nothing showed that the script of the XSS runs in a browser, and this task does not use one. If you have seen it run, raise the severity.',
+      { label },
+    );
+  return t(
+    'Reported as "{label}", but no browser showed that the script of the XSS runs. Once a picture shows it, or you have seen it run, raise the severity.',
+    { label },
+  );
+}
+
 export function FindingStepsPanel({ steps, readOnly }: { steps: FindingStepsState; readOnly?: boolean }) {
   const { data, error, reload } = steps;
-  // A finding without steps and pictures has no card. A failed reload keeps the card, and with
+  // A finding without steps and pictures has no card, only the note that a picture is missing. A failed reload keeps the card, and with
   // it a window that is open.
   return (
     <>
@@ -193,6 +222,8 @@ export function FindingStepsPanel({ steps, readOnly }: { steps: FindingStepsStat
       ) : null}
       {data && (data.steps.length > 0 || data.pictures.length > 0) ? (
         <StepsCard steps={steps} data={data} readOnly={readOnly} />
+      ) : data?.no_picture_reason === "missing" ? (
+        <NoPictureReasonBox reason="missing" />
       ) : null}
     </>
   );

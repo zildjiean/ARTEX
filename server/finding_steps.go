@@ -42,6 +42,8 @@ type findingStepsDTO struct {
 	Pictures []findingPictureDTO `json:"pictures"`
 	// NoPictureReason is set when Pictures is empty.
 	NoPictureReason string `json:"no_picture_reason,omitempty"`
+	// SeverityLimit is set while an XSS that no browser showed running keeps the severity down.
+	SeverityLimit *severityLimitDTO `json:"severity_limit,omitempty"`
 }
 
 func (s *Server) findingStepsDTO(ctx context.Context, id int64) (*findingStepsDTO, error) {

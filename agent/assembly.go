@@ -27,6 +27,9 @@ type DeferredInfo struct {
 	GlobalNames              []string          // MCP names to list in the system-prompt block
 	Unlock                   *actool.UnlockSet // shared call-gate; nil when no MCP tools
 	UnlockSkill              func(skillName string)
+	// StoreReports saves the reports that the picture rule still holds back (finding_picture_rule.go).
+	// The cleanup calls it too; nil when the run has no such rule.
+	StoreReports func()
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools
@@ -94,6 +97,11 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
+	if store := withPictureRule(out); store != nil {
+		def.StoreReports = store
+		rest := cleanup
+		cleanup = func() { store(); rest() }
+	}
 	def.DNSLogGuidance = dnslogGuidance
 	for i, t := range out {
 		out[i] = guardPanic(t)

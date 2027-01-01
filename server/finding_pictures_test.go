@@ -209,12 +209,12 @@ func TestStepsSchemaGetsPictureID(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pg.Exec(`UPDATE tools SET schema=$1::jsonb WHERE key='report_finding'`, string(old.Schema))
 	})
-	if _, err := pg.Exec(`UPDATE tools SET schema=jsonb_set(schema #- '{properties,steps,items,properties,picture_id}','{properties,evidence,description}','"user text"') WHERE key='report_finding'`); err != nil {
+	if _, err := pg.Exec(`UPDATE tools SET schema=jsonb_set(schema #- '{properties,steps,items,properties,picture_id}' #- '{properties,steps,items,properties,no_picture}','{properties,evidence,description}','"user text"') WHERE key='report_finding'`); err != nil {
 		t.Fatal(err)
 	}
 	s.seedPictureSchema()
 	got, err := pg.GetTool("report_finding")
-	if err != nil || !strings.Contains(string(got.Schema), `"picture_id"`) || !strings.Contains(string(got.Schema), "user text") {
+	if err != nil || !strings.Contains(string(got.Schema), `"picture_id"`) || !strings.Contains(string(got.Schema), `"no_picture"`) || !strings.Contains(string(got.Schema), "user text") {
 		t.Fatalf("%s %v", got.Schema, err)
 	}
 }

@@ -2094,8 +2094,17 @@ export interface FindingSteps {
   pictures: FindingPicture[];
   /** Set when there are no pictures. */
   no_picture_reason?: NoPictureReason;
+  /** Set while the severity is lower than reported, because no browser showed the script of an XSS running. */
+  severity_limit?: SeverityLimit;
 }
-export type NoPictureReason = "changes_data" | "browser_off" | "not_taken";
+/** "missing": a web page shows the effect, and there is no reason. "given": a step says why. */
+export type NoPictureReason = "changes_data" | "browser_off" | "not_taken" | "missing" | "given";
+export interface SeverityLimit {
+  reported: "critical" | "high";
+  /** A picture shows by now that the script ran. */
+  script_ran: boolean;
+  browser_off: boolean;
+}
 /** Picture evidence. url, title and role are untrusted plain text. */
 export interface FindingPicture {
   id: string;

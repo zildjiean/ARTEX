@@ -135,6 +135,7 @@ type Interaction struct {
 	CallbackMethod   string    `json:"callback_method"`
 	CallbackPath     string    `json:"callback_path"`
 	RemoteIP         string    `json:"remote_ip"`
+	Browser          bool      `json:"browser,omitempty"` // the User-Agent is one of a browser
 	At               time.Time `json:"at"`
 }
 
@@ -411,9 +412,13 @@ func (s *Store) IndexOutgoing(taskID, exchangeID, method, rawURL, host, template
 	return changed
 }
 
+// IsBrowser reports a User-Agent that every browser and hardly any HTTP library sends.
+func IsBrowser(userAgent string) bool { return strings.HasPrefix(userAgent, "Mozilla/") }
+
 // RecordCallback validates token, records a redacted callback event in the
 // probe's task scope, and returns it. Unknown tokens are ignored.
-func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string) (Interaction, bool) {
+// userAgent is optional; only whether it is one of a browser is kept.
+func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string, userAgent ...string) (Interaction, bool) {
 	if s == nil {
 		return Interaction{}, false
 	}
@@ -443,6 +448,7 @@ func (s *Store) RecordCallback(token, method, rawPath, remoteAddr string) (Inter
 		CallbackMethod:   limitUTF8Bytes(callbackMethod, maxCallbackMethodBytes),
 		CallbackPath:     RedactCallbackPath(rawPath, token),
 		RemoteIP:         AnonymizeRemoteIP(st.probe.TaskID, remoteAddr),
+		Browser:          len(userAgent) > 0 && IsBrowser(userAgent[0]),
 		At:               now,
 	}
 	if len(st.interactions) >= maxInteractions {

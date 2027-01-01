@@ -216,15 +216,16 @@ func PictureFilesTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
 
 // linkStepPicturesTx gives the finding the pictures its steps name. An id that is
 // no picture of this task, or one too many, is removed from the step. Steps of an
-// agent that leave a picture out keep it where the address is the same.
+// agent that leave a picture out keep it where the address is the same, and keep the
+// reason for no picture when they have neither.
 func linkStepPicturesTx(ctx context.Context, tx *sql.Tx, findingID int64, by string, old, steps []FindingStep) error {
 	if by == stepsByAgent {
 		named := map[string]bool{}
 		for _, s := range steps {
-			named[pictureRef(s.PictureID)] = true
+			named[PictureRef(s.PictureID)] = true
 		}
 		for _, o := range old {
-			if ref := pictureRef(o.PictureID); ref != "" && !named[ref] && o.URL != "" {
+			if ref := PictureRef(o.PictureID); ref != "" && !named[ref] && o.URL != "" {
 				if i := slices.IndexFunc(steps, func(s FindingStep) bool { return s.PictureID == "" && s.URL == o.URL }); i >= 0 {
 					steps[i].PictureID = ref
 				}
@@ -232,7 +233,7 @@ func linkStepPicturesTx(ctx context.Context, tx *sql.Tx, findingID int64, by str
 		}
 	}
 	for i := range steps {
-		ref := pictureRef(steps[i].PictureID)
+		ref := PictureRef(steps[i].PictureID)
 		steps[i].PictureID = ref
 		if ref == "" {
 			continue
@@ -249,11 +250,14 @@ WHERE f.id=$1 AND p.id=$2::bigint AND (p.finding_id=f.id OR (p.finding_id IS NUL
 			steps[i].PictureID = ""
 		}
 	}
+	if by == stepsByAgent {
+		keepPictureReason(old, steps)
+	}
 	return nil
 }
 
-// pictureRef reads "12" or "#12"; anything else is no picture.
-func pictureRef(s string) string {
+// PictureRef reads "12" or "#12"; anything else is no picture.
+func PictureRef(s string) string {
 	id, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(s), "#"), 10, 64)
 	if err != nil || id <= 0 {
 		return ""

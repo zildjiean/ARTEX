@@ -1064,6 +1064,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := report.UnsupportedClaim(a.Report); err != nil {
 				return actool.Errorf("report not saved: " + err.Error()), nil
 			}
+			pictures := agent.CheckUpdatePicture(ctx, s.m.pg, finding, a.Steps)
+			if pictures.Refusal != "" {
+				return actool.Errorf(pictures.Refusal), nil
+			}
+			a.Steps = pictures.Steps
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -1089,6 +1094,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if stepsNote != "" {
 				msg += "\nsteps: " + stepsNote
+			}
+			if pictures.Missing != "" {
+				msg += "\npicture: " + pictures.Missing
 			}
 			return actool.Text(msg), nil
 		})

@@ -302,7 +302,9 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 			return actool.Errorf(refusal), nil
 		}
 	}
-	return t.CoreTool.Call(ctx, in, tc)
+	res, err := t.CoreTool.Call(ctx, in, tc)
+	browserScripts.note(t.task, t.Name(), in, res.Flatten())
+	return res, err
 }
 
 // rejectSharedBrowserFilesystemArgs refuses any non-empty filesystem-path
