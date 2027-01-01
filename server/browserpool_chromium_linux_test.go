@@ -194,19 +194,9 @@ func (w *poolWorld) pool(t *testing.T, places int, change func(*sharedBrowserCon
 	ctx, cancel := context.WithCancel(context.Background())
 	p := newBrowserPool(ctx, cfg)
 	w.s.browser = p
-	var once sync.Once
-	stop := func() {
-		once.Do(func() {
-			p.mu.Lock()
-			var all []*browserPlace
-			for _, pl := range p.places {
-				all = append(all, pl)
-			}
-			end := p.evictLocked(all)
-			p.mu.Unlock()
-			end()
-			cancel()
-		})
+	stop := func() { // as when the panel stops
+		cancel()
+		<-p.ended
 	}
 	t.Cleanup(stop)
 	return p, stop

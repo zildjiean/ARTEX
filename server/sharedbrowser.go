@@ -617,6 +617,9 @@ func sharedBrowserProcessEnv(p ExecPrivilege, headed bool) []string {
 }
 
 func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string) error {
+	if b.parent.Err() != nil {
+		return errors.New("the server is stopping")
+	}
 	if err := b.requireHeadedDisplay(); err != nil {
 		return err
 	}
@@ -774,6 +777,21 @@ func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan stru
 	}
 }
 
+// browserCloseWait is how long a Chromium that was told to close has for it, before it
+// is killed. It writes its last cookies then. docker stop kills the panel after 10
+// seconds, and the browsers, side by side, have to be done well before that.
+const browserCloseWait = 5 * time.Second
+
+// closeInOrder tells Chromium to close and does not wait. One that hangs may not even
+// take the message.
+func closeInOrder(conn *cdpConn) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), browserCloseWait)
+		defer cancel()
+		_, _ = conn.Call(ctx, "", "Browser.close", nil)
+	}()
+}
+
 // watch clears the state when the browser exits or the connection drops; the next
 // agent browser call (Ensure) starts it again. down is closed once no process of it
 // is left and the profile is locked.
@@ -781,11 +799,12 @@ func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct
 	select {
 	case <-exited:
 	case <-conn.Done():
-		select { // a browser that was told to close writes its cookies first
-		case <-exited:
-		case <-time.After(2 * time.Second):
-		}
 	case <-b.parent.Done():
+		closeInOrder(conn)
+	}
+	select { // a browser that was told to close writes its cookies first
+	case <-exited:
+	case <-time.After(browserCloseWait):
 	}
 	conn.Close()
 	killProcessGroup(cmd)
@@ -837,16 +856,14 @@ func (b *sharedBrowser) stopLocked() {
 	if conn == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	_, _ = conn.Call(ctx, "", "Browser.close", nil)
-	cancel()
+	closeInOrder(conn)
 	if cmd == nil || down == nil {
 		conn.Close()
 		return
 	}
 	select {
 	case <-down:
-	case <-time.After(3 * time.Second): // it does not end by itself
+	case <-time.After(browserCloseWait): // it does not end by itself
 		killProcessGroup(cmd)
 		conn.Close()
 		<-down
