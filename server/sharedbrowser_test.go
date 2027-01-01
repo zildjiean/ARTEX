@@ -357,6 +357,13 @@ func TestSharedBrowserProfileIsolation(t *testing.T) {
 
 // fakeRunning marks a sharedBrowser as running without a process, for the
 // arbitration tests (no tabs, so no DevTools call is made).
+// noTransport is a DevTools connection nobody listens to.
+type noTransport struct{}
+
+func (noTransport) ReadMessage() ([]byte, error) { return nil, errCDPClosed }
+func (noTransport) WriteMessage([]byte) error    { return errCDPClosed }
+func (noTransport) Close() error                 { return nil }
+
 func fakeRunning() *sharedBrowser {
 	return fakeRunningWithConfig(sharedBrowserConfig{})
 }
@@ -364,6 +371,7 @@ func fakeRunning() *sharedBrowser {
 func fakeRunningWithConfig(cfg sharedBrowserConfig) *sharedBrowser {
 	b := newSharedBrowser(context.Background(), cfg)
 	b.conn = &cdpConn{
+		tr:        noTransport{},
 		pending:   map[int64]chan cdpReply{},
 		rawWaiter: map[int64]chan json.RawMessage{},
 		evSubs:    map[chan json.RawMessage]struct{}{},

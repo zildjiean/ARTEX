@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -174,7 +175,7 @@ func (p *browserPool) Status(name string) SharedBrowserStatus {
 	lastErr := p.lastErr
 	p.mu.Unlock()
 
-	slices.SortFunc(rows, func(a, b row) int { return a.pos.Compare(b.pos) })
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Or(a.pos.Compare(b.pos), cmp.Compare(a.task, b.task)) })
 	st := SharedBrowserStatus{Enabled: true, Headed: p.cfg.Headed, Error: lastErr, Tabs: []sbPage{}, Width: sharedBrowserWidth, Height: sharedBrowserHeight}
 	infos := make([]browserInfo, 0, len(rows))
 	found := false

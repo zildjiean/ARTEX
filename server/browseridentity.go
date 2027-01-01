@@ -108,8 +108,12 @@ func (id *browserIdentity) remove() {
 
 // makeBrowserDirs creates the home and temp folder of one browser below root.
 func makeBrowserDirs(root string) (*browserIdentity, error) {
-	if len(root)+10 > browserTempMax {
-		root = "" // the socket paths would be too long: the temp folder of the system
+	// Below root: /b<up to 10 digits>/t
+	if len(root)+14 > browserTempMax {
+		root = os.TempDir() // the socket paths would be too long
+		if len(root)+14 > browserTempMax {
+			root = "/tmp"
+		}
 	} else if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}

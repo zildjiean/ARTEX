@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -250,6 +251,11 @@ func (p *browserPool) shortOfMemoryLocked(l browserLimits, freed int64, now time
 	return free+freed < l.MinFreeMB
 }
 
+// longerLocked orders waiting tasks, the one that waits longest first.
+func (p *browserPool) longerLocked(a, b int64) int {
+	return cmp.Or(p.waits[a].since.Compare(p.waits[b].since), cmp.Compare(a, b))
+}
+
 // queueLocked returns the waiting tasks that nobody may overtake, longest first.
 func (p *browserPool) queueLocked() []int64 {
 	var ids []int64
@@ -258,7 +264,7 @@ func (p *browserPool) queueLocked() []int64 {
 			ids = append(ids, id)
 		}
 	}
-	slices.SortFunc(ids, func(a, b int64) int { return p.waits[a].since.Compare(p.waits[b].since) })
+	slices.SortFunc(ids, p.longerLocked)
 	return ids
 }
 
@@ -515,7 +521,7 @@ func (p *browserPool) waitingLocked() []int64 {
 	for id := range p.waits {
 		ids = append(ids, id)
 	}
-	slices.SortFunc(ids, func(a, b int64) int { return p.waits[a].since.Compare(p.waits[b].since) })
+	slices.SortFunc(ids, p.longerLocked)
 	return ids
 }
 
@@ -695,7 +701,7 @@ func (p *browserPool) taskMCP(ctx context.Context, m *db.MCPServer, ri agent.Run
 		}
 		return m, nil, nil
 	}
-	dial, shared, revoke := prepareSharedBrowserMCP(ctx, pl.b, m, ri, holder)
+	dial, shared, end := prepareSharedBrowserMCP(ctx, pl.b, m, ri, holder)
 	p.mu.Lock()
 	if shared {
 		pl.runs++
@@ -703,12 +709,12 @@ func (p *browserPool) taskMCP(ctx context.Context, m *db.MCPServer, ri agent.Run
 	p.mu.Unlock()
 	if !shared {
 		p.started(pl, errors.New(pl.b.lastError()))
-		return dial, nil, revoke
+		return dial, nil, end
 	}
 	p.started(pl, nil)
 	var once sync.Once
 	return dial, pl.b, func() {
-		revoke()
+		end()
 		once.Do(func() { p.runEnded(pl) })
 	}
 }
