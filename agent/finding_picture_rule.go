@@ -399,6 +399,9 @@ const reportAgain = "call report_finding again with the same class, name and sum
 // has the proof. It asks the database, so it also finds what
 // an earlier run stored before the panel died. A forced report says that it is another
 // defect: it completes one only when the summary is the same too.
+//
+// A report that is the same in class, name, summary and assets is that finding also when
+// nothing is missing any more, unless it is forced.
 func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput, force bool, execution string) (findingFingerprintMatch, bool) {
 	none := findingFingerprintMatch{}
 	if t.ts == nil || t.taskID <= 0 {
@@ -422,6 +425,7 @@ func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput
 	if ids := pictureIDs(steps); len(ids) > 0 {
 		pictures, _ = t.ts.PicturesOfTask(ctx, t.taskID, ids)
 	}
+	complete := none
 	for _, f := range stored {
 		old := findingClaim{class: f.VulnClass, name: f.Name, summary: f.Summary}
 		if !sameClaim(old, c, force) || !sameAssets(f.AssetIDs, in.AssetIDs) ||
@@ -433,6 +437,10 @@ func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput
 			named = named || p.FindingID == f.ID
 		}
 		if !named && !(proof && db.SeverityWasChecked(f.Counterevidence)) {
+			if !force && complete.FindingID == 0 && len(in.DroppedAssetIDs) == 0 && plainText(f.Summary) == plainText(in.Summary) &&
+				within(f.AssetIDs, in.AssetIDs) && within(in.AssetIDs, f.AssetIDs) {
+				complete = findingFingerprintMatch{FindingID: f.ID, NodeID: f.NodeID, Complete: true}
+			}
 			state, err := t.ts.FindingPictureState(ctx, f.ID)
 			if err != nil || hasPictureOrReason(state) {
 				continue
@@ -447,7 +455,7 @@ func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput
 		}
 		return findingFingerprintMatch{FindingID: f.ID, NodeID: f.NodeID}, true
 	}
-	return none, false
+	return complete, complete.Complete
 }
 
 // sameClaim compares class and name, whatever their case, spaces and punctuation. A name
@@ -521,9 +529,7 @@ func placesOf(text string) (out [3][]string) {
 			add(path, query)
 		}
 	}
-	for _, m := range fpParamRe.FindAllStringSubmatch(text, -1) {
-		out[2] = append(out[2], strings.ToLower(m[1]))
-	}
+	out[2] = append(out[2], namedParams(text, -1)...)
 	return out
 }
 

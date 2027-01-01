@@ -67,6 +67,8 @@ read; in doubt the finding is asked for a picture.
   are one class) and the texts and assets name no different host, path or parameter. Where the name says only the kind
   ("Reflected XSS"), and when the report is forced, the summary must be equal too. Anything else is another finding, or
   goes to the check for duplicates as before.
+- **A finding that is complete is not stored twice either.** A report with the same class, name, summary and assets is that
+  finding, also when its text names no address. With another summary, or by force, it is a finding of its own.
 - A repeat does not change the texts of the stored finding. Its severity changes only as in "Raising it later".
 - **The agent is reminded once** (`agent/finding_reminder.go`). When a worker or the planner wants to end its run and
   findings of this run still have neither a picture nor a reason, it gets one more turn with their list and what to do for

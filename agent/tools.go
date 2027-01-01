@@ -3195,7 +3195,11 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				matched = "same class and name"
 				delete(res, "fingerprint")
 				res["dedup_source"] = "class_and_name"
-				res["note"] = fmt.Sprintf("This is finding_id %d again (exploration node %d), which had no picture yet. No new finding was created. "+
+				had := ", which had no picture yet"
+				if dup.Complete {
+					had = ", with the same class, name and summary"
+				}
+				res["note"] = fmt.Sprintf("This is finding_id %d again (exploration node %d)"+had+". No new finding was created. "+
 					"If this is in fact another defect, give it a name and a summary that say where it is and call report_finding again with force_register=true.", dup.FindingID, dup.NodeID)
 			}
 			if cvssErr != "" {

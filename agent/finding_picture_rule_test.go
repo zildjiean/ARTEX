@@ -367,6 +367,49 @@ func TestAnotherDefectIsNotARepeat(t *testing.T) {
 	o.unfinished(o.call("XSS", "Search page defect", "the q field", no()))
 }
 
+func TestCompleteFindingIsNotReportedTwice(t *testing.T) {
+	r := browserRun(t)
+	no := func(more map[string]any) map[string]any { return with(map[string]any{"force_register": false}, more) }
+	id, _ := r.stored(r.call("XSS", "Reflected XSS in \"search\"", "marker", step(map[string]any{"no_picture": reason})))
+	r.complete(id)
+	for _, res := range []actool.Result{
+		r.call("XSS", "Reflected XSS in \"search\"", "marker", no(nil)),
+		r.call("Cross-Site Scripting (XSS)", " reflected  xss in search!", "Marker.", no(nil)),
+		r.call("XSS", "Reflected XSS in \"search\"", "marker", no(step(map[string]any{"no_picture": reason}))),
+	} {
+		r.repeated(res, id)
+		if text := res.Flatten(); strings.Contains(text, "no picture yet") || strings.Contains(text, "NO PICTURE YET") {
+			t.Fatal(text)
+		}
+	}
+	if n := r.findings(); n != 1 {
+		t.Fatal(n)
+	}
+	// Another summary, another class, or force: another finding.
+	r.unfinished(r.call("XSS", "Reflected XSS in \"search\"", "another place", no(nil)))
+	r.unfinished(r.call("HTML Injection", "Reflected XSS in \"search\"", "marker", no(nil)))
+	r.stored(r.call("XSS", "Reflected XSS in \"search\"", "marker", step(map[string]any{"no_picture": reason})))
+	if n := r.findings(); n != 4 {
+		t.Fatal(n)
+	}
+}
+
+// Another name with the same asset and summary is another finding when the texts name no
+// place. The word behind "field" was taken for its name, also over the end of a line.
+func TestAnotherNameOnOneAssetIsNotARepeat(t *testing.T) {
+	r := browserRun(t)
+	var asset int64
+	if err := r.d.QueryRow(`INSERT INTO assets(type,domain,root_domain,task_ids) VALUES('subdomain','same.example.com','example.com',ARRAY[$1]::bigint[]) RETURNING id`, r.taskID).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.d.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
+	in := map[string]any{"force_register": false, "asset_ids": []int64{asset}}
+	r.unfinished(r.call("XSS", "Search page defect", "the q field", in))
+	r.unfinished(r.call("XSS", "Search page defect in the footer", "the q field", in))
+	r.unfinished(r.call("XSS", "Stored XSS in the name field", "the name field on /profile is stored", in))
+	r.unfinished(r.call("XSS", "Stored XSS in the email field", "the email field on /profile is stored", in))
+}
+
 // TestHelperReportsAndWaits is the process that TestKilledAfterTheReport kills.
 func TestHelperReportsAndWaits(t *testing.T) {
 	id := os.Getenv("ARTEX_TEST_REPORT_TASK")
