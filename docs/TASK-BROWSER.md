@@ -145,3 +145,24 @@ as a warning if it still comes.
 
 Chromium 159 shows a warning page instead of a public site without https. The shared browser now starts
 with the two flags that Playwright uses to turn that off.
+
+## Going back
+
+Set the places to 1 on the Browser page: one browser for all tasks as before,
+with nothing else to do and no other image.
+
+To start the image before this change, give it the profiles as well. Their files
+belong to the users of the single browsers (30000 and up), and the older panel
+hands over only the folder of a profile, not what is in it. Its browser then
+starts, but cannot read the saved sign-ins or write new ones. With the panel
+stopped, as root on the data folder:
+
+```sh
+find <data>/browser-profiles -mindepth 1 -exec chown -h 10001:10001 {} +
+```
+
+10001 is the user of the agents (`[exec] agent processes run as uid …` in the
+log). The folder `browser-profiles` itself stays with root. Coming back to this
+version needs nothing: it takes each profile over when the browser starts. The
+two settings stay in the table `settings`, where the older panel does not read
+them.
