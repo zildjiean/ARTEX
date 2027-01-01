@@ -1001,11 +1001,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	var emitWrap func(db.Activity)
 	applySecondModel(ctx, &opts)
 	w.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
+	opts.Hooks = tsx.withPictureReminder(opts.Hooks, func() bool {
+		m, _ := ctx.Value(intentMeterKey{}).(*IntentMeter)
+		return tc.Final || m != nil && m.Exhausted()
+	}, func(r db.Activity) { emitWrap(r) })
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
@@ -1015,7 +1020,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.Transcript = w.tx
 	}
 	intentID := intent.ID
-	emitWrap := func(r db.Activity) {
+	emitWrap = func(r db.Activity) {
 		r.NodeID, r.Worker = &intentID, name
 		if r.Kind == "result" {
 			r = attachDebriefMetadata(ctx, taskID, w.findingRecorder, r, ts)

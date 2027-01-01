@@ -199,7 +199,7 @@ export function severityLimitText({ reported, script_ran, browser_off }: Severit
       { label },
     );
   return t(
-    'Reported as "{label}", but no browser showed that the script of the XSS runs. Once a picture shows it, or you have seen it run, raise the severity.',
+    'Reported as "{label}", but no browser showed that the script of the XSS runs. Once a picture shows it, this severity comes back by itself, unless you choose one. If you have seen it run, raise the severity.',
     { label },
   );
 }

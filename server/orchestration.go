@@ -1089,6 +1089,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
+			if finding.TaskID == nil {
+				// belongs to no task, so nothing of a task can prove it
+			} else if said := agent.RaiseProven(ctx, s.m.pg, *finding.TaskID); len(said) > 0 {
+				msg += "\nseverity: " + strings.Join(said, " ")
+			}
 			if stepsNote != "" {
 				msg += "\nsteps: " + stepsNote
 			}

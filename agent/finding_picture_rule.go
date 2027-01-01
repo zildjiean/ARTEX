@@ -28,7 +28,7 @@ import (
 const captureToolName = "capture_evidence"
 
 // pictureRuleNote is on report_finding in a run with the browser.
-const pictureRuleNote = "\nThis run has the browser. A finding whose effect shows on a web page (XSS, HTML injection, open redirect, clickjacking, defacement, data of another user, an open admin page or directory listing, and a chain with one of these) needs a picture or a reason: open the page, call capture_evidence first, and put its picture_id in the step. If no picture is possible, say why in no_picture of the step. Without both it is stored as unfinished and you are asked for the picture, and an XSS is then Medium at most, which only a person can raise."
+const pictureRuleNote = "\nThis run has the browser. A finding whose effect shows on a web page (XSS, HTML injection, open redirect, clickjacking, defacement, data of another user, an open admin page or directory listing, and a chain with one of these) needs a picture or a reason: open the page, call capture_evidence first, and put its picture_id in the step. If no picture is possible, say why in no_picture of the step. Without both it is stored as unfinished and you are asked for the picture, and an XSS is Medium at most until a picture shows that its script ran."
 
 // --- which findings ---
 
@@ -377,6 +377,7 @@ func (t *ToolSet) pictureForDuplicate(ctx context.Context, res map[string]any, f
 	}
 	if missing != "" {
 		if hasPictureRule(ctx) {
+			t.openPictures.add(findingID)
 			res["picture_check"] = PictureVerdict{missing: missing}.Missing(findingID, reportAgain)
 		}
 		return
@@ -394,18 +395,20 @@ const reportAgain = "call report_finding again with the same class, name and sum
 
 // unfinishedReport finds the stored finding that a report completes: one of this task that
 // a page shows, with the same class and name, which has neither a picture nor a reason, or
-// which has the picture that the report names. It asks the database, so it also finds what
+// which has the picture that the report names, or whose severity was lowered and the report
+// has the proof. It asks the database, so it also finds what
 // an earlier run stored before the panel died. A forced report says that it is another
 // defect: it completes one only when the summary is the same too.
-func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput, force bool) (findingFingerprintMatch, bool) {
+func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput, force bool, execution string) (findingFingerprintMatch, bool) {
 	none := findingFingerprintMatch{}
 	if t.ts == nil || t.taskID <= 0 {
 		return none, false
 	}
-	if on, err := t.ts.TaskUsesBrowser(ctx, t.taskID); err != nil || !on {
+	steps, _ := db.ParseFindingSteps(in.Steps)
+	proof := execution != "" || t.freeProof(ctx, steps) > 0
+	if on, err := t.ts.TaskUsesBrowser(ctx, t.taskID); err != nil || !on && !proof {
 		return none, false
 	}
-	steps, _ := db.ParseFindingSteps(in.Steps)
 	c := findingClaim{in.VulnClass, in.Name, in.Summary, steps}
 	if k := c.kind(); k != claimPage && k != claimChain {
 		return none, false
@@ -429,7 +432,7 @@ func (t *ToolSet) unfinishedReport(ctx context.Context, in db.RecordFindingInput
 		for _, p := range pictures {
 			named = named || p.FindingID == f.ID
 		}
-		if !named {
+		if !named && !(proof && db.SeverityWasChecked(f.Counterevidence)) {
 			state, err := t.ts.FindingPictureState(ctx, f.ID)
 			if err != nil || hasPictureOrReason(state) {
 				continue

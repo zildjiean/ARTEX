@@ -17,10 +17,11 @@ import (
 // above that. Text that comes back in an answer is not execution. What counts is what the
 // server saw itself: a picture of this task on which injected script ran (script_ran,
 // server/script_ran.go), or a callback that a browser made. It holds for every agent,
-// with and without the browser. A person sets the severity on the finding page as before.
+// with and without the browser. A proof that comes later gives back what was reported
+// (finding_severity_raise.go), unless a person set the severity on the finding page.
 
 // SeverityRemark begins the line in the counterevidence of a finding that was lowered.
-const SeverityRemark = "Severity check: "
+const SeverityRemark = db.SeverityRemark
 
 // BrowserCallbackReader is implemented by a FindingRecorder that knows whether a request of
 // the task made a browser call back.
@@ -55,6 +56,9 @@ func (c findingClaim) restsOnXSS() bool {
 	return c.isXSS() || c.kind() == claimChain && c.says(claimXSSRe.MatchString)
 }
 
+// partRestsOnXSS is restsOnXSS for a stored finding. The rule looked at a lowered one before.
+func partRestsOnXSS(f db.NamedFinding) bool { return f.Lowered || claimOf(f).restsOnXSS() }
+
 type xssVerdict struct {
 	severity, vector string
 	remark           string // for the finding, "" when nothing was lowered
@@ -75,8 +79,7 @@ func (t *ToolSet) checkXSSSeverity(ctx context.Context, in db.RecordFindingInput
 	if err != nil {
 		slog.Warn("[xss] the parts of a chain could not be read", "task_id", t.taskID, "err", err)
 	}
-	rests := func(f db.NamedFinding) bool { return claimOf(f).restsOnXSS() }
-	if chain && !c.restsOnXSS() && !slices.ContainsFunc(parts, rests) {
+	if chain && !c.restsOnXSS() && !slices.ContainsFunc(parts, partRestsOnXSS) {
 		return out
 	}
 	if pictures, err := t.ts.PicturesOfTask(ctx, t.taskID, pictureIDs(steps)); err == nil {
@@ -92,36 +95,31 @@ func (t *ToolSet) checkXSSSeverity(ctx context.Context, in db.RecordFindingInput
 	}
 	// What the chain is worth without an XSS that nobody saw: the strongest finding that it
 	// names and that is no such XSS. When each XSS it names was seen, nothing limits it.
-	limit, by, seen, unseen := "medium", "", 0, 0
+	limit, by := "medium", ""
+	seen, unseen := xssParts(parts)
 	for _, f := range parts {
-		switch {
-		case f.Dismissed:
+		if f.Dismissed || partRestsOnXSS(f) && !f.Executed {
 			continue
-		case rests(f) && !f.Executed:
-			unseen++
-			continue
-		case rests(f):
-			seen++
 		}
 		if sev := db.NormalizeSeverity(f.Severity); severityRanks[sev] > severityRanks[limit] {
 			limit, by = sev, fmt.Sprintf(" (finding %d)", f.ID)
 		}
 	}
-	if seen > 0 && unseen == 0 {
+	if len(seen) > 0 && unseen == 0 {
 		return out
 	}
 
 	// A vector above the limit says the same as the severity above it.
-	reported := db.NormalizeSeverity(in.Severity)
+	lowered := db.SeverityLowered{Reported: db.NormalizeSeverity(in.Severity)}
 	if v, err := cvss.Parse(in.CVSSVector); err == nil {
 		if rating := strings.ToLower(v.Rating()); severityRanks[rating] > severityRanks[limit] {
-			out.vector = ""
-			if severityRanks[rating] > severityRanks[reported] {
-				reported = rating
+			out.vector, lowered.Vector = "", v.String()
+			if severityRanks[lowered.Reported] <= severityRanks[limit] {
+				lowered.Reported, lowered.ByVector = rating, true
 			}
 		}
 	}
-	if severityRanks[reported] <= severityRanks[limit] {
+	if severityRanks[lowered.Reported] <= severityRanks[limit] {
 		return out
 	}
 	if severityRanks[db.NormalizeSeverity(in.Severity)] > severityRanks[limit] {
@@ -134,12 +132,9 @@ func (t *ToolSet) checkXSSSeverity(ctx context.Context, in db.RecordFindingInput
 			why = "it rests on an XSS that no browser showed running, and it names no stronger finding"
 		}
 	}
-	said := fmt.Sprintf("reported as %s, stored as %s: %s.", reported, db.NormalizeSeverity(out.severity), why)
-	out.remark = SeverityRemark + said
-	out.note = said
-	if out.vector != in.CVSSVector {
-		out.note += " The CVSS vector was not stored, its rating is above that."
-	}
+	lowered.Stored = db.NormalizeSeverity(out.severity)
+	out.remark = lowered.Text(why)
+	out.note = strings.TrimPrefix(out.remark, SeverityRemark)
 	if on, err := t.ts.TaskUsesBrowser(ctx, t.taskID); err == nil && !on {
 		out.note += " This task has no browser, so only a callback from a browser can show it here."
 	}
@@ -147,7 +142,7 @@ func (t *ToolSet) checkXSSSeverity(ctx context.Context, in db.RecordFindingInput
 	if chain {
 		out.note += " A chain keeps what its other parts prove: name them in the summary as \"finding <id>\"."
 	}
-	out.note += " For this finding, call " + captureToolName + " with its finding_id; a person then raises the severity on the finding page. Do not report it again."
+	out.note += " For this finding, call " + captureToolName + " with its finding_id. When the server saw the script run, the finding gets back what you reported, unless a person set its severity. Do not report it again."
 	return out
 }
 

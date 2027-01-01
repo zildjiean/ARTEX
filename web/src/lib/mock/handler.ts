@@ -76,6 +76,7 @@ export function getMockTargetGatePosture(
 }
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
+const mockSeverityDecided = new Set<string>(); // findings whose severity a person set
 const mockProfileTimeouts = new Map(D.llmProfiles.map((p) => [Number(p.id), p.request_timeout_seconds ?? 0]));
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
@@ -2363,7 +2364,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       pictures: [],
       no_picture_reason: ({ "f-2": "missing", "f-4": "given", "f-7": "missing" } as const)[findingID] ?? "not_taken",
       severity_limit:
-        findingID === "f-4" && mockFindings.find((x) => x.id === findingID)?.severity === "medium"
+        findingID === "f-4" && !mockSeverityDecided.has(findingID)
           ? { reported: "high", script_ran: false, browser_off: false }
           : undefined,
     } satisfies FindingSteps;
@@ -2375,7 +2376,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "PATCH") {
       if (typeof b.status === "string") f.status = b.status as typeof f.status;
       if (typeof b.report_state === "string") f.report_state = b.report_state as typeof f.report_state;
-      if (typeof b.severity === "string") f.severity = b.severity as typeof f.severity;
+      if (typeof b.severity === "string") {
+        f.severity = b.severity as typeof f.severity;
+        mockSeverityDecided.add(f.id);
+      }
       if (typeof b.name === "string") f.name = b.name;
       if (typeof b.vulnclass === "string") f.vulnclass = b.vulnclass;
     }

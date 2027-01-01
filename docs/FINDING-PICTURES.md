@@ -67,8 +67,13 @@ read; in doubt the finding is asked for a picture.
   are one class) and the texts and assets name no different host, path or parameter. Where the name says only the kind
   ("Reflected XSS"), and when the report is forced, the summary must be equal too. Anything else is another finding, or
   goes to the check for duplicates as before.
-- A repeat does not change the texts or the severity of the stored finding.
-- An agent can leave a finding without its picture. Then "No picture yet" stays, and a person decides.
+- A repeat does not change the texts of the stored finding. Its severity changes only as in "Raising it later".
+- **The agent is reminded once** (`agent/finding_reminder.go`). When a worker or the planner wants to end its run and
+  findings of this run still have neither a picture nor a reason, it gets one more turn with their list and what to do for
+  each. The turn belongs to the same run and its budget. There is no second reminder and nothing is held back. There is none
+  when the run was stopped or paused, or its budget, or that of the task, is used. What is still open then keeps "No picture
+  yet", and a person decides. The list is in memory: after a pause or a restart only findings that were reported, or reported
+  again, since then are on it. The chat of a person and subagents get no reminder.
 - When the database cannot answer, nothing is asked. Steps that a person wrote are not asked about. A saved reason
   stays when an agent replaces the steps without one.
 - Findings from before are not changed. They show "No picture yet" where it applies, because the page works that out
@@ -101,12 +106,23 @@ and the finding page say how to raise it.
 **Chains.** A chain rests on XSS when its class, name, summary or steps say so, or a finding that it names is one. Its limit
 is the highest severity of the findings that it names by number and that are not such an XSS, at least Medium. So a chain
 with a proven High SQL injection stays High. "No XSS needed" does not make a chain rest on XSS. When every XSS that it names was seen running, or the chain has such a
-picture itself, there is no limit. Dismissed findings do not count.
+picture itself, there is no limit. Dismissed findings do not count. A chain that it names and that was lowered itself
+counts as such an XSS.
 
-**Raising it later.** The order matters: an XSS that is reported before its picture is stored as Medium and stays so, also when
-the picture then shows that the script runs. `report_finding` tells the agent to take the picture first. An agent cannot change the severity of a stored finding, before or after this rule. It can add
-a picture with `capture_evidence` and the `finding_id`; the finding page then says that the script runs, and a person sets
-the severity. What a person sets is never changed by this rule.
+**Raising it later.** An agent cannot set the severity of a stored finding. The system gives back what was first reported
+(`agent/finding_severity_raise.go`) when all of this is true:
+- the system lowered it: the line "Severity check: reported as …" is still in the counterevidence;
+- no person set the severity or the CVSS vector since, and the finding is not dismissed;
+- the same finding now has a proof from the list above: by `capture_evidence` with its `finding_id`, by the same report
+  again with the picture or the callback, or by `update_finding_report` or a person with a step that names the picture.
+
+Then the line goes, a vector that was left out comes back, and "Execution check: severity raised from medium to high, as
+first reported: …" stands in the reason for the confidence and in the activity of the task. It is no new finding, so no
+new notification is sent, as when a person raises it. A chain that was lowered follows when it names its XSS by number and
+all of them were seen running; a chain that names none is left to a person.
+
+**A person decides for good.** Every severity or vector that a person sets, also the same one again ("Keep this severity" on
+the page), turns the line into "Severity check (a person decided since): …". After that no proof and no repeat changes it.
 
 **What is taken on trust:**
 - that the page belongs to the target (a page outside the scope has its own warning);

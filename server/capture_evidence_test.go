@@ -505,6 +505,16 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	if got := call(taskID, `{}`); !strings.Contains(got, `"script_ran":true`) && !strings.Contains(got, `"script_ran": true`) {
 		t.Fatal(got)
 	}
+	// With the id of a finding that was lowered, the proof gives its severity back.
+	live, _ := s.m.Task(strconv.FormatInt(taskID, 10))
+	xss, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: taskID, ExplorationID: live.ExpID, Worker: "test", VulnClass: "XSS", Name: "Reflected XSS", Summary: "s", Severity: "medium",
+		Counterevidence: db.SeverityLowered{Reported: "high", Stored: "medium"}.Text("nobody saw it")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(taskID, fmt.Sprintf(`{"finding_id":%d}`, xss.FindingID)); !strings.Contains(got, "severity high, was medium") || mustFinding(t, s, xss.FindingID).Severity != "high" {
+		t.Fatal(got)
+	}
 	if got := mustFinding(t, s, f.FindingID); got.VerificationStatus == "verified" {
 		t.Fatal("a picture verified the finding")
 	}

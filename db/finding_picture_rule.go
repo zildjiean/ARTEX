@@ -56,24 +56,28 @@ type NamedFinding struct {
 	Executed bool
 	// Dismissed: a person or the check of its report says that it is none, or a repeat.
 	Dismissed bool
+	// Lowered: the XSS rule lowered it, also when a person decided since.
+	Lowered bool
 }
 
 // NamedFindings returns the findings of the task among ids.
 func (d *DB) NamedFindings(ctx context.Context, taskID int64, ids []int64) ([]NamedFinding, error) {
 	return queryListContext(ctx, d, func(rows *sql.Rows) (f NamedFinding, err error) {
-		err = rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Summary, &f.Severity, &f.Executed, &f.Dismissed)
+		err = rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Summary, &f.Severity, &f.Executed, &f.Dismissed, &f.Lowered)
 		return f, err
 	}, `SELECT f.id,COALESCE(f.vulnclass,''),COALESCE(f.name,''),COALESCE(f.summary,''),COALESCE(f.severity,''),
   starts_with(COALESCE(f.confidence_rationale,''),$3) OR strpos(COALESCE(f.confidence_rationale,''),E'\n'||$3)>0
   OR EXISTS(SELECT 1 FROM xfinit_finding_pictures p WHERE p.finding_id=f.id AND p.source=$4 AND p.warnings ? $5),
-  COALESCE(f.status,'') IN ('false_positive','ignored','duplicate') OR COALESCE(f.verification_status,'')='false_positive'
-FROM findings f WHERE f.task_id=$1 AND (f.id=ANY($2::bigint[]) OR f.node_id=ANY($2::bigint[])) ORDER BY f.id`, taskID, ids, ExecutionRemark, PictureByServer, PictureScriptRan)
+  COALESCE(f.status,'') IN ('false_positive','ignored','duplicate') OR COALESCE(f.verification_status,'')='false_positive',
+  strpos(E'\n'||COALESCE(f.counterevidence,''),E'\n'||$6)>0 OR strpos(E'\n'||COALESCE(f.counterevidence,''),E'\n'||$7)>0
+FROM findings f WHERE f.task_id=$1 AND (f.id=ANY($2::bigint[]) OR f.node_id=ANY($2::bigint[])) ORDER BY f.id`, taskID, ids, ExecutionRemark, PictureByServer, PictureScriptRan, SeverityRemark, severityDecided)
 }
 
 // ReportedFinding is a stored finding as far as a report that repeats it is compared with it.
 type ReportedFinding struct {
 	ID, NodeID                         int64
 	VulnClass, Name, Summary, Evidence string
+	Counterevidence                    string
 	AssetIDs                           []int64
 }
 
@@ -81,11 +85,11 @@ type ReportedFinding struct {
 func (d *DB) ReportedFindings(ctx context.Context, taskID int64) ([]ReportedFinding, error) {
 	return queryListContext(ctx, d, func(rows *sql.Rows) (f ReportedFinding, err error) {
 		var assets []byte
-		if err = rows.Scan(&f.ID, &f.NodeID, &f.VulnClass, &f.Name, &f.Summary, &f.Evidence, &assets); err != nil {
+		if err = rows.Scan(&f.ID, &f.NodeID, &f.VulnClass, &f.Name, &f.Summary, &f.Evidence, &f.Counterevidence, &assets); err != nil {
 			return f, err
 		}
 		return f, json.Unmarshal(assets, &f.AssetIDs)
-	}, `SELECT id,node_id,COALESCE(vulnclass,''),COALESCE(name,''),COALESCE(summary,''),COALESCE(evidence,''),COALESCE(asset_ids,'[]'::jsonb) FROM findings
+	}, `SELECT id,node_id,COALESCE(vulnclass,''),COALESCE(name,''),COALESCE(summary,''),COALESCE(evidence,''),COALESCE(counterevidence,''),COALESCE(asset_ids,'[]'::jsonb) FROM findings
 WHERE task_id=$1 AND node_id IS NOT NULL AND COALESCE(status,'') NOT IN ('false_positive','ignored','duplicate') AND COALESCE(verification_status,'')<>'false_positive'
 ORDER BY id DESC LIMIT 1000`, taskID)
 }

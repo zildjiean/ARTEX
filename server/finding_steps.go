@@ -117,6 +117,9 @@ func (s *Server) putFindingSteps(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
+	if f, err := s.m.pg.GetFinding(id); err == nil && f != nil && f.TaskID != nil {
+		agent.RaiseProven(r.Context(), s.m.pg, *f.TaskID) // a step can name a picture that proves it
+	}
 	s.getFindingSteps(w, r)
 }
 

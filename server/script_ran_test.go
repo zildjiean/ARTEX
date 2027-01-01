@@ -214,13 +214,6 @@ func TestFindingPageSaysWhyTheSeverityIsLower(t *testing.T) {
 	if got := get(); got.NoPictureReason != noPictureGiven {
 		t.Fatal(got.NoPictureReason)
 	}
-	// Later a picture shows it; the person raises the severity and is not overruled.
-	if _, err := s.evidenceStore().SavePicture(t.Context(), db.FindingPicture{FindingID: &xss.FindingID, TaskID: &task, Source: db.PictureByServer, Warnings: []string{db.PictureScriptRan}}, smallPNG(t, 9)); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(); got.SeverityLimit == nil || !got.SeverityLimit.ScriptRan {
-		t.Fatalf("%+v", got.SeverityLimit)
-	}
 	if w := req("PATCH", base, `{"severity":"high"}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
@@ -229,6 +222,16 @@ func TestFindingPageSaysWhyTheSeverityIsLower(t *testing.T) {
 	}
 	if got := get(); got.SeverityLimit != nil {
 		t.Fatalf("%+v", got.SeverityLimit)
+	}
+	// It is decided: a picture that proves it later changes nothing, also not at Medium.
+	if w := req("PATCH", base, `{"severity":"medium"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if _, err := s.evidenceStore().SavePicture(t.Context(), db.FindingPicture{FindingID: &xss.FindingID, TaskID: &task, Source: db.PictureByServer, Warnings: []string{db.PictureScriptRan}}, smallPNG(t, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if said := agent.RaiseProven(t.Context(), s.m.pg, task); len(said) != 0 || mustFinding(t, s, xss.FindingID).Severity != "medium" || get().SeverityLimit != nil {
+		t.Fatal(said)
 	}
 	// A finding without the remark, as every old one.
 	w := req("GET", fmt.Sprintf("/api/exploration/findings/%d/steps", f.FindingID), "")

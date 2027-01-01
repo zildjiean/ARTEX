@@ -412,7 +412,13 @@ func (s *Server) captureTool(b *sharedBrowser, ri agent.RunInfo, holder, label s
 				}
 				checks = append(checks, pictureWarningText[w])
 			}
-			return jsonResult(map[string]any{"picture_id": strconv.FormatInt(p.ID, 10), "url": p.URL, "title": p.Title, "http_status": p.HTTPStatus, "traffic_id": p.TrafficID, "script_ran": ran, "warnings": checks})
+			answer := map[string]any{"picture_id": strconv.FormatInt(p.ID, 10), "url": p.URL, "title": p.Title, "http_status": p.HTTPStatus, "traffic_id": p.TrafficID, "script_ran": ran, "warnings": checks}
+			if in.FindingID > 0 && ran {
+				if said := agent.RaiseProven(ctx, s.m.pg, ri.TaskID); len(said) > 0 {
+					answer["severity_check"] = strings.Join(said, " ")
+				}
+			}
+			return jsonResult(answer)
 		},
 	})
 }

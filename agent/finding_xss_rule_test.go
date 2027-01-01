@@ -200,4 +200,10 @@ func TestCallbackOfABrowserShowsThatAnXSSRan(t *testing.T) {
 		t.Fatal(f.ConfidenceRationale)
 	}
 	r.severity(r.call("attack_chain", "Takeover chain", fmt.Sprintf("the XSS of finding %d", f.ID), step(map[string]any{"no_picture": reason})), "high")
+	// The callback comes with the repeat of a report.
+	id, _ := r.stored(r.call("XSS", "Blind XSS in the order form", "", refs("silent")))
+	r.repeated(r.call("XSS", "Blind XSS in the order form", "", refs("called")), id)
+	if f := r.now(id); f.Severity != "high" || !strings.Contains(f.ConfidenceRationale, "a browser called back") {
+		t.Fatal(f.Severity, f.ConfidenceRationale)
+	}
 }

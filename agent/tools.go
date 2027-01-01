@@ -158,6 +158,7 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 type ToolSet struct {
 	planningOutcome planningOutcome
 	findingRecorder FindingRecorder
+	openPictures    openPictures // findings of this run without a picture or a reason
 	// triage, if set, is an advisory decision-model client used for closed-list
 	// judgements (currently the duplicate check in report_finding). nil = the
 	// judgement is left to the main model, exactly as before. See agent/triage.go.
@@ -3144,7 +3145,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if linked == nil {
 			// Also when forced: the answer about a missing picture asks for a repeat.
-			if dup, repeats = t.unfinishedReport(ctx, input, a.ForceRegister); !repeats && !a.ForceRegister {
+			if dup, repeats = t.unfinishedReport(ctx, input, a.ForceRegister, xss.execution); !repeats && !a.ForceRegister {
 				dup, repeats = t.fingerprintDuplicate(ctx, input)
 			}
 		}
@@ -3174,6 +3175,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			t.bindDuplicateTrafficForFinding(ctx, res, linked.FindingID, input, refs, impact.doubt, decoyDoubt, nil)
 			t.pictureForDuplicate(ctx, res, linked.FindingID, nil) // its steps are saved above
+			t.proofForDuplicate(ctx, res, linked.FindingID, xss.execution, a.Steps)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked.FindingID, linked.NodeID, raw)), nil
 		} else if repeats {
@@ -3217,6 +3219,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			t.pictureForDuplicate(ctx, res, dup.FindingID, a.Steps)
+			t.proofForDuplicate(ctx, res, dup.FindingID, xss.execution, a.Steps)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s) — not registered again\n%s", dup.FindingID, dup.NodeID, matched, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
@@ -3251,6 +3254,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
 			t.pictureForDuplicate(ctx, res, ans.DuplicateOf, a.Steps)
+			t.proofForDuplicate(ctx, res, ans.DuplicateOf, xss.execution, a.Steps)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
@@ -3322,7 +3326,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		result.DecoyCheck = decoyDoubt
 		result.AssetCheck = assets.note + assets.advice
 		result.Repair = repair
-		result.PictureCheck = pictures.Missing(recorded.FindingID, reportAgain)
+		if result.PictureCheck = pictures.Missing(recorded.FindingID, reportAgain); result.PictureCheck != "" {
+			t.openPictures.add(recorded.FindingID)
+		}
 		result.SeverityCheck = xss.note
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil

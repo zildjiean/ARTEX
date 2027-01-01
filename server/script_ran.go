@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -305,21 +304,18 @@ WHERE instr(e.url,?)>0 OR instr(CAST(b.req_body AS TEXT),?)>0 OR instr(CAST(b.re
 
 // --- what the finding page says ---
 
-// severityLimitRe reads the line that the server wrote when it lowered an XSS.
-var severityLimitRe = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(agent.SeverityRemark) + `reported as (high|critical), stored as (\w+)`)
-
 // severityLimitDTO says on the finding page why the severity is lower than reported.
 type severityLimitDTO struct {
 	Reported   string `json:"reported"`
-	ScriptRan  bool   `json:"script_ran"`  // a picture shows it by now: a person can raise the severity
+	ScriptRan  bool   `json:"script_ran"`  // a picture shows it, and the severity was not raised: a person can
 	BrowserOff bool   `json:"browser_off"` // the task cannot show it in the browser
 }
 
 // severityLimit is nil once a person changed the severity.
 func severityLimit(f *db.DBFinding, pictures []db.FindingPicture, browserOff bool) *severityLimitDTO {
-	m := severityLimitRe.FindStringSubmatch(f.Counterevidence)
-	if m == nil || db.NormalizeSeverity(f.Severity) != m[2] {
+	l, ok := db.ReadSeverityLowered(f.Counterevidence)
+	if !ok || db.NormalizeSeverity(f.Severity) != l.Stored {
 		return nil
 	}
-	return &severityLimitDTO{m[1], slices.ContainsFunc(pictures, func(p db.FindingPicture) bool { return slices.Contains(p.Warnings, db.PictureScriptRan) }), browserOff}
+	return &severityLimitDTO{l.Reported, slices.ContainsFunc(pictures, func(p db.FindingPicture) bool { return slices.Contains(p.Warnings, db.PictureScriptRan) }), browserOff}
 }

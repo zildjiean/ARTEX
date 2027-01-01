@@ -347,6 +347,17 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             <InfoIcon />
             <AlertDescription className="text-foreground">
               {severityLimitText(steps.data.severity_limit)}
+              {/* The same severity again is a decision too: then a later proof does not raise it. */}
+              {!finding.inherited && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={patchFinding.isPending}
+                  onClick={() => change({ severity: finding.severity })}
+                >
+                  {t("Keep this severity")}
+                </Button>
+              )}
             </AlertDescription>
           </Alert>
         )}
