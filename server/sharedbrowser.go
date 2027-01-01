@@ -100,6 +100,8 @@ type sharedBrowserConfig struct {
 	Task func(taskID int64) (sharedBrowserTask, bool)
 	// CaptureTool gives a run capture_evidence along with the browser tools of b.
 	CaptureTool func(b *sharedBrowser, ri agent.RunInfo, holder, label string) actool.CoreTool
+	// CallWait is how long a call waits for the browser. 0: browserCallWait.
+	CallWait time.Duration
 	// Limits are the places and the memory limit of the pool (browserpool.go).
 	// Nil: one place, no memory limit.
 	Limits func() browserLimits
@@ -374,6 +376,12 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 	} else {
 		args = append(args, "--remote-debugging-pipe")
 	}
+	// Playwright's own launches pass these two too. Without them Chromium asks for
+	// https first and shows a warning instead of a target that only has http.
+	off := "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable"
+	if proxy != "" {
+		off += ",WebRtcHideLocalIpsWithMdns" // no mDNS socket; see the UDP flags below
+	}
 	args = append(args,
 		"--user-data-dir="+profileDir,
 		"--no-first-run",
@@ -384,9 +392,7 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--disable-component-update",
 		"--disable-sync",
 		"--disable-default-apps",
-		// Playwright's own launches pass these too. Without them Chromium asks for
-		// https first and shows a warning instead of a target that only has http.
-		"--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
+		off,
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -401,8 +407,9 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args,
 			"--proxy-server="+proxy,
 			"--proxy-bypass-list=<-loopback>",
-			// WebRTC sends UDP past a proxy, to any address a page names.
+			// Chromium's direct UDP is switched off in the shared browser.
 			"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
 		)
 	}
 	if caSPKI != "" {
@@ -1417,24 +1424,36 @@ func normalizeBrowserURL(in string) string {
 // ---------- agent arbitration ----------
 
 // AgentGate decides whether an agent run (holder) may call a browser tool now.
-// It returns "" to allow, or the refusal text the model sees.
+// It returns "" to allow, or the refusal text the model sees. MayCall waits as well.
 func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool string) string {
+	refusal, _ := b.agentGate(ctx, holder, label, tool)
+	return refusal
+}
+
+// agentGate also reports whether somebody else has the browser now, which passes.
+func (b *sharedBrowser) agentGate(ctx context.Context, holder, label, tool string) (refusal string, busy bool) {
 	b.mu.Lock()
 	running := b.conn != nil
 	if !running {
 		b.mu.Unlock()
-		return ""
+		return "", false
 	}
 	now := b.now()
 	if b.operatorActiveLocked(now) {
+		from := b.operatorFrom
 		b.mu.Unlock()
-		return "The human operator has taken over the shared browser and is using it now (for example to solve a CAPTCHA or sign in). " +
-			"Do not retry browser tools in a loop: continue with work that does not need the browser, or call ask_operator to ask them to hand the browser back when they are done."
+		return browserBusyText("The human operator has taken over the shared browser and is using it (for example to solve a CAPTCHA or sign in)", from, now,
+			"Go on with other work that does not need the browser and come back later. Call ask_operator to ask for the browser only when nothing else is left to do."), true
 	}
 	if b.lease.holder != holder && b.lease.activeLocked(now) {
-		other := b.lease.label
+		other, from := b.lease.label, b.lease.since
+		free := fmt.Sprintf("it is free when that run ends, or %d seconds after its last browser call.", int(sharedBrowserLeaseIdle/time.Second))
+		if now.Before(b.lease.hold) {
+			free = "that run waits for an answer of the operator and needs the page as it is."
+		}
 		b.mu.Unlock()
-		return fmt.Sprintf("The shared browser is in use by another agent run (%s). Continue with work that does not need the browser and try again in a minute or two; do not loop on this call.", other)
+		return browserBusyText(fmt.Sprintf("The shared browser is in use by another agent run of this task (%s)", other), from, now,
+			"Go on with other work that does not need the browser and come back later: "+free), true
 	}
 	since := now
 	if b.lease.holder == holder && !b.lease.since.IsZero() {
@@ -1445,22 +1464,22 @@ func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool strin
 	b.mu.Unlock()
 
 	if browserToolIsReadOnly(tool) {
-		return ""
+		return "", false
 	}
 	kind, url, since := b.captchaFor(ctx)
 	if kind == "" {
-		return ""
+		return "", false
 	}
 	b.mu.Lock()
 	acked := b.acks[holder]
 	b.mu.Unlock()
 	if !acked.IsZero() && acked.After(since) {
-		return "" // the operator was asked after the check appeared
+		return "", false // the operator was asked after the check appeared
 	}
 	return fmt.Sprintf("A human check (%s) is on the page %s. Do not try to solve, click through or bypass it. "+
 		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function → Browser), then reply 'done'\" "+
 		"and attach a browser screenshot. The operator completes it in the same browser you are driving; after their reply, take a new snapshot and continue. "+
-		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind)
+		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind), false
 }
 
 // AgentDone releases the lease of a finished agent run.

@@ -359,11 +359,8 @@ func (s *Server) captureTool(b *sharedBrowser, ri agent.RunInfo, holder, label s
 					return actool.Errorf("invalid input: " + err.Error()), nil
 				}
 			}
-			if refusal := b.TaskGate(ctx, ri.TaskID); refusal != "" {
-				return actool.Errorf(refusal), nil
-			}
 			// Reading only: a CAPTCHA page may be taken too, with a warning.
-			if refusal := b.AgentGate(ctx, holder, label, "browser_take_screenshot"); refusal != "" {
+			if refusal := b.MayCall(ctx, ri.TaskID, holder, label, "browser_take_screenshot"); refusal != "" {
 				return actool.Errorf(refusal), nil
 			}
 			p, err := s.captureForTask(ctx, b, ri.TaskID, in.FindingID, strings.TrimSpace(in.URL), in.Role)

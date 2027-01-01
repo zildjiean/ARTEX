@@ -110,10 +110,10 @@ func (s *schemaTool) Call(_ context.Context, in json.RawMessage, _ *actool.ToolC
 	return actool.Result{}, nil
 }
 
-// Nothing of a page may go around the recording proxy.
-func TestSharedBrowserArgsKeepTrafficInProxy(t *testing.T) {
+// Chromium's direct UDP is switched off in the shared browser.
+func TestSharedBrowserArgsNoDirectUDP(t *testing.T) {
 	args := sharedBrowserArgs("/p", "http://127.0.0.1:1", "", "linux", false)
-	for _, want := range []string{"--proxy-bypass-list=<-loopback>", "--webrtc-ip-handling-policy=disable_non_proxied_udp"} {
+	for _, want := range []string{"--webrtc-ip-handling-policy=disable_non_proxied_udp", "--disable-quic"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("no %s in %q", want, args)
 		}

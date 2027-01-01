@@ -23,7 +23,7 @@ func TestPoolChromiumActsInsideScope(t *testing.T) {
 	w := newPoolWorld(t)
 	const shop, evil, blocked = "http://shop.example.com", "evil.example.com", "blocked.example.com"
 
-	// Somebody else on this machine, whom a browser past its proxy would reach.
+	// Somebody else on this machine, whom only a direct connection reaches.
 	var direct atomic.Int64
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -40,22 +40,6 @@ func TestPoolChromiumActsInsideScope(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer udp.Close()
-	var datagrams atomic.Int64
-	go func() {
-		buf := make([]byte, 2048)
-		for {
-			if _, _, err := udp.ReadFrom(buf); err != nil {
-				return
-			}
-			datagrams.Add(1)
-		}
-	}()
-
 	page := func(body string) func(http.ResponseWriter, *http.Request) {
 		return func(rw http.ResponseWriter, _ *http.Request) {
 			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -100,9 +84,6 @@ const f=document.createElement('iframe');f.src='http://%[1]s/frame';document.bod
 		}
 	}
 	w.more["/file"] = page(`<a href="file:///etc/passwd">Go</a>`)
-	w.more["/call"] = page(say + fmt.Sprintf(`<button onclick="const c=new RTCPeerConnection({iceServers:[{urls:'stun:%s'}]});
-c.createDataChannel('x');c.onicegatheringstatechange=()=>c.iceGatheringState=='complete'&&say('gathered');
-c.createOffer().then(x=>c.setLocalDescription(x))">Go</button>`, udp.LocalAddr()))
 
 	p, _ := w.pool(t, 2, nil)
 	r := w.run(t, p, w.task(t, "shop", []string{blocked}, "shop.example.com", blocked), 1)
@@ -195,16 +176,28 @@ c.createOffer().then(x=>c.setLocalDescription(x))">Go</button>`, udp.LocalAddr()
 			t.Error("no redirect was tried")
 		}
 		if n := direct.Load(); n > 0 {
-			t.Errorf("%d connections went past the proxy", n)
+			t.Errorf("%d direct connections", n)
 		}
 	})
+}
 
-	t.Run("no datagrams", func(t *testing.T) {
-		r.open(shop + "/call")
-		do("browser_click", map[string]any{"target": "button"})
-		r.reads("gathered;") // it is done with every address it could try
-		if n := datagrams.Load(); n > 0 {
-			t.Errorf("%d datagrams went past the proxy", n)
-		}
-	})
+// Two runs of one task: the second waits for the browser, gets it when the first one
+// ends, and the first one can come back to it in the same way.
+func TestPoolChromiumRunsTakeTurns(t *testing.T) {
+	w := newPoolWorld(t)
+	p, _ := w.pool(t, 2, func(c *sharedBrowserConfig) { c.CallWait = 2 * time.Second })
+	id := w.task(t, "shop", nil, "shop.example.com")
+	one, two := w.run(t, p, id, 1), w.run(t, p, id, 2)
+	one.open("http://shop.example.com/")
+	out, bad := two.call("browser_snapshot", nil)
+	if !bad || !strings.Contains(out, "in use by another agent run") || !strings.Contains(out, "for less than a minute now") {
+		t.Errorf("the second run: %s", out)
+	}
+	two.b.cfg.CallWait = 20 * time.Second
+	time.AfterFunc(time.Second, func() { one.b.AgentDone(one.holder) })
+	two.open("http://shop.example.com/")
+	two.reads("welcome to shop.example.com")
+	time.AfterFunc(time.Second, func() { two.b.AgentDone(two.holder) })
+	one.open("http://shop.example.com/") // its connection was closed meanwhile
+	one.reads("welcome to shop.example.com")
 }

@@ -53,6 +53,23 @@ queue, no memory limit. It is the way back without another image.
 More than one needs a server that runs as root on Linux, as the image does: each browser gets a system user of
 its own. Anywhere else there is one browser, and the page says why.
 
+### All numbers
+
+The rules are below. What is not a setting is a constant in the file named here.
+
+| What | Number | Where |
+|---|---|---|
+| Browsers at the same time | 3 (1 to 10) | setting |
+| Memory of the host to keep free | 2048 MB (0 = no limit) | setting |
+| Memory of one browser with heavy pages | about 1 GB, 3 browsers 3.1 GB at most, 5 browsers 4.4 GB | measured, see "Memory" |
+| A run keeps the browser after its last call | 90 seconds | `server/sharedbrowser.go` |
+| A call waits for the browser of its task | 30 seconds | `server/sharedbrowser_wait.go` |
+| "Take over" ends without input; a run that asked the operator keeps the page | 15 minutes | `-shared-browser-lock-timeout` |
+| A free place is kept for the task that waits longest | 5 minutes, then 10, 20, 40 | `server/browserpool.go` |
+| A task gets new runs while others wait | 20 minutes | `server/browserpool.go` |
+| An unused browser closes | after 10 minutes | `server/browserpool.go` |
+| A crashed browser starts again | 3 times in 10 minutes | `server/browserpool.go` |
+
 ### Who gets one
 
 - A task has its browser while one of its runs drives it, for 90 seconds after the last browser call or after a
@@ -97,7 +114,9 @@ common executor user, as before; they cannot reach a browser of the pool, but ea
 
 ## Several runs of one task
 
-One run at a time drives the browser of a task; the others are told to go on without it. They share one sign-in,
+One run at a time drives the browser of a task. A call of another run waits up to 30 seconds for it, without an
+order among those that wait; then it is told who has the browser and for how long, and to come back later. That
+does not count as a failure loop. The runs share one sign-in,
 and two runs would type into each other's pages. What it would need, and is not built:
 
 - a tab group per run, and a CDP proxy that shows a run only its own tabs (`Target.*` events and sessions filtered
@@ -128,7 +147,8 @@ The page shows the memory of each Chromium without its MCP process.
 `server/browserpool_test.go` covers queue, limits, crash and settings without a browser and runs in CI.
 `server/browserpool_chromium_linux_test.go` opens real browsers for three tasks on invented sites and looks for ways
 from one into another. It needs root, a database, `playwright-mcp` and Chromium, so it is skipped in CI, and so is
-`server/sharedbrowser_input_chromium_linux_test.go` (the tools work, and no way out of the scope). Run them in the image:
+`server/sharedbrowser_input_chromium_linux_test.go` (the tools work, pages stay in the scope, runs take
+turns) and `server/sharedbrowser_udp_chromium_linux_test.go`. Run them in the image:
 
 ```
 go test -race -c -o server.test ./server
@@ -144,8 +164,10 @@ With `ARTEX_SANDBOX=required` two things keep a browser in the scope of its task
   in `browserPageTools` (`server/sharedbrowser_input.go`). An element written as an address, every `url`, and every
   tool that is not in the list are checked as before. Look at the list when Playwright MCP is updated.
 - Where a click, a form, a redirect or a script of the page **leads to** is decided by the recording proxy of the
-  task, for each connection. WebRTC would send UDP past it, so the browser starts with
-  `--webrtc-ip-handling-policy=disable_non_proxied_udp`: a site that needs UDP for calls does not get it here.
+  task, for each connection.
+
+Chromium's direct UDP is switched off in the shared browser (WebRTC, QUIC, mDNS), and it asks no DNS server itself.
+A site that needs UDP for calls does not get it here.
 
 The schema that agents see has no file names, which are always refused, and nothing is required that has a default.
 

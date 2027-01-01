@@ -302,10 +302,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		}
 	}
 	if t.b != nil {
-		if refusal := t.b.TaskGate(ctx, t.task); refusal != "" {
-			return actool.Errorf(refusal), nil
-		}
-		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
+		if refusal := t.b.MayCall(ctx, t.task, t.holder, t.label, t.Name()); refusal != "" {
 			return actool.Errorf(refusal), nil
 		}
 	}
