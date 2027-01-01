@@ -333,22 +333,6 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 		slog.Info("[triage] skip: no existing findings", "nodes", 0)
 		return DuplicateAnswer{}, false
 	}
-	// Findings from independently created tasks on the same assets are NOT in the
-	// own-task pool (task_relations only links spawned tasks), yet they are exactly
-	// the duplicates a human would merge. The candidate's own asset ids are the join.
-	if len(in.AssetIDs) > 0 {
-		if cross, err := t.ts.FindingsSharingAssets(in.AssetIDs, t.taskID, triageMaxExisting); err == nil {
-			seen := make(map[int64]bool, len(nodes))
-			for _, n := range nodes {
-				seen[n.ID] = true
-			}
-			for _, n := range cross {
-				if n != nil && !seen[n.ID] {
-					nodes = append(nodes, n)
-				}
-			}
-		}
-	}
 	// FindingID lives in the findings table, not on the node: without this the
 	// candidate list is built from nodes whose FindingID is still 0 and every
 	// entry is dropped (observed live: "nodes=6, no usable existing findings").
@@ -433,8 +417,7 @@ func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandid
 // triageRelevant ranks candidate findings for the question and keeps the best cap.
 //
 // Ranking, strongest first: the same vulnerability class, an overlapping endpoint,
-// membership in another task that shares an asset (those nodes arrive pre-filtered
-// by asset, which is itself a signal), then newest. A flat "newest N" is arbitrary
+// membership in a direct source task, then newest. A flat "newest N" is arbitrary
 // and drops the true partner on a wide graph; relevance keeps what the question is
 // about. Falls back to the newest cap when nothing scores, so behaviour without
 // assets (or on a first finding) is unchanged.
@@ -464,7 +447,7 @@ func triageRelevant(nodes []*db.Node, in db.RecordFindingInput, cap int) []*db.N
 			}
 		}
 		if n.Inherited {
-			s++ // another task on a shared asset: already a signal, not noise
+			s++ // a direct source task
 		}
 		ranked = append(ranked, scored{n, s})
 	}
