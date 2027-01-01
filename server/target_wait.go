@@ -426,8 +426,8 @@ type targetRefusal struct {
 	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_confirm | target_changed
 	Reasons []string  `json:"reasons,omitempty"`
 	Target  string    `json:"target,omitempty"`
-	Rule    *blockHit `json:"rule,omitempty"`        // with target_blocked
-	Lines   []string  `json:"lines,omitempty"`       // with target_confirm: the lines of the text to compare the target with
+	Rule    *blockHit `json:"rule,omitempty"`  // with target_blocked
+	Lines   []string  `json:"lines,omitempty"` // with target_confirm: the lines of the text to compare the target with
 	More    int       `json:"more_lines,omitempty"`
 	Shown   string    `json:"target_shown,omitempty"` // to send with the confirmation
 	Message string    `json:"error"`
