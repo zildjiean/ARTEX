@@ -352,6 +352,7 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		slog.Warn("[dedup] fingerprint lookup skipped: load finding metadata failed", "err", err)
 		return findingFingerprintMatch{}, false
 	}
+	pathOnly := onlyPathKnown(in)
 	// Check newest first for deterministic match selection.
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].ID > nodes[j].ID })
 	for _, n := range nodes {
@@ -390,6 +391,9 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		if candDropped != "" && candDropped == droppedAssetFingerprint(existing) {
 			candFP = candDropped
 		} else if existingFP := FindingFingerprint(existing); existingFP == "" || existingFP != candFP {
+			continue
+		}
+		if pathOnly && nameDifferentThings(in, existing) {
 			continue
 		}
 		if len(in.DroppedAssetIDs)+len(existing.DroppedAssetIDs) > 0 {
