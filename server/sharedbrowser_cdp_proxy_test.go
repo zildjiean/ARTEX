@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/gorilla/websocket"
 )
 
@@ -141,12 +142,24 @@ func TestSharedBrowserCDPEventAuthorization(t *testing.T) {
 		`{"method":"Runtime.consoleAPICalled"}`,
 		`{"method":"Target.attachedToTarget","params":{"sessionId":"panel"}}`,
 		`{"method":"Page.loadEventFired","sessionId":"panel"}`,
+		`{"method":"Page.fileChooserOpened","sessionId":"own","params":{"mode":"selectSingle"}}`,
 		`{"method":"Page.loadEventFired","sessionId":"own"}`,
 	} {
 		b.conn.broadcastRawEvent([]byte(event))
 	}
 	if err := ws.ReadJSON(&msg); err != nil || msg.Method != "Page.loadEventFired" {
 		t.Fatalf("expected only the assigned session's load event, got %s (%v)", msg.Method, err)
+	}
+	// The file chooser is told with the next answer of a tool, once and to its run only.
+	if b.askedForFile("two") {
+		t.Error("another run is told of the file chooser")
+	}
+	tool := &sharedBrowserTool{CoreTool: &schemaTool{CoreTool: actool.Build(actool.Spec{Name: "browser_click"})}, b: b, holder: "one"}
+	for i := range 2 {
+		res, err := tool.Call(t.Context(), json.RawMessage(`{}`), nil)
+		if err != nil || res.IsError || len(res.Content) != 1-i {
+			t.Errorf("call %d after the file chooser: %+v, %v", i+1, res, err)
+		}
 	}
 	b.conn.broadcastRawEvent([]byte(`{"sessionId":"browser","method":"Target.attachedToTarget","params":{"sessionId":"auto"}}`))
 	b.conn.broadcastRawEvent([]byte(`{"sessionId":"auto","method":"Runtime.executionContextCreated"}`))
@@ -176,4 +189,61 @@ func TestSharedBrowserCDPConcurrentShutdown(t *testing.T) {
 	wg.Go(func() { b.conn.broadcastRawEvent([]byte(`{"method":"Page.screencastFrame"}`)) })
 	wg.Wait()
 	requireProxyClosed(t, ws)
+}
+
+// Chromium answers a click that opened a dialog only after the dialog was answered, which
+// is a later command of the same client.
+func TestSharedBrowserCDPReplyNeedsLaterCommand(t *testing.T) {
+	t.Parallel()
+	b, ep, _ := proxyTestEndpoint(t)
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	peer := newPipeCDPTransport(respW, reqR)
+	b.mu.Lock()
+	b.conn = newPipeCDP(reqW, respR, nil)
+	b.mu.Unlock()
+	defer b.conn.Close()
+	defer peer.Close()
+	go func() {
+		var click *cdpMessage
+		answer := func(c *cdpMessage, result string) {
+			reply, _ := json.Marshal(cdpMessage{ID: c.ID, SessionID: c.SessionID, Result: json.RawMessage(result)})
+			_ = peer.WriteMessage(reply)
+		}
+		for {
+			raw, err := peer.ReadMessage()
+			var command cdpMessage
+			if err != nil || json.Unmarshal(raw, &command) != nil {
+				return
+			}
+			switch command.Method {
+			case "Target.attachToBrowserTarget":
+				answer(&command, `{"sessionId":"browser"}`)
+			case "Input.dispatchMouseEvent":
+				click = &command
+			case "Page.handleJavaScriptDialog":
+				answer(&command, `{}`)
+				if click != nil { // else the order was lost
+					answer(click, `{}`)
+				}
+			}
+		}
+	}()
+	ws := openProxyWS(t, ep, nil)
+	for i, method := range []string{"Input.dispatchMouseEvent", "Page.handleJavaScriptDialog"} {
+		if err := ws.WriteJSON(map[string]any{"id": i + 1, "method": method}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[int64]bool{}
+	for range 2 {
+		var msg cdpMessage
+		if err := ws.ReadJSON(&msg); err != nil {
+			t.Fatalf("answered so far: %v, then %v", got, err)
+		}
+		got[msg.ID] = true
+	}
+	if !got[1] || !got[2] {
+		t.Fatalf("answered: %v", got)
+	}
 }

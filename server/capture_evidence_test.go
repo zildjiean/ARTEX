@@ -440,20 +440,24 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	s, f, _ := trafficEvidenceServer(t)
 	taskID := findingTaskID(t, s, f.FindingID)
 	const second = int64(1 << 40)
-	b.cfg.Task = func(id int64) (sharedBrowserTask, bool) {
-		return sharedBrowserTask{Name: fmt.Sprint("task ", id), On: true, Running: true}, id == taskID || id == second
+	// The open browser becomes the one of the first task; the second has none.
+	p := testPool(t, 1, nil, nil, taskID, second)
+	s.browser = p
+	pl, _, err := p.take(t.Context(), taskID, taskProfileScope(taskID), false)
+	if err != nil || pl == nil {
+		t.Fatal("the free browser was refused", err)
 	}
-	s.browser = b
 	open(t, "/orders/2")
-	b.mu.Lock()
-	b.profileScope = taskProfileScope(taskID)
-	b.mu.Unlock()
-	if !b.TakeTurn(taskID) {
-		t.Fatal("the free browser was refused")
+	pl.b = b
+	b.pool, b.scope = p, taskProfileScope(taskID)
+	p.started(pl, nil)
+	t.Cleanup(func() { b.pool, b.scope = nil, "" })
+	if other, reason, _ := p.take(t.Context(), second, taskProfileScope(second), false); other != nil || reason != browserWaitBusy {
+		t.Fatalf("a second browser with one place: %v %q", other, reason)
 	}
 	call := func(id int64, input string) string {
 		t.Helper()
-		res, err := s.captureTool(agent.RunInfo{TaskID: id}, fmt.Sprintf("t%d/x", id), "test").Call(t.Context(), json.RawMessage(input), nil)
+		res, err := s.captureTool(b, agent.RunInfo{TaskID: id}, fmt.Sprintf("t%d/x", id), "test").Call(t.Context(), json.RawMessage(input), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

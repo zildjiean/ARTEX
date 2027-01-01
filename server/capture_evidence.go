@@ -372,7 +372,7 @@ func screenshot(ctx context.Context, conn *cdpConn, sid string, width, height fl
 }
 
 // captureTool is given to a run together with the tools of the shared browser.
-func (s *Server) captureTool(ri agent.RunInfo, holder, label string) actool.CoreTool {
+func (s *Server) captureTool(b *sharedBrowser, ri agent.RunInfo, holder, label string) actool.CoreTool {
 	prop := func(kind, text string) map[string]any { return map[string]any{"type": kind, "description": text} }
 	return actool.Build(actool.Spec{
 		Name: captureEvidenceTool,
@@ -395,14 +395,11 @@ func (s *Server) captureTool(ri agent.RunInfo, holder, label string) actool.Core
 					return actool.Errorf("invalid input: " + err.Error()), nil
 				}
 			}
-			if refusal := s.browser.TaskGate(ri.TaskID); refusal != "" {
-				return actool.Errorf(refusal), nil
-			}
 			// Reading only: a CAPTCHA page may be taken too, with a warning.
-			if refusal := s.browser.AgentGate(ctx, holder, label, "browser_take_screenshot"); refusal != "" {
+			if refusal := b.MayCall(ctx, ri.TaskID, holder, label, "browser_take_screenshot"); refusal != "" {
 				return actool.Errorf(refusal), nil
 			}
-			p, err := s.captureForTask(ctx, ri.TaskID, in.FindingID, strings.TrimSpace(in.URL), in.Role)
+			p, err := s.captureForTask(ctx, b, ri.TaskID, in.FindingID, strings.TrimSpace(in.URL), in.Role)
 			if err != nil {
 				return actool.Errorf("no picture: " + err.Error()), nil
 			}
@@ -420,7 +417,7 @@ func (s *Server) captureTool(ri agent.RunInfo, holder, label string) actool.Core
 	})
 }
 
-func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wantURL, role string) (*db.FindingPicture, error) {
+func (s *Server) captureForTask(ctx context.Context, b *sharedBrowser, taskID, findingID int64, wantURL, role string) (*db.FindingPicture, error) {
 	store := s.evidenceStore()
 	p := db.FindingPicture{TaskID: &taskID, Source: db.PictureByServer, Role: role}
 	if findingID > 0 {
@@ -431,12 +428,12 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 	}
 	cctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	page, err := s.browser.Capture(cctx, wantURL)
+	page, err := b.Capture(cctx, wantURL)
 	if err != nil {
 		return nil, err
 	}
 	// The browser may have gone to another task while the page answered.
-	if refusal := s.browser.TaskGate(taskID); refusal != "" {
+	if refusal := b.TaskGate(ctx, taskID); refusal != "" {
 		return nil, errors.New(refusal)
 	}
 	p.URL, p.Title, p.HTTPStatus, p.Warnings = withoutUserinfo(page.URL), page.Title, page.Status, page.Warnings

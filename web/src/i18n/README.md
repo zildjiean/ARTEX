@@ -9,8 +9,9 @@ actions and literal command/API examples intact when adding translations.
 
 The registered locales are English (`en`), Turkish (`tr`), Spanish (`es`), French
 (`fr`), Indonesian (`id`), Brazilian Portuguese (`pt-BR`), Simplified Chinese
-(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`), Vietnamese (`vi`) and German
-(`de`). The Preferences language control renders
+(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`), Vietnamese (`vi`), German
+(`de`) and Thai (`th`, partial: the browser page, the task overview and the
+navigation). The Preferences language control renders
 `LOCALES` directly. A saved
 `artex.locale` browser preference takes priority over browser language detection;
 otherwise an exact language tag, then its base language, is matched. Chinese tags
@@ -32,6 +33,10 @@ Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
 checker covers every locale, checks literal call sites, requires matching keys
 including dynamic entries, and validates placeholders. Runtime tests exercise
 language detection, persistence, English fallback and prototype-safe lookups.
+
+A partial dictionary (`PARTIAL` in `index.ts`, `partial` in the checker) may leave
+texts out; they show in English. It is offered in Preferences but never chosen by
+the browser language.
 
 The initial Simplified Chinese dictionary reuses Chinese wording from this
 repository's parent of commit `e233c02` (the English translation migration), with

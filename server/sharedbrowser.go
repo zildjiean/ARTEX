@@ -98,8 +98,17 @@ type sharedBrowserConfig struct {
 	// Task tells whether a task may use the browser (sharedbrowser_tasks.go).
 	// Nil allows every run (tests).
 	Task func(taskID int64) (sharedBrowserTask, bool)
-	// CaptureTool gives a run capture_evidence along with the browser tools.
-	CaptureTool func(ri agent.RunInfo, holder, label string) actool.CoreTool
+	// CaptureTool gives a run capture_evidence along with the browser tools of b.
+	CaptureTool func(b *sharedBrowser, ri agent.RunInfo, holder, label string) actool.CoreTool
+	// CallWait is how long a call waits for the browser. 0: browserCallWait.
+	CallWait time.Duration
+	// Limits are the places and the memory limit of the pool (browserpool.go).
+	// Nil: one place, no memory limit.
+	Limits func() browserLimits
+	// FreeMemory is the free memory of the host in MB. Nil reads it from the system.
+	FreeMemory func() (int64, bool)
+	// sameUser lets a test run several browsers without a user id for each.
+	sameUser bool
 }
 
 // sbPage is one open tab as the server tracks it.
@@ -122,6 +131,7 @@ type sbCaptcha struct {
 type sbLease struct {
 	holder string
 	label  string
+	since  time.Time // the holder drives since then
 	last   time.Time
 	// hold keeps the lease for a run that asked the operator and is paused
 	// waiting for the reply, so no other run navigates away from the page.
@@ -147,9 +157,10 @@ type SharedBrowserStatus struct {
 	Captcha      *sbCaptcha `json:"captcha,omitempty"`
 	Width        int        `json:"width"`
 	Height       int        `json:"height"`
-	// Task has the browser; WaitingTasks asked for it meanwhile, longest first.
+	// Task has the browser; WaitingTasks wait for one, longest first.
 	Task         *SharedBrowserTaskRef  `json:"task,omitempty"`
 	WaitingTasks []SharedBrowserTaskRef `json:"waiting_tasks"`
+	browserPoolStatus
 	// MCPReady: the browser MCP server exists and is enabled. Only in GET status.
 	MCPReady bool `json:"mcp_ready"`
 	// Unguarded: no task gets a browser (sharedBrowserUnguarded).
@@ -190,12 +201,22 @@ type sharedBrowser struct {
 	subs     map[chan []byte]struct{}
 
 	operator      bool
-	operatorSince time.Time
+	operatorSince time.Time // last input of the operator
+	operatorFrom  time.Time // the operator holds control since then
+	lastUse       time.Time // last call of an agent or input of the operator
 	lease         sbLease
-	turn          sbTurn               // the task the browser was given to last
-	waits         map[int64]time.Time  // tasks that wait for it, since when
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
+	chooser       string               // holder whose page asked for a file since its last call
+
+	// Set by the pool before the first start and never changed (browserpool.go).
+	pool  *browserPool
+	scope string           // the only scope this browser ever has
+	id    *browserIdentity // its own user, home and temp folder; nil: those of the executor
+	gone  chan struct{}    // closed when the pool gave the place away
+	down  chan struct{}    // closed when the last Chromium and its children are gone; under mu
+
+	again func(context.Context) error // starts Chromium again as it was started last; under mu
 }
 
 func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBrowser {
@@ -207,6 +228,7 @@ func newSharedBrowser(parent context.Context, cfg sharedBrowserConfig) *sharedBr
 		subs:     map[chan []byte]struct{}{},
 		acks:     map[string]time.Time{},
 		captcha:  map[string]sbCaptcha{},
+		gone:     make(chan struct{}),
 	}
 }
 
@@ -344,6 +366,8 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 	var args []string
 	if !headed {
 		args = append(args, "--headless=new") // default: live view uses screencasts
+		// The image has no GPU. Without the search for one a page looks the same.
+		args = append(args, "--disable-gpu")
 	}
 	if goos == "windows" {
 		args = append(args,
@@ -352,6 +376,12 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		)
 	} else {
 		args = append(args, "--remote-debugging-pipe")
+	}
+	// Playwright's own launches pass these two too. Without them Chromium asks for
+	// https first and shows a warning instead of a target that only has http.
+	off := "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable"
+	if proxy != "" {
+		off += ",WebRtcHideLocalIpsWithMdns" // no mDNS socket; see the UDP flags below
 	}
 	args = append(args,
 		"--user-data-dir="+profileDir,
@@ -363,9 +393,7 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--disable-component-update",
 		"--disable-sync",
 		"--disable-default-apps",
-		// Playwright's own launches pass these too. Without them Chromium asks for
-		// https first and shows a warning instead of a target that only has http.
-		"--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
+		off,
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -380,6 +408,9 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args,
 			"--proxy-server="+proxy,
 			"--proxy-bypass-list=<-loopback>",
+			// Chromium's direct UDP is switched off in the shared browser.
+			"--webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--disable-quic",
 		)
 	}
 	if caSPKI != "" {
@@ -393,6 +424,9 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 // session), or restarts it when the scope, proxy, or capture CA pin changed.
 func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, holder string) error {
 	scope = sanitizeProfileScope(scope)
+	if b.scope != "" && scope != b.scope {
+		return fmt.Errorf("the browser of %s cannot run with the profile of %s", b.scope, scope)
+	}
 	if err := b.requireHeadedDisplay(); err != nil {
 		b.mu.Lock()
 		b.lastErr = err.Error()
@@ -454,6 +488,11 @@ func (b *sharedBrowser) Ensure(ctx context.Context, scope, proxy, caCertPath, ho
 // policy proxy is mandatory and missing taskID, factory, or proxy fails closed.
 func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath, holder, taskID string) error {
 	taskID = strings.TrimSpace(taskID)
+	b.mu.Lock()
+	b.again = func(ctx context.Context) error {
+		return b.EnsureTask(ctx, scope, proxy, caCertPath, holder, taskID)
+	}
+	b.mu.Unlock()
 	if agent.SandboxRequired() {
 		if taskID == "" || taskID == "0" {
 			return errors.New("task browser proxy: ARTEX_SANDBOX=required requires a task-scoped browser proxy")
@@ -502,6 +541,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 			_ = old.Close()
 		}
 		return nil
+	}
+	if b.id != nil && b.id.Priv.Enabled {
+		tp.OnlyUser(b.id.Priv.UID)
 	}
 	ensureCA := caCertPath
 	if !tp.Recording() {
@@ -585,6 +627,9 @@ func sharedBrowserProcessEnv(p ExecPrivilege, headed bool) []string {
 }
 
 func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string) error {
+	if b.parent.Err() != nil {
+		return errors.New("the server is stopping")
+	}
 	if err := b.requireHeadedDisplay(); err != nil {
 		return err
 	}
@@ -595,15 +640,21 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 			return err
 		}
 	}
-	profileDir, err := prepareSharedBrowserProfileDir(b.cfg.ProfileDir, scope, b.cfg.Priv)
+	priv := b.priv()
+	if err := b.id.takeProfile(b.cfg.ProfileDir, scope); err != nil {
+		return fmt.Errorf("browser profile: %w", err)
+	}
+	profileDir, err := prepareSharedBrowserProfileDir(b.cfg.ProfileDir, scope, priv)
 	if err != nil {
 		return fmt.Errorf("browser profile: %w", err)
 	}
 
 	args := sharedBrowserArgs(profileDir, proxy, caSPKI, runtime.GOOS, b.cfg.Headed)
 	cmd := exec.Command(exe, args...)
-	cmd.Env = sharedBrowserProcessEnv(b.cfg.Priv, b.cfg.Headed)
-	applyExecCredential(cmd, b.cfg.Priv) // after Env: runs as the executor, HOME in its home
+	cmd.Env = sharedBrowserProcessEnv(priv, b.cfg.Headed)
+	applyExecCredential(cmd, priv) // after Env: runs as the executor, HOME in its home
+	cmd.Env = append(cmd.Env, b.id.env()...)
+	ownProcessGroup(cmd)
 	cmd.Stdout = nil
 	stderr, _ := cmd.StderrPipe()
 	if stderr != nil {
@@ -612,8 +663,11 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 
 	conn, exited, err := b.startSharedBrowserCDP(ctx, cmd, profileDir)
 	if err != nil {
+		killProcessGroup(cmd)
+		b.id.leaveProfile(b.cfg.ProfileDir, scope)
 		return err
 	}
+	down := make(chan struct{})
 
 	b.mu.Lock()
 	b.cmd, b.conn, b.profileScope, b.proxy, b.caSPKI = cmd, conn, scope, proxy, caSPKI
@@ -621,13 +675,14 @@ func (b *sharedBrowser) launch(ctx context.Context, scope, proxy, caSPKI string)
 	b.sessions = map[string]string{}
 	b.captcha = map[string]sbCaptcha{}
 	b.viewed, b.castSess, b.pinned = "", "", false
+	b.down = down
 	b.mu.Unlock()
+	go b.watch(cmd, conn, exited, scope, down)
 
 	if _, err := conn.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		b.stopLocked()
 		return fmt.Errorf("watch browser tabs: %w", err)
 	}
-	go b.watch(cmd, conn, exited)
 	go b.captchaLoop(conn)
 	log.Printf("[browser] shared browser up (scope %s, profile %s, pipe=%v)", scope, profileDir, sharedBrowserUsesPipe)
 	return nil
@@ -675,7 +730,11 @@ func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 		}
 		// Chromium is chatty on stderr; keep the first lines for diagnosis only.
 		if line := browserLogLine(line); line != "" && n < 20 {
-			log.Printf("[browser] %s", line)
+			level := ""
+			if isBrowserGPUWarning(line) {
+				level = "WARN " // for the log page (parseLog)
+			}
+			log.Printf("%s[browser] %s", level, line)
 			n++
 		}
 	}
@@ -728,29 +787,56 @@ func waitDevToolsPort(ctx context.Context, profileDir string, exited <-chan stru
 	}
 }
 
+// browserCloseWait is how long a Chromium that was told to close has for it, before it
+// is killed. It writes its last cookies then. docker stop kills the panel after 10
+// seconds, and the browsers, side by side, have to be done well before that.
+const browserCloseWait = 5 * time.Second
+
+// closeInOrder tells Chromium to close and does not wait. One that hangs may not even
+// take the message.
+func closeInOrder(conn *cdpConn) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), browserCloseWait)
+		defer cancel()
+		_, _ = conn.Call(ctx, "", "Browser.close", nil)
+	}()
+}
+
 // watch clears the state when the browser exits or the connection drops; the next
-// agent browser call (Ensure) starts it again.
-func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct{}) {
+// agent browser call (Ensure) starts it again. down is closed once no process of it
+// is left and the profile is locked.
+func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct{}, scope string, down chan<- struct{}) {
 	select {
 	case <-exited:
 	case <-conn.Done():
 	case <-b.parent.Done():
+		closeInOrder(conn)
+	}
+	select { // a browser that was told to close writes its cookies first
+	case <-exited:
+	case <-time.After(browserCloseWait):
 	}
 	conn.Close()
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	killProcessGroup(cmd)
+	<-exited
+	b.id.leaveProfile(b.cfg.ProfileDir, scope)
+	close(down)
 	b.mu.Lock()
 	var proxyToClose *cdpProxy
 	if b.conn == conn {
 		b.conn, b.cmd = nil, nil
-		proxyToClose, b.cdpProxy = b.cdpProxy, nil
+		if b.pool == nil || b.parent.Err() != nil {
+			// A browser of the pool keeps its CDP proxy: the run finds it again
+			// at the same address once it is restarted (browserpool.go).
+			proxyToClose, b.cdpProxy = b.cdpProxy, nil
+		}
 		b.pages = map[string]*sbPage{}
 		b.sessions = map[string]string{}
 		b.captcha = map[string]sbCaptcha{}
 		b.viewed, b.castSess = "", ""
 		b.operator = false
 		b.operatorSince = time.Time{}
+		b.last = nil
 		if b.parent.Err() == nil {
 			log.Printf("[browser] shared browser stopped")
 		}
@@ -762,24 +848,48 @@ func (b *sharedBrowser) watch(cmd *exec.Cmd, conn *cdpConn, exited <-chan struct
 	b.broadcastStatus()
 }
 
+// stopLocked ends Chromium and waits until it is gone, so that the profile is free.
+// The caller holds launchMu. A browser of the pool keeps its CDP proxy for a restart.
 func (b *sharedBrowser) stopLocked() {
 	b.mu.Lock()
-	conn, cmd, prx := b.conn, b.cmd, b.cdpProxy
-	b.conn, b.cmd, b.cdpProxy = nil, nil, nil
+	conn, cmd, prx, down := b.conn, b.cmd, b.cdpProxy, b.down
+	b.conn, b.cmd, b.last = nil, nil, nil
+	if b.pool != nil {
+		prx = nil
+	} else {
+		b.cdpProxy = nil
+	}
 	b.mu.Unlock()
 	if prx != nil {
 		prx.Close()
 	}
-	if conn != nil {
-		_, _ = conn.Call(context.Background(), "", "Browser.close", nil)
-		conn.Close()
+	if conn == nil {
+		return
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+	closeInOrder(conn)
+	if cmd == nil || down == nil {
+		conn.Close()
+		return
+	}
+	select {
+	case <-down:
+	case <-time.After(browserCloseWait): // it does not end by itself
+		killProcessGroup(cmd)
+		conn.Close()
+		<-down
 	}
 }
 
-// Stop closes the browser; the profile stays on disk.
+// suspend ends Chromium and keeps the profile, the access of the runs and the
+// recording proxy, so that again brings the same browser back.
+func (b *sharedBrowser) suspend() {
+	b.launchMu.Lock()
+	b.stopLocked()
+	b.launchMu.Unlock()
+	b.broadcastStatus()
+}
+
+// Stop closes the browser for good; the profile stays on disk.
 func (b *sharedBrowser) Stop() {
 	b.proxyMu.Lock()
 	defer b.proxyMu.Unlock()
@@ -787,9 +897,13 @@ func (b *sharedBrowser) Stop() {
 	defer b.launchMu.Unlock()
 	b.stopLocked()
 	b.mu.Lock()
-	tp := b.taskProxy
+	tp, prx := b.taskProxy, b.cdpProxy
 	b.taskProxy, b.taskProxyTask, b.taskProxyCA, b.taskProxyUpstream = nil, "", "", ""
+	b.cdpProxy = nil
 	b.mu.Unlock()
+	if prx != nil {
+		prx.Close()
+	}
 	if tp != nil {
 		_ = tp.Close()
 	}
@@ -955,6 +1069,9 @@ func (b *sharedBrowser) session(ctx context.Context, targetID string) (string, *
 	b.mu.Lock()
 	b.sessions[targetID] = r.SessionID
 	b.mu.Unlock()
+	// A tab behind another one draws nothing, and Playwright then waits in vain for
+	// the element of a click. In browsers that it starts itself it sets the same.
+	conn.Send(r.SessionID, "Emulation.setFocusEmulationEnabled", map[string]any{"enabled": true})
 	return r.SessionID, conn, nil
 }
 
@@ -1049,13 +1166,14 @@ func (b *sharedBrowser) refreshScreencast() {
 	})
 }
 
-// snapshot is the state of the browser itself; Status adds the tasks.
-func (b *sharedBrowser) snapshot() SharedBrowserStatus {
+// Status is the state of this browser; the pool adds the tasks and the other browsers.
+func (b *sharedBrowser) Status() SharedBrowserStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	st := SharedBrowserStatus{Enabled: true, Headed: b.cfg.Headed, Running: b.conn != nil, Error: b.lastErr, ProfileScope: b.profileScope, Viewed: b.viewed,
-		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}}
+		Operator: b.operatorActiveLocked(now), Width: sharedBrowserWidth, Height: sharedBrowserHeight, Tabs: []sbPage{}, WaitingTasks: []SharedBrowserTaskRef{}}
+	st.Browser = b.scope
 	for _, p := range b.pages {
 		st.Tabs = append(st.Tabs, *p)
 	}
@@ -1085,6 +1203,9 @@ func (b *sharedBrowser) SetOperator(on bool) {
 	if on {
 		b.takeControlLocked(b.now())
 	} else {
+		if b.operator {
+			b.lastUse = b.now()
+		}
 		b.operator = false
 		b.operatorSince = time.Time{}
 		b.pinned = false
@@ -1094,8 +1215,11 @@ func (b *sharedBrowser) SetOperator(on bool) {
 }
 
 func (b *sharedBrowser) takeControlLocked(now time.Time) {
+	if !b.operatorActiveLocked(now) {
+		b.operatorFrom = now
+	}
 	b.operator = true
-	b.operatorSince = now
+	b.operatorSince, b.lastUse = now, now
 	if b.cdpProxy != nil {
 		b.cdpProxy.disconnectAll()
 	}
@@ -1318,45 +1442,62 @@ func normalizeBrowserURL(in string) string {
 // ---------- agent arbitration ----------
 
 // AgentGate decides whether an agent run (holder) may call a browser tool now.
-// It returns "" to allow, or the refusal text the model sees.
+// It returns "" to allow, or the refusal text the model sees. MayCall waits as well.
 func (b *sharedBrowser) AgentGate(ctx context.Context, holder, label, tool string) string {
+	refusal, _ := b.agentGate(ctx, holder, label, tool)
+	return refusal
+}
+
+// agentGate also reports whether somebody else has the browser now, which passes.
+func (b *sharedBrowser) agentGate(ctx context.Context, holder, label, tool string) (refusal string, busy bool) {
 	b.mu.Lock()
 	running := b.conn != nil
 	if !running {
 		b.mu.Unlock()
-		return ""
+		return "", false
 	}
 	now := b.now()
 	if b.operatorActiveLocked(now) {
+		from := b.operatorFrom
 		b.mu.Unlock()
-		return "The human operator has taken over the shared browser and is using it now (for example to solve a CAPTCHA or sign in). " +
-			"Do not retry browser tools in a loop: continue with work that does not need the browser, or call ask_operator to ask them to hand the browser back when they are done."
+		return browserBusyText("The human operator has taken over the shared browser and is using it (for example to solve a CAPTCHA or sign in)", from, now,
+			"Go on with other work that does not need the browser and come back later. Call ask_operator to ask for the browser only when nothing else is left to do."), true
 	}
 	if b.lease.holder != holder && b.lease.activeLocked(now) {
-		other := b.lease.label
+		other, from := b.lease.label, b.lease.since
+		free := fmt.Sprintf("it is free when that run ends, or %d seconds after its last browser call.", int(sharedBrowserLeaseIdle/time.Second))
+		if now.Before(b.lease.hold) {
+			free = "that run waits for an answer of the operator and needs the page as it is."
+		}
 		b.mu.Unlock()
-		return fmt.Sprintf("The shared browser is in use by another agent run (%s). Continue with work that does not need the browser and try again in a minute or two; do not loop on this call.", other)
+		return browserBusyText(fmt.Sprintf("The shared browser is in use by another agent run of this task (%s)", other), from, now,
+			"Go on with other work that does not need the browser and come back later: "+free), true
 	}
-	b.lease = sbLease{holder: holder, label: label, last: now}
+	since := now
+	if b.lease.holder == holder && !b.lease.since.IsZero() {
+		since = b.lease.since
+	}
+	b.lease = sbLease{holder: holder, label: label, since: since, last: now}
+	b.lastUse = now
 	b.mu.Unlock()
 
 	if browserToolIsReadOnly(tool) {
-		return ""
+		return "", false
 	}
 	kind, url, since := b.captchaFor(ctx)
 	if kind == "" {
-		return ""
+		return "", false
 	}
 	b.mu.Lock()
 	acked := b.acks[holder]
 	b.mu.Unlock()
 	if !acked.IsZero() && acked.After(since) {
-		return "" // the operator was asked after the check appeared
+		return "", false // the operator was asked after the check appeared
 	}
 	return fmt.Sprintf("A human check (%s) is on the page %s. Do not try to solve, click through or bypass it. "+
 		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function → Browser), then reply 'done'\" "+
 		"and attach a browser screenshot. The operator completes it in the same browser you are driving; after their reply, take a new snapshot and continue. "+
-		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind)
+		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind), false
 }
 
 // AgentDone releases the lease of a finished agent run.

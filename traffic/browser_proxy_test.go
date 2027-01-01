@@ -979,3 +979,28 @@ func TestBrowserProxyChecksEachRequest(t *testing.T) {
 		t.Errorf("%d refused requests recorded, %v", rows, err)
 	}
 }
+
+// A connection that a browser opened in advance and never used gets no answer: the
+// browser would take it for the answer to its next request. A broken request gets one.
+func TestBrowserProxyUnusedConnection(t *testing.T) {
+	t.Parallel()
+	b, err := StartBrowserProxy(BrowserProxyConfig{TaskID: "7", AllowUnauthenticated: true, Dial: func(context.Context, string, string, DialFunc) (net.Conn, error) { return nil, errors.New("no") }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	for sent, want := range map[string]string{"": "", "GET": "HTTP/1.1 400"} {
+		c, err := net.Dial("tcp", b.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(c, sent)
+		_ = c.(*net.TCPConn).CloseWrite() // ends the wait like its time limit
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		got, err := io.ReadAll(c)
+		_ = c.Close()
+		if err != nil || !strings.HasPrefix(string(got), want) || want == "" && len(got) > 0 {
+			t.Errorf("sent %q, got %q (%v)", sent, got, err)
+		}
+	}
+}
