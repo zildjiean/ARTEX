@@ -195,7 +195,8 @@ WHERE id=$1 AND jsonb_typeof(payload->'evidence')='object'`, f.nodeID, in.Eviden
 }
 
 // SameFindingHosts reports whether the report in and a stored finding name the
-// same hosts, short names included, in all they say.
+// same hosts, short names included, in all they say. Of the steps it reads what is
+// stored of them, or a report with too many steps would never be the same again.
 func (s *ExplorationStore) SameFindingHosts(ctx context.Context, findingID int64, in RecordFindingInput) (bool, error) {
 	var said RecordFindingInput
 	var steps string
@@ -205,6 +206,12 @@ FROM findings f WHERE id=$1`, findingID).Scan(&said.Name, &said.Summary, &said.E
 		return false, err
 	}
 	said.Steps = json.RawMessage(steps)
+	kept, _ := ParseFindingSteps(in.Steps)
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		return false, err
+	}
+	in.Steps = raw
 	places := func(in RecordFindingInput) []string {
 		text := in.texts()
 		return slices.Concat(NamedHosts(text), slices.Compact(slices.Sorted(slices.Values(numberedNames(withoutAddresses(text))))))

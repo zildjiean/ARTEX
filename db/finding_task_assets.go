@@ -18,15 +18,17 @@ import (
 // takes only the assets its task may use; this file decides which those are and
 // finds the asset by the host in the finding when the id was wrong.
 
-// findingTaskAssetsCTE selects the assets a finding of task $1 may name: those
-// attached to the task or to a direct source task, and everything list_assets
-// returns (the approved scope of these tasks, a whole company included), except
-// private addresses that may be those of another customer.
+// findingTaskAssetsCTE selects those of the assets $2 that a finding of task $1
+// may name: those attached to the task or to a direct source task, and everything
+// list_assets returns (the approved scope of these tasks, a whole company
+// included), except private addresses that may be those of another customer. It
+// judges only $2, because a task can have thousands of assets.
 const findingTaskAssetsCTE = scopeTargetCTE + `,
+asked AS MATERIALIZED (SELECT target.id FROM target WHERE target.id = ANY($2::bigint[])),
 finding_assets AS (
-  SELECT a.id FROM assets a JOIN target ON target.id=a.id WHERE NOT ` + unclearPrivateAsset + `
+  SELECT a.id FROM asked JOIN assets a ON a.id=asked.id WHERE NOT ` + unclearPrivateAsset + `
   UNION
-  SELECT a.id FROM assets a WHERE a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
+  SELECT a.id FROM assets a WHERE a.id = ANY($2::bigint[]) AND a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
 )`
 
 // findingAssetCandidates bounds the assets read for the hosts of one finding.
@@ -104,16 +106,19 @@ FROM assets a WHERE a.id = ANY($2::bigint[])`, taskID, given)
 		return out, nil
 	}
 
-	found, err := queryListContext(ctx, s.db, scanFindingHostAsset, `WITH `+findingTaskAssetsCTE+`
+	found, err := queryListContext(ctx, s.db, scanFindingHostAsset, `
 SELECT a.id, a.type, COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,''), a.port
 FROM assets a
-WHERE a.id IN (SELECT id FROM finding_assets) AND a.type IN ('root_domain','subdomain','ip','service')
-  AND (`+normAssetDomain+` = ANY($2::text[]) OR (COALESCE(a.domain,'')='' AND a.ip = ANY($2::text[])))
-ORDER BY CASE a.type WHEN 'subdomain' THEN 0 WHEN 'root_domain' THEN 1 WHEN 'ip' THEN 2 ELSE 3 END, a.id
-LIMIT `+strconv.Itoa(findingAssetCandidates), taskID, tokens)
+WHERE a.type IN ('root_domain','subdomain','ip','service')
+  AND (`+normAssetDomain+` = ANY($1::text[]) OR (COALESCE(a.domain,'')='' AND a.ip = ANY($1::text[])))
+ORDER BY CASE a.type WHEN 'subdomain' THEN 0 WHEN 'root_domain' THEN 1 WHEN 'ip' THEN 2 ELSE 3 END, a.id`, tokens)
 	if err != nil {
 		return out, err
 	}
+	if found, err = s.KeepFindingAssets(ctx, taskID, found); err != nil {
+		return out, err
+	}
+	found = found[:min(len(found), findingAssetCandidates)]
 	out.Candidates = found
 	if out.ByHost = assetOfOnlyHost([]string{head, evidence}, found); out.ByHost != nil {
 		out.IDs, out.Candidates = []int64{out.ByHost.ID}, nil
@@ -123,6 +128,9 @@ LIMIT `+strconv.Itoa(findingAssetCandidates), taskID, tokens)
 
 // KeepFindingAssets returns the assets of list that a finding of the task may name.
 func (s *ExplorationStore) KeepFindingAssets(ctx context.Context, taskID int64, list []*Asset) ([]*Asset, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
 	ids := make([]int64, 0, len(list))
 	for _, a := range list {
 		ids = append(ids, a.ID)
@@ -132,7 +140,11 @@ func (s *ExplorationStore) KeepFindingAssets(ctx context.Context, taskID int64, 
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(list), func(a *Asset) bool { return !slices.Contains(kept, a.ID) }), nil
+	known := make(map[int64]bool, len(kept))
+	for _, id := range kept {
+		known[id] = true
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(a *Asset) bool { return !known[a.ID] }), nil
 }
 
 func scanFindingHostAsset(rows *sql.Rows) (*Asset, error) {

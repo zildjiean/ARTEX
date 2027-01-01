@@ -2328,7 +2328,14 @@ func (t *ToolSet) taskAssetsHint(keep func([]*db.Asset) ([]*db.Asset, error)) st
 	if t.as == nil || t.taskID <= 0 {
 		return ""
 	}
-	assets, err := t.as.QueryDSLInScope("", "", t.taskID, intentAssetHintFetchLimit, 0)
+	var assets []*db.Asset
+	var err error
+	if keep != nil { // the assets the task has itself are found at once, the scope is a search of the whole table
+		assets, err = t.as.QueryByTask(t.taskID, "", intentAssetHintFetchLimit, 0)
+	}
+	if err == nil && len(assets) == 0 {
+		assets, err = t.as.QueryDSLInScope("", "", t.taskID, intentAssetHintFetchLimit, 0)
+	}
 	if err != nil {
 		return ""
 	}

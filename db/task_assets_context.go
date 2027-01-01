@@ -152,7 +152,8 @@ tested AS (
 // assets are global and a reused IP:port may still be owned by another company
 // from an earlier run, so an ip/cidr/domain rule alone must never surface
 // another company's assets in this task's asset library. Rows without a company
-// are judged by their host and their tasks (otherCompanyAsset).
+// are judged by their host and their tasks (otherCompanyAsset), on the joined row:
+// in an EXISTS, PostgreSQL judges every asset of every task first.
 const scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
@@ -205,10 +206,10 @@ scope_matches AS (
 ),
 target AS (
   SELECT m.id
-  FROM scope_matches m
+  FROM scope_matches m JOIN assets a ON a.id=m.id
   WHERE NOT EXISTS (SELECT 1 FROM task_companies)
      OR m.company_id IN (SELECT company_id FROM task_companies)
-     OR (m.company_id IS NULL AND NOT EXISTS (SELECT 1 FROM assets a WHERE a.id=m.id AND ` + otherCompanyAsset + `))
+     OR (m.company_id IS NULL AND NOT ` + otherCompanyAsset + `)
 )`
 
 // The fragments below judge the asset row a for the tasks in context_tasks.
@@ -219,13 +220,21 @@ const (
   UNION SELECT t.company_id FROM tasks t JOIN context_tasks ctx ON ctx.task_id=t.id WHERE t.company_id IS NOT NULL)`
 
 	// assetHostCompanies are the owners of the host a service or an endpoint runs
-	// on. Its own row often has no company, and then it belongs to them.
+	// on. Its own row often has no company, and then it belongs to them. One SELECT
+	// per type, so each uses the unique index of its type: with OR, every asset in
+	// scope searched the whole table.
 	assetHostCompanies = `(
   SELECT h.company_id FROM assets h
-  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND (
-       (h.type='ip' AND h.ip = COALESCE(NULLIF(a.domain,''), a.ip))
-    OR (h.type='subdomain' AND h.domain = a.domain)
-    OR (h.type='root_domain' AND h.domain IN (a.domain, a.root_domain))))`
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='ip' AND h.ip = COALESCE(NULLIF(a.domain,''), a.ip)
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='subdomain' AND h.domain = a.domain
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='root_domain' AND h.domain = a.domain
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='root_domain' AND h.domain = a.root_domain)`
 
 	// assetTaskCompanies are the companies of the tasks a is attached to.
 	assetTaskCompanies = `(

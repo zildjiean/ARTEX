@@ -508,6 +508,23 @@ func TestSameReportWithTheSameWrongIDIsOneFinding(t *testing.T) {
 			t.Errorf("one finding %d", a)
 		}
 	})
+	t.Run("more steps than are stored", func(t *testing.T) {
+		steps := make([]map[string]string, db.MaxFindingSteps+1)
+		for i := range steps {
+			steps[i] = map[string]string{"action": "Open", "url": "https://new.fl.example.com/many?q=1"}
+		}
+		steps[db.MaxFindingSteps]["url"] = "https://old.fl.example.com/"
+		for range 3 {
+			raw, _ := json.Marshal(map[string]any{"vulnclass": "sqli", "name": "Many steps", "severity": "high", "summary": "SQL injection in the list", "evidence": "GET /many?q=1", "asset_ids": []int64{f.elsewhere}, "steps": steps})
+			if res := callGuardTool(t, f.ts.addFinding(), string(raw)); res.IsError {
+				t.Fatal(res.Flatten())
+			}
+		}
+		var n int
+		if err := f.d.QueryRow(`SELECT count(*) FROM findings WHERE task_id=$1 AND name='Many steps'`, f.task.ID).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%d findings (%v), want 1", n, err)
+		}
+	})
 	for _, c := range []struct {
 		name, first, second string
 		merged              bool
