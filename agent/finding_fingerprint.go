@@ -302,7 +302,7 @@ func isDismissedFindingStatus(status string) bool {
 }
 
 // fingerprintDuplicate checks already registered active findings in this task,
-// its directly related tasks, and tasks sharing the same assets for an exact
+// and its direct source tasks (never another task on the same asset), for an exact
 // deterministic fingerprint match (#473).
 func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerprintMatch, bool) {
 	if t.ts == nil {
@@ -312,25 +312,12 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 	if candFP == "" {
 		return findingFingerprintMatch{}, false
 	}
+	// All tasks share the assets, and the same private address is another system at
+	// another customer. So a shared asset makes no finding of another task a repeat.
 	nodes, err := t.ts.ListByKindWithSources(db.KindFinding, 500)
 	if err != nil {
 		slog.Warn("[dedup] fingerprint lookup skipped: failed to list findings", "err", err)
 		return findingFingerprintMatch{}, false
-	}
-	if len(in.AssetIDs) > 0 {
-		if cross, err := t.ts.FindingsSharingAssets(in.AssetIDs, t.taskID, 100); err == nil {
-			seen := make(map[int64]bool, len(nodes))
-			for _, n := range nodes {
-				if n != nil {
-					seen[n.ID] = true
-				}
-			}
-			for _, n := range cross {
-				if n != nil && !seen[n.ID] {
-					nodes = append(nodes, n)
-				}
-			}
-		}
 	}
 	if len(nodes) == 0 {
 		return findingFingerprintMatch{}, false
