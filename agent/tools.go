@@ -2996,7 +2996,7 @@ func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
-		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
+		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids, as returned by list_assets or insert_assets in this task; omit when unknown"},
 		"evidence":         str("evidence/PoC text"),
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
@@ -3030,6 +3030,19 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		a.Name = db.ResolveFindingName(a.Name, a.Summary, a.VulnClass)
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
+		}
+		assets := t.checkFindingAssets(ctx, a.AssetIDs, a.Name, a.Summary, a.Evidence)
+		if assets.note == "" && len(assets.ids) > 0 && !a.ForceRegister {
+			// The repeat of a report that was stored without an asset.
+			linked, node, err := t.ts.LinkUnlinkedFinding(ctx, t.taskID, a.VulnClass, a.Name, a.Summary, assets.ids)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if linked > 0 {
+				raw, _ := json.Marshal(map[string]any{"finding_id": strconv.FormatInt(linked, 10), "finding_node_id": strconv.FormatInt(node, 10), "asset_ids": assets.ids,
+					"note": "This finding was already registered without an asset; the assets were added to it and no new finding was created. If this is in fact a second defect, call report_finding again with force_register=true."})
+				return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked, node, raw)), nil
+			}
 		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
@@ -3092,14 +3105,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
 				return nil
 			}
-			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, pidList(a.AssetIDs))
+			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, assets.ids)
 		}
 		// A bad CVSS vector must never lose a confirmed finding: validate
 		// here, drop an invalid or non-string vector, record the finding
 		// without it, and report the rejection in the result. Severity is
 		// untouched.
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assets.ids, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -3139,6 +3152,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
 			}
+			if assets.note != "" {
+				res["asset_check"] = assets.note
+			}
 			bound := t.improveDuplicate(ctx, res, dup.FindingID, a.Evidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			raw, _ := json.Marshal(res)
@@ -3168,6 +3184,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 			if decoyDoubt != "" {
 				res["decoy_check"] = decoyDoubt
+			}
+			if assets.note != "" {
+				res["asset_check"] = assets.note
 			}
 			bound := t.improveDuplicate(ctx, res, ans.DuplicateOf, a.Evidence, refs, impact.doubt+decoyDoubt)
 			t.bindDuplicateTrafficForFinding(ctx, res, ans.DuplicateOf, input, refs, impact.doubt, decoyDoubt, bound)
@@ -3210,6 +3229,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			EvidenceNote   string `json:"evidence_note,omitempty"`
 			ImpactCheck    string `json:"impact_check,omitempty"`
 			DecoyCheck     string `json:"decoy_check,omitempty"`
+			AssetCheck     string `json:"asset_check,omitempty"`
 
 			Repair           *pocRepair       `json:"repair,omitempty"`
 			CapabilityGrants []map[string]any `json:"capability_grants,omitempty"`
@@ -3235,6 +3255,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		result.ImpactCheck = impact.doubt
 		result.DecoyCheck = decoyDoubt
+		result.AssetCheck = assets.note + assets.advice
 		result.Repair = repair
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil

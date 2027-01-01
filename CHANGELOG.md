@@ -148,6 +148,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **A finding no longer names a system of another task.** `report_finding` took every asset id that exists, and ids are shared by all tasks, so a made-up "1" linked the finding to a foreign host. It now takes assets of the task and its source tasks, of the approved scope, and one whose domain the finding names. A wrong id is replaced by the asset of the host in the finding when that is the only one it names; otherwise the finding is stored without an asset, and the answer (`asset_check`) lists the ids that fit. The same report with the right id then adds the link instead of a second finding. Findings that are already stored are not changed.
 - **An allow-listed model endpoint on the OrbStack host is accepted.** OrbStack resolves `host.docker.internal` to `0.250.250.254`, inside `0.0.0.0/8`, so the model URL guard refused it even when its `host:port` was in `ARTEX_LLM_PRIVATE_ENDPOINTS`. That one address is now allowed for listed endpoints; the rest of the range stays refused.
 
 - **A command that is stopped as it starts no longer goes on without its launcher.** `artex-exec-wrap` listened for SIGTERM only after it had started the command, so a stop in the first milliseconds ended the launcher alone and left the command of `Bash`, or the interpreter of `py_exec`, running in the container. It now listens before the start and stops the command as soon as it runs. The change needs a rebuilt worker image.
