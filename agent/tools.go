@@ -3046,7 +3046,6 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
 		}
-		pictureCallFrom(ctx).begin(a.Name)
 		assets := t.checkFindingAssets(ctx, a.AssetIDs, a.VulnClass, a.Name, a.Summary, a.Evidence)
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
@@ -3138,9 +3137,20 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// force_register is the way back out of a wrong suppression: without it the
 		// advice "register it again if it is distinct" is unactionable, because the
 		// retry hits the same check and is suppressed again.
-		if a.ForceRegister {
+		dup, repeats := findingFingerprintMatch{}, false
+		var linked *db.LinkedFinding
+		if !a.ForceRegister {
+			linked = t.linkEarlierReport(ctx, input, assets, refs)
+		}
+		if linked == nil {
+			// Also when forced: the answer about a missing picture asks for a repeat.
+			if dup, repeats = t.unfinishedReport(ctx, input, a.ForceRegister); !repeats && !a.ForceRegister {
+				dup, repeats = t.fingerprintDuplicate(ctx, input)
+			}
+		}
+		if a.ForceRegister && !repeats {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "task_id", t.taskID, "intent_id", pid(a.IntentID))
-		} else if linked := t.linkEarlierReport(ctx, input, assets, refs); linked != nil {
+		} else if linked != nil {
 			res := map[string]any{
 				"finding_id": strconv.FormatInt(linked.FindingID, 10), "finding_node_id": strconv.FormatInt(linked.NodeID, 10),
 				"asset_ids": assets.ids, "evidence_added": linked.EvidenceAdded,
@@ -3163,9 +3173,10 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				res["decoy_check"] = decoyDoubt
 			}
 			t.bindDuplicateTrafficForFinding(ctx, res, linked.FindingID, input, refs, impact.doubt, decoyDoubt, nil)
+			t.pictureForDuplicate(ctx, res, linked.FindingID, nil) // its steps are saved above
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked.FindingID, linked.NodeID, raw)), nil
-		} else if dup, ok := t.fingerprintDuplicate(ctx, input); ok {
+		} else if repeats {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,
@@ -3176,6 +3187,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 					"To extend that finding with new evidence, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
+			}
+			matched := "fingerprint " + dup.Fingerprint
+			if dup.Fingerprint == "" {
+				matched = "same class and name"
+				delete(res, "fingerprint")
+				res["dedup_source"] = "class_and_name"
+				res["note"] = fmt.Sprintf("This is finding_id %d again (exploration node %d), which had no picture yet. No new finding was created. "+
+					"If this is in fact another defect, give it a name and a summary that say where it is and call report_finding again with force_register=true.", dup.FindingID, dup.NodeID)
 			}
 			if cvssErr != "" {
 				res["cvss_error"] = cvssErrorWithOutcome(cvssErr, true)
@@ -3199,7 +3218,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.bindDuplicateTrafficForFinding(ctx, res, dup.FindingID, input, refs, impact.doubt, decoyDoubt, bound)
 			t.pictureForDuplicate(ctx, res, dup.FindingID, a.Steps)
 			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
+			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s) — not registered again\n%s", dup.FindingID, dup.NodeID, matched, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,
@@ -3235,11 +3254,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
-		// Last, so that a repeat of a stored finding is not asked for a picture.
 		pictures := t.checkPicture(ctx, input)
-		if pictures.Refusal != "" {
-			return actool.Errorf(pictures.Refusal), nil
-		}
 		a.Steps, input.Steps = pictures.Steps, pictures.Steps
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
@@ -3272,13 +3287,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			recorded.Traffic.Bindings[i].Snapshot.RespHead = ""
 		}
 		result := struct {
+			PictureCheck string `json:"picture_check,omitempty"` // first, so that it is read
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
 			ImpactCheck    string `json:"impact_check,omitempty"`
 			DecoyCheck     string `json:"decoy_check,omitempty"`
 			AssetCheck     string `json:"asset_check,omitempty"`
-			PictureCheck   string `json:"picture_check,omitempty"`
 			SeverityCheck  string `json:"severity_check,omitempty"`
 
 			Repair           *pocRepair       `json:"repair,omitempty"`
@@ -3307,7 +3322,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		result.DecoyCheck = decoyDoubt
 		result.AssetCheck = assets.note + assets.advice
 		result.Repair = repair
-		result.PictureCheck = pictures.Missing
+		result.PictureCheck = pictures.Missing(recorded.FindingID, reportAgain)
 		result.SeverityCheck = xss.note
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil

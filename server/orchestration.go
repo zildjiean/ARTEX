@@ -1065,9 +1065,6 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				return actool.Errorf("report not saved: " + err.Error()), nil
 			}
 			pictures := agent.CheckUpdatePicture(ctx, s.m.pg, finding, a.Steps)
-			if pictures.Refusal != "" {
-				return actool.Errorf(pictures.Refusal), nil
-			}
 			a.Steps = pictures.Steps
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
@@ -1095,8 +1092,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if stepsNote != "" {
 				msg += "\nsteps: " + stepsNote
 			}
-			if pictures.Missing != "" {
-				msg += "\npicture: " + pictures.Missing
+			if missing := pictures.Missing(findingID, "call update_finding_report again for this finding"); missing != "" {
+				msg += "\npicture: " + missing
 			}
 			return actool.Text(msg), nil
 		})

@@ -250,5 +250,11 @@
   "Blocked": "ติดขัด",
   "Open": "เปิดอยู่",
   "Done": "เสร็จ",
-  "Created": "สร้างเมื่อ"
+  "Created": "สร้างเมื่อ",
+  "No picture yet.": "ยังไม่มีรูป",
+  "A web page shows the effect of this finding, but there is no picture of it and no reason why.": "ผลของ finding นี้เห็นได้บนหน้าเว็บ แต่ยังไม่มีรูปและยังไม่มีเหตุผลว่าทำไมจึงไม่มี",
+  "Script ran on this page": "Script ทำงานบนหน้านี้",
+  "Reported as \"{label}\". A picture now shows that the script of the XSS runs. Raise the severity if it fits.": "รายงานมาเป็น \"{label}\" ตอนนี้มีรูปที่แสดงว่า script ของ XSS ทำงานแล้ว ถ้าเห็นว่าเหมาะสม ให้ปรับ severity ขึ้น",
+  "Reported as \"{label}\", but nothing showed that the script of the XSS runs in a browser, and this task does not use one. If you have seen it run, raise the severity.": "รายงานมาเป็น \"{label}\" แต่ยังไม่มีอะไรแสดงว่า script ของ XSS ทำงานใน browser และ task นี้ไม่ได้ใช้ browser ถ้าคุณเห็นว่า script ทำงานแล้ว ให้ปรับ severity ขึ้น",
+  "Reported as \"{label}\", but no browser showed that the script of the XSS runs. Once a picture shows it, or you have seen it run, raise the severity.": "รายงานมาเป็น \"{label}\" แต่ยังไม่มี browser ใดแสดงว่า script ของ XSS ทำงาน เมื่อมีรูปยืนยัน หรือคุณเห็นว่า script ทำงานแล้ว ให้ปรับ severity ขึ้น"
 }

@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -19,7 +23,6 @@ type pictureTestRun struct {
 	taskID int64
 	expID  int64
 	report actool.CoreTool
-	end    func()
 }
 
 func newPictureTask(t *testing.T, browser bool) (*db.DB, *db.Task) {
@@ -53,8 +56,8 @@ func startPictureRun(t *testing.T, d *db.DB, task *db.Task, agentKey string, cap
 	})
 	ts := NewToolSet(nil, "")
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
-	tools, _, cleanup := AugmentTools(t.Context(), agentKey, []actool.CoreTool{ts.addFinding()})
-	r := &pictureTestRun{t: t, d: d, taskID: task.ID, expID: task.ExplorationID, end: cleanup}
+	tools, _, _ := AugmentTools(t.Context(), agentKey, []actool.CoreTool{ts.addFinding()})
+	r := &pictureTestRun{t: t, d: d, taskID: task.ID, expID: task.ExplorationID}
 	for _, tool := range tools {
 		if tool.Name() == "report_finding" {
 			r.report = tool
@@ -109,16 +112,46 @@ func (r *pictureTestRun) stored(res actool.Result) (id int64, steps []db.Finding
 	return out.FindingID, got.Steps
 }
 
-func (r *pictureTestRun) refused(res actool.Result, want ...string) {
+// unfinished is a finding that was stored at once and asks for its picture.
+func (r *pictureTestRun) unfinished(res actool.Result, want ...string) int64 {
+	r.t.Helper()
+	id, _ := r.stored(res)
+	r.asks(res, id, want...)
+	return id
+}
+
+func (r *pictureTestRun) asks(res actool.Result, id int64, want ...string) {
 	r.t.Helper()
 	text := res.Flatten()
-	if !res.IsError {
-		r.t.Fatalf("stored without a picture or a reason: %s", text)
-	}
-	for _, w := range append(want, "capture_evidence", "picture_id", "no_picture") {
+	for _, w := range append(want, `"picture_check":"NO PICTURE YET`, "capture_evidence", "no_picture", fmt.Sprintf("finding_id %d", id)) {
 		if !strings.Contains(text, w) {
-			r.t.Errorf("the refusal does not say %q: %s", w, text)
+			r.t.Errorf("the answer does not say %q: %s", w, text)
 		}
+	}
+	f, err := r.d.GetFinding(id)
+	if err != nil || f == nil {
+		r.t.Fatal(f, err)
+	}
+	steps, err := r.d.GetFindingSteps(r.t.Context(), id)
+	if err != nil || !ShowsOnPage(r.t.Context(), r.d, f, steps.Steps) {
+		r.t.Errorf("the finding page does not say No picture yet for %q %v", f.Name, err)
+	}
+}
+
+// repeated is a report that made no new finding.
+func (r *pictureTestRun) repeated(res actool.Result, id int64) {
+	r.t.Helper()
+	if text := res.Flatten(); res.IsError || !strings.HasPrefix(text, fmt.Sprintf("finding matched existing finding_id %d ", id)) {
+		r.t.Fatalf("not taken as finding %d: %s", id, text)
+	}
+}
+
+// complete checks that the finding has one picture or a reason.
+func (r *pictureTestRun) complete(id int64) {
+	r.t.Helper()
+	state, err := r.d.FindingPictureState(r.t.Context(), id)
+	if err != nil || !hasPictureOrReason(state) {
+		r.t.Fatalf("finding %d has neither: %+v %v", id, state, err)
 	}
 }
 
@@ -140,16 +173,18 @@ func step(more map[string]any) map[string]any {
 	return map[string]any{"steps": []any{s}}
 }
 
+// It is in the database when the tool answers, whatever it lacks.
 func TestVisibleFindingNeedsAPictureOrAReason(t *testing.T) {
 	r := browserRun(t)
-	r.refused(r.call("XSS", "Reflected XSS in q", "marker", nil))
-	r.refused(r.call("XSS", "Reflected XSS in r", "marker", step(nil)))
-	r.refused(r.call("XSS", "Reflected XSS in s", "marker", step(map[string]any{"picture_id": "999999999"})), "999999999")
-	for i, reason := range []string{"", "n/a", "No picture available", "TODO", "...", "none needed", "xxxxxxxxxxxxxx", "<reason>"} {
-		r.refused(r.call("XSS", fmt.Sprintf("Reflected XSS in p%d", i), "marker", step(map[string]any{"no_picture": reason})))
+	r.unfinished(r.call("XSS", "Reflected XSS in q", "marker", nil))
+	r.unfinished(r.call("XSS", "Reflected XSS in r", "marker", step(nil)))
+	r.unfinished(r.call("XSS", "Reflected XSS in s", "marker", step(map[string]any{"picture_id": "999999999"})), "999999999")
+	reasons := []string{"", "n/a", "No picture available", "TODO", "...", "none needed", "xxxxxxxxxxxxxx", "<reason>"}
+	for i, reason := range reasons {
+		r.unfinished(r.call("XSS", fmt.Sprintf("Reflected XSS in p%d", i), "marker", step(map[string]any{"no_picture": reason})))
 	}
-	if n := r.findings(); n != 0 {
-		t.Fatalf("%d findings were stored", n)
+	if n := r.findings(); n != 3+len(reasons) {
+		t.Fatalf("%d findings", n)
 	}
 }
 
@@ -164,7 +199,7 @@ func TestVisibleFindingIsStoredWithItsPicture(t *testing.T) {
 		t.Fatal(list, err)
 	}
 	// It is the picture of that finding, not of another one.
-	r.refused(r.call("XSS", "Reflected XSS in r", "marker", step(map[string]any{"picture_id": picture})), "finding "+strconv.FormatInt(id, 10))
+	r.unfinished(r.call("XSS", "Reflected XSS in r", "marker", step(map[string]any{"picture_id": picture})), "finding "+strconv.FormatInt(id, 10))
 }
 
 func TestVisibleFindingIsStoredWithAReason(t *testing.T) {
@@ -186,10 +221,10 @@ func TestChainNeedsThePictureOfItsVisiblePart(t *testing.T) {
 	}
 	picture := strconv.FormatInt(list[0].ID, 10)
 
-	r.refused(r.call("attack_chain", "Session theft chain", "reflected XSS, then a cookie without HttpOnly", step(nil)))
-	r.refused(r.call("attack_chain", "Takeover chain", fmt.Sprintf("starts with finding %d", part), step(nil)))
+	r.unfinished(r.call("attack_chain", "Session theft chain", "reflected XSS, then a cookie without HttpOnly", step(nil)))
+	r.unfinished(r.call("attack_chain", "Takeover chain", fmt.Sprintf("starts with finding %d", part), step(nil)))
 	// A picture of another finding counts only when the chain names that finding.
-	r.refused(r.call("attack_chain", "XSS chain A", "starts with the script", step(map[string]any{"picture_id": picture})), "name finding "+strconv.FormatInt(part, 10))
+	r.unfinished(r.call("attack_chain", "XSS chain A", "starts with the script", step(map[string]any{"picture_id": picture})), "name finding "+strconv.FormatInt(part, 10))
 	_, steps := r.stored(r.call("attack_chain", "XSS chain B", fmt.Sprintf("starts with finding %d", part), step(map[string]any{"picture_id": picture})))
 	if want := fmt.Sprintf("Shown in picture %s of finding %d.", picture, part); len(steps) != 1 || steps[0].PictureID != "" || steps[0].NoPicture != want {
 		t.Fatalf("%+v, want %q", steps, want)
@@ -202,7 +237,7 @@ func TestChainNeedsThePictureOfItsVisiblePart(t *testing.T) {
 	// A finding of another task is no link.
 	_, other := newPictureTask(t, true)
 	o := startPictureRun(t, r.d, other, "worker", true)
-	o.refused(o.call("attack_chain", "XSS chain C", fmt.Sprintf("starts with finding %d", part), step(map[string]any{"picture_id": picture})))
+	o.unfinished(o.call("attack_chain", "XSS chain C", fmt.Sprintf("starts with finding %d", part), step(map[string]any{"picture_id": picture})))
 }
 
 func TestFindingThatNoPageShowsNeedsNothing(t *testing.T) {
@@ -226,89 +261,185 @@ func TestPictureRuleIsOffWithoutTheBrowser(t *testing.T) {
 		if _, steps := r.stored(r.call("XSS", "Reflected XSS in q", "marker", nil)); len(steps) != 0 {
 			t.Fatalf("%+v", steps)
 		}
-		r.end()
-		if r.findings() != 1 {
-			t.Fatal("stored twice")
+	}
+}
+
+// A report that is repeated as it was ends each time without an error, so that no intent is
+// paused, and makes no second finding.
+func TestRepeatWithoutAPictureMakesNoSecondFinding(t *testing.T) {
+	for _, key := range []string{"worker", "planner"} {
+		d, task := newPictureTask(t, true)
+		r := startPictureRun(t, d, task, key, true)
+		id := r.unfinished(r.call("XSS", "Reflected XSS in q", "marker", map[string]any{"force_register": false}))
+		for _, force := range []bool{false, true, false} {
+			res := r.call("XSS", "Reflected XSS in q", "marker", map[string]any{"force_register": force})
+			r.repeated(res, id)
+			r.asks(res, id)
+		}
+		if n := r.findings(); n != 1 {
+			t.Fatal(key, n)
 		}
 	}
 }
 
-// The third call is stored, and no two refusals are the same text: three equal errors
-// would pause the intent (failLoopDetector).
-func TestPictureRuleNeverLoops(t *testing.T) {
+func TestRepeatCompletesTheStoredFinding(t *testing.T) {
 	r := browserRun(t)
-	loop := newFailLoopDetector()
-	for i := range 2 {
-		res := r.call("XSS", "Reflected XSS in q", "marker", nil)
-		r.refused(res)
-		id := strconv.Itoa(i)
-		loop.onToolUse(id, "report_finding", `{}`)
-		if loop.onToolResult(id, res.Flatten(), true) != nil {
-			t.Fatal("the refusal counts as a failure loop")
+	with := func(what string, force bool) map[string]any {
+		more := step(map[string]any{"no_picture": reason})
+		if what == "picture" {
+			more = step(map[string]any{"picture_id": r.picture()})
+		}
+		more["force_register"] = force
+		return more
+	}
+	for i, tc := range []struct {
+		name, summary, again, summaryAgain string
+		force                              bool
+	}{
+		{"Reflected XSS in q1", "marker", "Reflected XSS in q1", "marker", true},
+		{"Reflected XSS in q2", "marker", "Reflected XSS in q2.", "MARKER", true},
+		{"Reflected XSS in q3", "marker", " reflected  xss in \"q3\"!", "now the script was seen", false},
+		{"Reflected XSS in q4", "GET /search?q4=x answers it", "Reflected XSS in q4", "https://shop.example.com/search?q4=%3Cscript%3E shows it", false},
+		{"XSS ในช่องค้นหา", "เห็นข้อความ", "XSS ในช่องค้นหา.", "เห็นว่าสคริปต์ทำงาน", false},
+		{"Reflected XSS", "the search field", "Reflected XSS", "The search field.", false},
+	} {
+		for _, what := range []string{"picture", "reason"} {
+			before := r.findings()
+			tag := fmt.Sprintf(" case%d%s", i, what)
+			if tc.name == "Reflected XSS" {
+				tag = ""
+				if what == "reason" {
+					continue
+				}
+			}
+			id := r.unfinished(r.call("XSS", tc.name+tag, tc.summary, nil))
+			res := r.call("Cross-Site Scripting (XSS)", tc.again+tag, tc.summaryAgain, with(what, tc.force))
+			r.repeated(res, id)
+			r.complete(id)
+			if strings.Contains(res.Flatten(), "picture_check") || r.findings() != before+1 {
+				t.Fatal(r.findings()-before, res.Flatten())
+			}
 		}
 	}
-	if len(loop.fails) != 2 {
-		t.Fatal("two refusals have the same text")
-	}
-	res := r.call("XSS", "Reflected XSS in q", "marker", nil)
-	r.stored(res)
-	if !strings.Contains(res.Flatten(), "picture_check") {
-		t.Fatal("the agent does not read that the picture is missing: ", res.Flatten())
-	}
-	r.end()
-	if n := r.findings(); n != 1 {
-		t.Fatal("stored again at the end: ", n)
-	}
-
-	// An agent that changes the name each time comes to an end too.
-	r = browserRun(t)
-	for i := range 100 {
-		if !r.call("XSS", fmt.Sprintf("Reflected XSS, try %d", i), "marker", nil).IsError {
-			return
-		}
-	}
-	t.Fatal("refused 100 times")
-}
-
-func TestRefusedFindingIsStoredWhenTheRunEnds(t *testing.T) {
-	r := browserRun(t)
-	r.refused(r.call("XSS", "Reflected XSS in q", "marker", nil))
-	r.refused(r.call("XSS", "Reflected XSS in r", "marker", nil))
-	r.stored(r.call("XSS", "Reflected XSS in r", "marker", step(map[string]any{"no_picture": "the browser was with another run"})))
-	r.end()
-	r.end()
-	var names string
-	if err := r.d.QueryRow(`SELECT string_agg(name, ',' ORDER BY name) FROM findings WHERE task_id=$1`, r.taskID).Scan(&names); err != nil {
+	// The picture went to the finding with its id, and the report comes again with it.
+	id := r.unfinished(r.call("Open Redirect", "Open redirect in next", "to another site", nil))
+	picture := r.picture()
+	if _, err := r.d.Exec(`UPDATE xfinit_finding_pictures SET finding_id=$1 WHERE id=$2`, id, picture); err != nil {
 		t.Fatal(err)
 	}
-	if names != "Reflected XSS in q,Reflected XSS in r" {
-		t.Fatal(names)
-	}
+	more := step(map[string]any{"picture_id": picture})
+	r.repeated(r.call("Open Redirect", "Open redirect in next", "to another site", more), id)
 }
 
-func TestPictureRuleHoldsForThePlanner(t *testing.T) {
-	d, task := newPictureTask(t, true)
-	r := startPictureRun(t, d, task, "planner", true)
-	r.refused(r.call("XSS", "Reflected XSS in q", "marker", map[string]any{"force_register": false}))
-	r.refused(r.call("XSS", "Reflected XSS in q", "marker", map[string]any{"force_register": true}))
-}
-
-// A finding stored at the end of a run is repeated by the next one, now with its picture.
-func TestRepeatedFindingGetsItsPicture(t *testing.T) {
+// Another defect is never put into a stored one.
+func TestAnotherDefectIsNotARepeat(t *testing.T) {
 	r := browserRun(t)
-	more := map[string]any{"force_register": false, "summary": "https://shop.example.com/search?q=x reflects q"}
-	r.refused(r.call("XSS", "Reflected XSS in q", "", more))
-	r.end()
-	next := step(map[string]any{"picture_id": r.picture()})
-	for k, v := range more {
-		next[k] = v
+	no := func() map[string]any { return map[string]any{"force_register": false} }
+	r.unfinished(r.call("XSS", "Search page defect", "the q field", nil))
+	n := 1
+	for _, tc := range [][3]string{
+		{"Open Redirect", "Search page defect", "the q field"}, // the same name, another class
+		{"HTML Injection", "Search page defect", "the q field"},
+		{"XSS", "Search page defect in the footer", "the q field"},
+		{"XSS", "Reflected XSS", "in the field for the city"}, // the name says no place, the summary does
+		{"XSS", "Reflected XSS", "in the field for the street"},
+		{"XSS", "XSS in the comment", "GET /news?id=1 shows it"}, // another path, parameter, host
+		{"XSS", "XSS in the comment", "GET /shop?id=1 shows it"},
+		{"XSS", "XSS in the comment", "parameter title on /news?title=1"},
+		{"XSS", "XSS in the comment", "https://a.example.com/faq?id=1"},
+		{"XSS", "XSS in the comment", "https://b.example.com/faq?id=1"},
+	} {
+		r.unfinished(r.call(tc[0], tc[1], tc[2], no()))
+		if n++; r.findings() != n {
+			t.Fatalf("%v: %d findings, want %d", tc, r.findings(), n)
+		}
 	}
-	res := r.call("XSS", "Reflected XSS in q", "", next)
-	if res.IsError || r.findings() != 1 {
-		t.Fatal(r.findings(), res.Flatten())
+	// Forced, with another summary: the agent says that it is another one.
+	r.unfinished(r.call("XSS", "Search page defect", "the sort field", nil))
+	// Another task has findings of its own.
+	_, other := newPictureTask(t, true)
+	o := startPictureRun(t, r.d, other, "worker", true)
+	o.unfinished(o.call("XSS", "Search page defect", "the q field", no()))
+	// One that a person dismissed is not written to.
+	if _, err := r.d.Exec(`UPDATE findings SET status='false_positive' WHERE task_id=$1`, o.taskID); err != nil {
+		t.Fatal(err)
 	}
-	var n int
-	if err := r.d.QueryRow(`SELECT count(*) FROM xfinit_finding_pictures p JOIN findings f ON f.id=p.finding_id WHERE f.task_id=$1`, r.taskID).Scan(&n); err != nil || n != 1 {
-		t.Fatal("the picture of the repeat is lost", n, err)
+	o.unfinished(o.call("XSS", "Search page defect", "the q field", no()))
+}
+
+// TestHelperReportsAndWaits is the process that TestKilledAfterTheReport kills.
+func TestHelperReportsAndWaits(t *testing.T) {
+	id := os.Getenv("ARTEX_TEST_REPORT_TASK")
+	if id == "" {
+		t.Skip("only for TestKilledAfterTheReport")
+	}
+	n, _ := strconv.ParseInt(id, 10, 64)
+	dsn := os.Getenv("ARTEX_TEST_REPORT_DSN")
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.GetTask(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startPictureRun(t, d, task, "worker", true)
+	r.call("XSS", "Reflected XSS in q", "marker", map[string]any{"force_register": false})
+	fmt.Println("REPORTED")
+	time.Sleep(time.Hour)
+}
+
+// kill -9 between the report and its repeat: the finding is there, and the repeat of the
+// next process completes it.
+func TestKilledAfterTheReport(t *testing.T) {
+	for _, what := range []string{"never again", "picture", "reason", "forced"} {
+		t.Run(what, func(t *testing.T) {
+			d, task := newPictureTask(t, true)
+			dsn, _, err := db.DSN()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestHelperReportsAndWaits$", "-test.v")
+			cmd.Env = append(os.Environ(), "ARTEX_TEST_REPORT_TASK="+strconv.FormatInt(task.ID, 10), "ARTEX_TEST_REPORT_DSN="+dsn)
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+			defer stop.Stop()
+			reported := false
+			for lines := bufio.NewScanner(out); !reported && lines.Scan(); {
+				reported = strings.Contains(lines.Text(), "REPORTED")
+			}
+			_ = cmd.Process.Kill() // SIGKILL: no cleanup runs
+			if err := cmd.Wait(); !reported || err == nil || !strings.Contains(err.Error(), "killed") {
+				t.Fatal("not killed after the report: ", reported, err)
+			}
+
+			r := startPictureRun(t, d, task, "worker", true)
+			if n := r.findings(); n != 1 {
+				t.Fatalf("%d findings after the kill", n)
+			}
+			var id int64
+			if err := d.QueryRow(`SELECT id FROM findings WHERE task_id=$1`, task.ID).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if what == "never again" {
+				return
+			}
+			more := step(map[string]any{"no_picture": reason})
+			if what != "reason" {
+				more = step(map[string]any{"picture_id": r.picture()})
+			}
+			more["force_register"] = what == "forced"
+			r.repeated(r.call("XSS", "Reflected XSS in q.", "marker", more), id)
+			r.complete(id)
+			if n := r.findings(); n != 1 {
+				t.Fatalf("%d findings after the repeat", n)
+			}
+		})
 	}
 }

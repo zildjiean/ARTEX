@@ -451,7 +451,10 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	pl.b = b
 	b.pool, b.scope = p, taskProfileScope(taskID)
 	p.started(pl, nil)
-	t.Cleanup(func() { b.pool, b.scope = nil, "" })
+	t.Cleanup(func() {
+		<-p.ended // the pool ends with the test, and reads both meanwhile
+		b.pool, b.scope = nil, ""
+	})
 	if other, reason, _ := p.take(t.Context(), second, taskProfileScope(second), false); other != nil || reason != browserWaitBusy {
 		t.Fatalf("a second browser with one place: %v %q", other, reason)
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 )
 
@@ -67,6 +68,30 @@ func (d *DB) NamedFindings(ctx context.Context, taskID int64, ids []int64) ([]Na
   OR EXISTS(SELECT 1 FROM xfinit_finding_pictures p WHERE p.finding_id=f.id AND p.source=$4 AND p.warnings ? $5),
   COALESCE(f.status,'') IN ('false_positive','ignored','duplicate') OR COALESCE(f.verification_status,'')='false_positive'
 FROM findings f WHERE f.task_id=$1 AND (f.id=ANY($2::bigint[]) OR f.node_id=ANY($2::bigint[])) ORDER BY f.id`, taskID, ids, ExecutionRemark, PictureByServer, PictureScriptRan)
+}
+
+// ReportedFinding is a stored finding as far as a report that repeats it is compared with it.
+type ReportedFinding struct {
+	ID, NodeID                         int64
+	VulnClass, Name, Summary, Evidence string
+	AssetIDs                           []int64
+}
+
+// ReportedFindings returns the newest findings of the task that nobody dismissed.
+func (d *DB) ReportedFindings(ctx context.Context, taskID int64) ([]ReportedFinding, error) {
+	return queryListContext(ctx, d, func(rows *sql.Rows) (f ReportedFinding, err error) {
+		var assets []byte
+		if err = rows.Scan(&f.ID, &f.NodeID, &f.VulnClass, &f.Name, &f.Summary, &f.Evidence, &assets); err != nil {
+			return f, err
+		}
+		return f, json.Unmarshal(assets, &f.AssetIDs)
+	}, `SELECT id,node_id,COALESCE(vulnclass,''),COALESCE(name,''),COALESCE(summary,''),COALESCE(evidence,''),COALESCE(asset_ids,'[]'::jsonb) FROM findings
+WHERE task_id=$1 AND node_id IS NOT NULL AND COALESCE(status,'') NOT IN ('false_positive','ignored','duplicate') AND COALESCE(verification_status,'')<>'false_positive'
+ORDER BY id DESC LIMIT 1000`, taskID)
+}
+
+func (s *ExplorationStore) ReportedFindings(ctx context.Context, taskID int64) ([]ReportedFinding, error) {
+	return s.db.ReportedFindings(ctx, taskID)
 }
 
 // FindingPictureState says what a stored finding has already.

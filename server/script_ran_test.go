@@ -275,28 +275,16 @@ func TestUpdateReportAsksForThePicture(t *testing.T) {
 	}
 	report := func(x *db.RecordedFinding) string { return mustFinding(t, s, x.FindingID).Report }
 
+	// The report is saved at once, and each answer asks for the picture.
 	xss := record("XSS", "Reflected XSS")
 	update, end := run()
-	for n := range 2 {
-		if res := update(xss.NodeID, ""); !res.IsError || !strings.Contains(res.Flatten(), fmt.Sprintf("(%d of 2)", n+1)) || report(xss) != "" {
-			t.Fatal(res.Flatten())
+	for range 3 {
+		res := update(xss.NodeID, `,"steps":[{"action":"open","no_picture":"n/a"}]`)
+		if text := res.Flatten(); res.IsError || !strings.Contains(text, "picture: NO PICTURE YET") || !strings.Contains(text, fmt.Sprintf("finding_id %d", xss.FindingID)) || report(xss) == "" {
+			t.Fatal(text)
 		}
 	}
-	if res := update(xss.NodeID, ""); res.IsError || !strings.Contains(res.Flatten(), "picture: ") || report(xss) == "" {
-		t.Fatal(res.Flatten())
-	}
 	end()
-
-	// Refused once and never again: the end of the run stores it.
-	redirect := record("Open Redirect", "Open redirect in next")
-	update, end = run()
-	if res := update(redirect.NodeID, `,"steps":[{"action":"open","no_picture":"n/a"}]`); !res.IsError {
-		t.Fatal(res.Flatten())
-	}
-	end()
-	if report(redirect) == "" {
-		t.Fatal("the report is lost")
-	}
 
 	// A reason counts, also in a later update that has steps without one.
 	frames := record("Clickjacking", "Clickjacking on the payment page")

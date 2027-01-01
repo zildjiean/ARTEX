@@ -25,9 +25,10 @@ and blocks it.
 
 ## Which findings need a picture or a reason
 
-In a run that has the browser (`capture_evidence` is in its tools, and "Use browser" is still on), `report_finding` and
-`update_finding_report` refuse a finding whose effect shows on a web page when it has neither a picture nor a reason in
-`no_picture`. The refusal says what to do next. Everything else, and every run without the browser, is as before.
+In a run that has the browser (`capture_evidence` is in its tools, and "Use browser" is still on), a finding whose effect
+shows on a web page needs a picture or a reason in `no_picture`. Without both, `report_finding` and
+`update_finding_report` save it at once as unfinished: the page shows "No picture yet", and the answer begins with "NO
+PICTURE YET" and says what to do next. Every run without the browser is as before.
 
 Fixed words in the class and the name decide, no model (`agent/finding_picture_rule.go`), in this order:
 
@@ -45,6 +46,11 @@ Fixed words in the class and the name decide, no model (`agent/finding_picture_r
 So a missing `X-Frame-Options` header is not asked for a picture, clickjacking is. A class in other words than these is
 not recognised and not asked.
 
+**What a text denies does not count** (`agent/finding_negation.go`): "No XSS found", `no_xss`, "no open redirect", "XSS: not
+found", "XSS is fixed", "False positive: XSS in q". What is missing beside a defect denies nothing: "XSS, no CSP", "No output
+encoding allows XSS" and "No XSS filter" are about an XSS, and so is "XSS not confirmed". Only plain English forms are
+read; in doubt the finding is asked for a picture.
+
 - **One picture or one reason for the finding is enough**, not one for each step. The picture must be one of this task
   that is free or belongs to this finding. A chain may name the picture of another finding, when it also names that
   finding by its number ("finding 12") and a page shows that one. A picture belongs to one finding, so the step then says
@@ -53,13 +59,17 @@ not recognised and not asked.
   Whether the reason is true is not checked; the person reads it on the finding.
 - **The picture comes first.** `capture_evidence` needs no finding: the picture belongs to the task and goes to the
   finding with the step that names it. So nothing has to be stored before.
-- **No finding is lost.** A finding is refused twice at most, and a run 20 times at most; then it is stored, and the answer
-  and the finding page say that the picture is missing. What was refused and not reported again is stored when the run
-  ends. That can be a finding the agent wanted to drop: a person decides. Storing at the end is no tool call, so it does not
-  start the report writer. If the panel stops hard between a refusal and the end of the run, the refused report is only in
-  the activity of the agent.
-- A repeated report that is a duplicate gives its picture or reason to the stored finding when that has none.
-- When the database cannot answer, nothing is refused. Steps that a person wrote are not asked about. A saved reason
+- **No finding is lost.** Nothing is held back: the finding is in the database before the tool answers, so it is there
+  after a hard stop of the panel too. The answer is no error, so it pauses no intent, and nothing counts attempts.
+- **The picture goes to the stored finding**, in one of two ways: `capture_evidence` with its `finding_id`, or the same
+  report again with a picture or a reason. Such a repeat makes no second finding, also by force, in another run or after a
+  restart. It is the same one when class and name are equal (case, spaces and punctuation do not count, and all names of XSS
+  are one class) and the texts and assets name no different host, path or parameter. Where the name says only the kind
+  ("Reflected XSS"), and when the report is forced, the summary must be equal too. Anything else is another finding, or
+  goes to the check for duplicates as before.
+- A repeat does not change the texts or the severity of the stored finding.
+- An agent can leave a finding without its picture. Then "No picture yet" stays, and a person decides.
+- When the database cannot answer, nothing is asked. Steps that a person wrote are not asked about. A saved reason
   stays when an agent replaces the steps without one.
 - Findings from before are not changed. They show "No picture yet" where it applies, because the page works that out
   when it is opened.
@@ -90,10 +100,11 @@ and the finding page say how to raise it.
 
 **Chains.** A chain rests on XSS when its class, name, summary or steps say so, or a finding that it names is one. Its limit
 is the highest severity of the findings that it names by number and that are not such an XSS, at least Medium. So a chain
-with a proven High SQL injection stays High. When every XSS that it names was seen running, or the chain has such a
+with a proven High SQL injection stays High. "No XSS needed" does not make a chain rest on XSS. When every XSS that it names was seen running, or the chain has such a
 picture itself, there is no limit. Dismissed findings do not count.
 
-**Raising it later.** An agent cannot change the severity of a stored finding, before or after this rule. It can add
+**Raising it later.** The order matters: an XSS that is reported before its picture is stored as Medium and stays so, also when
+the picture then shows that the script runs. `report_finding` tells the agent to take the picture first. An agent cannot change the severity of a stored finding, before or after this rule. It can add
 a picture with `capture_evidence` and the `finding_id`; the finding page then says that the script runs, and a person sets
 the severity. What a person sets is never changed by this rule.
 

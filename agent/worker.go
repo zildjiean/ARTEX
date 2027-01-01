@@ -1086,8 +1086,5 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// still settles (no external hard-timeout backstop needed). ctx itself carries only
 	// pause / planner kill / shutdown, which the engine distinguishes and re-queues/stops.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
-	if def.StoreReports != nil {
-		def.StoreReports() // before the writes are counted
-	}
 	return reason, tsx.Writes(), err
 }
