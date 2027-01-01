@@ -55,7 +55,7 @@ export function commonMark(suggestions: TargetSuggestion[]): SuggestionMark {
 
 export interface TargetRefusal {
   code: string; // target_invalid | target_blocked | target_gateway | target_placeholder | target_confirm | target_changed
-  reasons: string[]; // excluded | restricted | restricted_line | later_note | bracket | out_of_scope, with target_confirm
+  reasons: string[]; // excluded | restricted | restricted_line | later_note | creator_note | creator_lost | bracket | out_of_scope, with target_confirm
   target: string;
   rule?: BlockRule | null; // with target_blocked
   placeholder?: string; // with target_placeholder
@@ -164,6 +164,8 @@ export function confirmText(target: string, reasons: string[]): string {
       if (reason === "bracket")
         return t("The text has {target} in brackets or quotes or as an example. It may be a placeholder.", { target });
       if (reason === "later_note") return t("Goals or constraints were added while the task waited.");
+      if (reason === "creator_note") return t("Goals or constraints were added to a task that led to this one.");
+      if (reason === "creator_lost") return t("The text of a task that led to this one is gone.");
       return t("{target} is not in the scope of the task.", { target });
     })
     .join(" ");

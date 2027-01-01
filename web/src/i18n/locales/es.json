@@ -3446,6 +3446,8 @@
   "A line of the text that names {target} has a restriction.": "Una línea del texto que nombra {target} contiene una restricción.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "El texto tiene {target} entre paréntesis o comillas, o como ejemplo. Puede ser un marcador de posición.",
   "Goals or constraints were added while the task waited.": "Se añadieron objetivos o restricciones mientras la tarea esperaba.",
+  "Goals or constraints were added to a task that led to this one.": "Se añadieron objetivos o restricciones a una tarea que dio lugar a esta.",
+  "The text of a task that led to this one is gone.": "El texto de una tarea que dio lugar a esta ya no existe.",
   "The text seems to exclude all of them.": "El texto parece excluirlos a todos.",
   "The text has restrictions, which may be about any of them.": "El texto contiene restricciones que pueden referirse a cualquiera de ellos.",
   "Other hosts in the text ({count})": "Otros hosts del texto ({count})",

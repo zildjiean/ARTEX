@@ -3446,6 +3446,8 @@
   "A line of the text that names {target} has a restriction.": "文本中提到 {target} 的一行含有限制。",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "文本中的 {target} 位于括号或引号内，或作为示例出现，可能是占位符。",
   "Goals or constraints were added while the task waited.": "任务等待期间添加了目标或约束。",
+  "Goals or constraints were added to a task that led to this one.": "产生此任务的某个任务被添加了目标或约束。",
+  "The text of a task that led to this one is gone.": "产生此任务的某个任务的文本已不存在。",
   "The text seems to exclude all of them.": "文本似乎排除了全部主机。",
   "The text has restrictions, which may be about any of them.": "文本含有限制，可能涉及其中任何一个。",
   "Other hosts in the text ({count})": "文本中的其他主机（{count}）",

@@ -3446,6 +3446,8 @@
   "A line of the text that names {target} has a restriction.": "Một dòng của văn bản nêu {target} có hạn chế.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "Văn bản có {target} trong ngoặc, trong dấu nháy hoặc như một ví dụ. Đó có thể là phần giữ chỗ.",
   "Goals or constraints were added while the task waited.": "Mục tiêu hoặc ràng buộc đã được thêm trong khi tác vụ chờ.",
+  "Goals or constraints were added to a task that led to this one.": "Mục tiêu hoặc ràng buộc đã được thêm vào một tác vụ dẫn đến tác vụ này.",
+  "The text of a task that led to this one is gone.": "Văn bản của một tác vụ dẫn đến tác vụ này không còn nữa.",
   "The text seems to exclude all of them.": "Văn bản dường như loại trừ tất cả.",
   "The text has restrictions, which may be about any of them.": "Văn bản có các hạn chế có thể liên quan đến bất kỳ máy chủ nào trong số này.",
   "Other hosts in the text ({count})": "Các máy chủ khác trong văn bản ({count})",

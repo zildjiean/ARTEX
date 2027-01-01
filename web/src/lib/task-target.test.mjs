@@ -152,6 +152,10 @@ test("the example of a template is refused for good, and the new reasons have wo
     "A line of the text that names a.example.com has a restriction. Goals or constraints were added while the task waited.",
   );
   assert.equal(
+    confirmText("a.example.com", ["creator_note", "creator_lost"]),
+    "Goals or constraints were added to a task that led to this one. The text of a task that led to this one is gone.",
+  );
+  assert.equal(
     confirmText("a.example.com", ["bracket"]),
     "The text has a.example.com in brackets or quotes or as an example. It may be a placeholder.",
   );

@@ -3446,6 +3446,8 @@
   "A line of the text that names {target} has a restriction.": "Metinde {target} geçen bir satır kısıtlama içeriyor.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "Metinde {target} ayraç veya tırnak içinde ya da örnek olarak geçiyor. Bir yer tutucu olabilir.",
   "Goals or constraints were added while the task waited.": "Görev beklerken hedefler veya kısıtlamalar eklendi.",
+  "Goals or constraints were added to a task that led to this one.": "Bu göreve yol açan bir göreve hedefler veya kısıtlamalar eklendi.",
+  "The text of a task that led to this one is gone.": "Bu göreve yol açan bir görevin metni artık yok.",
   "The text seems to exclude all of them.": "Metin hepsini hariç tutuyor gibi görünüyor.",
   "The text has restrictions, which may be about any of them.": "Metin, bunlardan herhangi biriyle ilgili olabilecek kısıtlamalar içeriyor.",
   "Other hosts in the text ({count})": "Metindeki diğer ana makineler ({count})",

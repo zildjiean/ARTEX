@@ -2,11 +2,9 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -67,7 +65,7 @@ func (s *Server) spawnHeld(ctx context.Context, in startInput, chain []*Task, ta
 			return "", fmt.Errorf("read the goals and constraints of task #%d: %w", id, err)
 		}
 		if len(notes) > 0 { // whatever it says: the new task does not get it, and no list of words would be complete
-			return fmt.Sprintf("A person added a %s to task #%d, which the new task does not get.", notes[0].kind, id), nil
+			return fmt.Sprintf("A person added a %s to task #%d, which the new task does not get.", notes[0].Kind, id), nil
 		}
 	}
 	for _, r := range in.block {
@@ -110,75 +108,16 @@ func (s *Server) confirmedTarget(ctx context.Context, id int64) (target string, 
 	return target, chain, nil
 }
 
-// notesOfCreators returns what people added to the tasks whose agents led to this one. The
-// task does not get it itself, so the person who chooses its target has to see it.
-func (s *Server) notesOfCreators(ctx context.Context, t *Task) (out []string, err error) {
-	for seen := []*Task{t}; ; seen = append(seen, t) {
-		launch, err := t.Store.LaunchOptions(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("read the creator of task #%s: %w", t.ID, err)
-		}
-		creator, ok := s.m.Task(strconv.FormatInt(launch.CreatedByTask, 10))
-		if !ok || slices.Contains(seen, creator) {
-			return out, nil
-		}
-		t = creator
-		notes, err := t.laterNotes()
-		if err != nil {
-			return nil, fmt.Errorf("read the goals and constraints of task #%s: %w", t.ID, err)
-		}
-		for _, n := range notes {
-			for line := range strings.Lines(newlines.Replace(n.text)) {
-				if line = strings.TrimSpace(line); line != "" {
-					out = append(out, "#"+t.ID+": "+line)
-				}
-			}
-		}
-	}
-}
-
-// laterNote is a goal or a constraint that did not come from the first text of a task, or the
-// name that a person gave the task after its start.
-type laterNote struct{ kind, text string }
-
-func (t *Task) laterNotes() (out []laterNote, err error) {
+// laterNotes returns what was added to the first text of a task, and the name that a person
+// gave it after its start.
+func (t *Task) laterNotes() (out []db.TaskNote, err error) {
 	launch, err := t.Store.LaunchOptions(context.Background())
 	if err != nil {
 		return nil, err
 	}
 	if launch.Renamed && !t.awaitsTarget() { // the name of a waiting task is a part of its text
-		out = append(out, laterNote{"name", t.lifecycleSnapshot().Name})
+		out = append(out, db.TaskNote{Kind: "name", Text: t.lifecycleSnapshot().Name})
 	}
-	constraints, err := t.Store.ListConstraints()
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range constraints {
-		if c.Origin != goalDecomposer {
-			out = append(out, laterNote{"constraint", c.Text})
-		}
-	}
-	goals, err := t.Store.ListByKind(db.KindGoal, 10000)
-	if err != nil {
-		return nil, err
-	}
-	first := t.goalSnapshot()
-	for _, g := range goals {
-		var p struct {
-			Text string `json:"text"`
-		}
-		if err := json.Unmarshal(g.Payload, &p); err != nil {
-			return nil, err
-		}
-		// skip_goal_decomposition stores the first text itself, as "system".
-		if g.Origin == goalDecomposer || g.Origin == "system" && strings.Contains(first, strings.TrimSpace(p.Text)) {
-			continue
-		}
-		out = append(out, laterNote{"goal", p.Text})
-	}
-	return out, nil
+	notes, err := t.Store.LaterNotes(t.goalSnapshot())
+	return append(out, notes...), err
 }
-
-// goalDecomposer is the origin of the goals and constraints that are made from the first
-// text of a task (agent.DecomposeGoals).
-const goalDecomposer = "goals"
