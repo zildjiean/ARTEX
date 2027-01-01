@@ -3442,7 +3442,6 @@
   "The target of the text is filled in for you. Check it, then start.": "Target dari teks sudah diisikan. Periksa, lalu mulai.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "belum lengkap: {count} host yang melewati batas tetap ada karena tugas yang belum selesai",
   "Held up by the tasks:": "Tertahan oleh tugas:",
-  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} berada di dalam placeholder {placeholder}. Ganti placeholder itu dengan target, tanpa kata-kata di sekitarnya.",
   "A line of the text that names {target} has a restriction.": "Baris teks yang menyebut {target} memuat pembatasan.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "Teks memuat {target} dalam tanda kurung atau tanda kutip, atau sebagai contoh. Itu bisa jadi placeholder.",
   "Goals or constraints were added while the task waited.": "Tujuan atau batasan ditambahkan saat tugas menunggu.",

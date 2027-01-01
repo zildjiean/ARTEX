@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -102,6 +103,13 @@ func TestRefusalOfACreatorCounts(t *testing.T) {
 				hosts, _ := out["suggestions"].([]any)
 				if len(hosts) != 1 {
 					t.Fatalf("%s: offers %v", after, out)
+				}
+				// The copies are for this page alone, not for who reads the nodes.
+				for _, view := range []string{"graph", "nodes"} {
+					code, out := g.do(t, "GET", fmt.Sprintf("/api/exploration/%s?task=%d", view, last), "")
+					if raw, _ := json.Marshal(out); code != 200 || !strings.Contains(string(raw), "created_by_task") || strings.Contains(string(raw), "creators") {
+						t.Errorf("%s: %s: %d %s", after, view, code, raw)
+					}
 				}
 				if marked := hosts[0].(map[string]any)["excluded"] == true; marked != c.excluded || (out["fill"] == "") != c.excluded {
 					t.Errorf("%s: mark %v, fills %v", after, hosts, out["fill"])

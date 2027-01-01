@@ -3442,7 +3442,6 @@
   "The target of the text is filled in for you. Check it, then start.": "El objetivo del texto ya está rellenado. Compruébelo y luego inicie.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "incompleto: {count} hosts que superan el plazo se conservan por tareas sin terminar",
   "Held up by the tasks:": "Retenido por las tareas:",
-  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} está en el marcador {placeholder}. Ponga el objetivo en su lugar, sin las palabras de alrededor.",
   "A line of the text that names {target} has a restriction.": "Una línea del texto que nombra {target} contiene una restricción.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "El texto tiene {target} entre paréntesis o comillas, o como ejemplo. Puede ser un marcador de posición.",
   "Goals or constraints were added while the task waited.": "Se añadieron objetivos o restricciones mientras la tarea esperaba.",

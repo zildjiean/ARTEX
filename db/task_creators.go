@@ -125,6 +125,10 @@ WHERE t.id=$1 AND t.deleted_at IS NULL ORDER BY o.id LIMIT 1`, id, QueueModeTarg
 	return c, launch.Creators, nil
 }
 
+// creatorsKey is the field of an origin fact with what keepCreator left. No view, prompt or
+// tool result that shows the node has it: see scanNode.
+const creatorsKey = "creators"
+
 // keepCreator copies what people wrote for a task into every task that its agents led to,
 // before the task is deleted or archived. It stands in the payload of their origin fact, and
 // goes with them.

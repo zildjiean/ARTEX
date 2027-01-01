@@ -35,12 +35,15 @@ func TestPlaceholderIsNoTarget(t *testing.T) {
 			t.Errorf("%q: placeholder %q, fills %q, offers %q", c.text, p.unfilled, p.fill, found)
 		}
 	}
-	// shop.example.com stands behind the bracket as well.
-	for target, taken := range map[string]bool{"https://www.shop.example.com/": false, "shop.example.com": true, "http://shop.example.com:8080": true, "pay.shop.example.com": true, "https://pay.example.net": true} {
-		_, err := (&Server{}).check(startInput{text: thai}, startOptions{Target: target, ConfirmTarget: true})
+	// Every host needs the second confirmation when it stands in the placeholder, and no more.
+	for target, doubtful := range map[string]bool{"https://www.shop.example.com/": true, "shop.example.com": true, "http://shop.example.com:8080": true, "pay.shop.example.com": false, "https://pay.example.net": false} {
+		_, err := (&Server{}).check(startInput{text: thai}, startOptions{Target: target, preview: true})
 		refusal, _ := err.(*targetRefusal)
-		if taken != (err == nil) || !taken && (refusal == nil || refusal.Code != "target_placeholder" || !strings.HasPrefix(refusal.Example, "<TARGET URL")) {
+		if doubtful != (refusal != nil && refusal.Code == "target_confirm" && slices.Contains(refusal.Reasons, confirmBracket)) {
 			t.Errorf("%s: %v", target, err)
+		}
+		if _, err := (&Server{}).check(startInput{text: thai}, startOptions{Target: target, ConfirmTarget: true}); err != nil {
+			t.Errorf("%s, confirmed: %v", target, err)
 		}
 	}
 }
@@ -61,6 +64,8 @@ func TestHostInBracketsIsDoubtful(t *testing.T) {
 		"Target: <TARGET URL | https://shop.example.com>",
 		"Target: ${TARGET_URL:-https://shop.example.com}",
 		"Target: «the shop [https://shop.example.com]»",
+		"Target: <TARGET URL [https://shop.example.com]>",
+		"Target: <TARGET URL, for example https://shop.example.com>",
 		"Target: <<TARGET <URL> https://shop.example.com>>",
 		"Target: <" + strings.Repeat("the address of the shop ", 20) + "https://shop.example.com>",
 		"Target:\n[TARGET URL https://shop.example.com]",
@@ -86,9 +91,6 @@ func TestHostInBracketsIsDoubtful(t *testing.T) {
 			t.Errorf("%q: no line to compare", text)
 		}
 	}
-	if _, err := (&Server{}).check(startInput{text: "Target: <TARGET URL [https://shop.example.com]>"}, startOptions{Target: shopURL, ConfirmTarget: true}); err == nil {
-		t.Error("a pure placeholder is accepted")
-	}
 	for _, text := range []string{
 		"Target: https://shop.example.com",
 		"Target: <https://shop.example.com>",
@@ -113,26 +115,30 @@ func TestPlaceholderWithoutBrackets(t *testing.T) {
 	const own = "\nReport: https://docs.example.org"
 	for _, c := range []struct {
 		text, placeholder string
-		sure              bool // the example is refused also with a confirmation
 	}{
-		{"Target: TARGET URL, for example {S}", "TARGET URL, for example {S}", true},
-		{"Target: TARGET URL, for example {S}.\nTest it in full.", "TARGET URL, for example {S}.", true},
-		{"**Target:** TARGET URL, for example {S}", "** TARGET URL, for example {S}", true},
-		{"| Target | TARGET URL, for example {S} |", "TARGET URL, for example {S} |", true},
-		{"Target URL (required): e.g. {S}", "e.g. {S}", true},
-		{"Target = such as {S}", "such as {S}", true},
-		{"Target:\nTARGET URL, for example {S}", "TARGET URL, for example {S}", true},
-		{"# Target\n\nfor example {S}", "for example {S}", true},
-		{"Target: TARGET URL,\nfor example {S}", "TARGET URL, for example {S}", true},
-		{"เป้าหมาย: TARGET URL เต็ม เช่น {S}/ และทุก subdomain ของ shop.example.com", "TARGET URL เต็ม เช่น {S}/ และทุก subdomain ของ shop.example.com", true},
-		{"目标：例如 {S}", "例如 {S}", true},
-		{"Target: {S} (replace with the target)", "{S} (replace with the target)", false},
-		{"Target: {S} (replace with your real target URL)", "{S} (replace with your real target URL)", false},
-		{"Target: {S} - put the target here", "{S} - put the target here", false},
-		{"Target: {S} (replace with the target) and all subdomains of shop.example.com", "{S} (replace with the target) and all subdomains of shop.example.com", false},
-		{"Target:\n{S} (replace with the target)", "{S} (replace with the target)", false},
-		{"เป้าหมาย: {S} (แทนที่ด้วยเป้าหมายจริง)", "{S} (แทนที่ด้วยเป้าหมายจริง)", false},
-		{"Target: TARGET URL {S}", "TARGET URL {S}", false},
+		{"Target: TARGET URL, for example {S}", "TARGET URL, for example {S}"},
+		{"Target: TARGET URL, for example {S}.\nTest it in full.", "TARGET URL, for example {S}."},
+		{"**Target:** TARGET URL, for example {S}", "** TARGET URL, for example {S}"},
+		{"| Target | TARGET URL, for example {S} |", "TARGET URL, for example {S} |"},
+		{"Target URL (required): e.g. {S}", "e.g. {S}"},
+		{"Target = such as {S}", "such as {S}"},
+		{"Target:\nTARGET URL, for example {S}", "TARGET URL, for example {S}"},
+		{"# Target\n\nfor example {S}", "for example {S}"},
+		{"Target: TARGET URL,\nfor example {S}", "TARGET URL, for example {S}"},
+		{"เป้าหมาย: TARGET URL เต็ม เช่น {S}/ และทุก subdomain ของ shop.example.com", "TARGET URL เต็ม เช่น {S}/ และทุก subdomain ของ shop.example.com"},
+		{"目标：例如 {S}", "例如 {S}"},
+		{"Target: {S} (replace with the target)", "{S} (replace with the target)"},
+		{"Target: {S} (replace with your real target URL)", "{S} (replace with your real target URL)"},
+		{"Target: {S} - put the target here", "{S} - put the target here"},
+		{"Target: {S} (replace with the target) and all subdomains of shop.example.com", "{S} (replace with the target) and all subdomains of shop.example.com"},
+		{"Target:\n{S} (replace with the target)", "{S} (replace with the target)"},
+		{"เป้าหมาย: {S} (แทนที่ด้วยเป้าหมายจริง)", "{S} (แทนที่ด้วยเป้าหมายจริง)"},
+		{"Target: TARGET URL {S}", "TARGET URL {S}"},
+		// These may be the target itself.
+		{"Target: pages such as {S}/login", "pages such as {S}/login"},
+		{"เป้าหมาย: ทุกหน้าของระบบ เช่น {S}/login", "ทุกหน้าของระบบ เช่น {S}/login"},
+		{"Target: Example Shop {S}", "Example Shop {S}"},
+		{"Target: our target {S}", "our target {S}"},
 	} {
 		text, name := fill(c.text), fill(c.placeholder)
 		p := (&Server{}).suggest(startInput{text: text})
@@ -140,10 +146,10 @@ func TestPlaceholderWithoutBrackets(t *testing.T) {
 			t.Errorf("%q: placeholder %q, fills %q, offers %v", text, p.unfilled, p.fill, p.found)
 		}
 		_, err := (&Server{}).check(startInput{text: text}, startOptions{Target: shopURL, preview: true})
-		if refusal, _ := err.(*targetRefusal); refusal == nil || c.sure != (refusal.Code == "target_placeholder") || !c.sure && !slices.Contains(refusal.Reasons, confirmBracket) {
+		if refusal, _ := err.(*targetRefusal); refusal == nil || refusal.Code != "target_confirm" || !slices.Contains(refusal.Reasons, confirmBracket) {
 			t.Errorf("%q: one click: %v", text, err)
 		}
-		if _, err := (&Server{}).check(startInput{text: text}, startOptions{Target: shopURL, ConfirmTarget: true}); (err != nil) != c.sure {
+		if _, err := (&Server{}).check(startInput{text: text}, startOptions{Target: shopURL, ConfirmTarget: true}); err != nil {
 			t.Errorf("%q: confirmed: %v", text, err)
 		}
 		// The other hosts of the text are still there.

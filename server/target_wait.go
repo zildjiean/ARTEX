@@ -423,11 +423,10 @@ func parseChosenTarget(raw string) (*chosenTarget, error) {
 // targetRefusal says why a chosen target is not taken. A refusal with reasons can be
 // confirmed; one without cannot.
 type targetRefusal struct {
-	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_placeholder | target_confirm | target_changed
+	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_confirm | target_changed
 	Reasons []string  `json:"reasons,omitempty"`
 	Target  string    `json:"target,omitempty"`
 	Rule    *blockHit `json:"rule,omitempty"`        // with target_blocked
-	Example string    `json:"placeholder,omitempty"` // with target_placeholder: it stands in there
 	Lines   []string  `json:"lines,omitempty"`       // with target_confirm: the lines of the text to compare the target with
 	More    int       `json:"more_lines,omitempty"`
 	Shown   string    `json:"target_shown,omitempty"` // to send with the confirmation
@@ -448,13 +447,14 @@ const (
 )
 
 // check holds a chosen target against the block rules, the exclusions of the text and the
-// scope. A block rule is final. The other two need the person's confirmation: the reading
-// of a text can be wrong, and a scope can be older than the wish. When the text names
-// several hosts and refuses anything, every choice needs it, since the reading cannot tell
-// which host is meant. Only the one target that the form fills in and shows does not,
-// when it has a label on its own line: a heading or an allow rule is not enough. What was
-// added while the task waited always needs it, whatever it says. The texts of the tasks that
-// led to this one count like its own: it does not get them, so a person has to know them.
+// scope. Only a block rule and the LLM gateway are final. All else needs the person's
+// confirmation: the reading of a text can be wrong, and a scope can be older than the wish.
+// When the text names several hosts and refuses anything, every choice needs it, since the
+// reading cannot tell which host is meant. Only the one target that the form fills in and
+// shows does not, when it has a label on its own line: a heading or an allow rule is not
+// enough. What was added while the task waited always needs it, whatever it says. The texts
+// of the tasks that led to this one count like its own: it does not get them, so a person
+// has to know them.
 func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	c, err := parseChosenTarget(opts.Target)
 	if err != nil {
@@ -468,15 +468,9 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	if slices.Contains(in.llm, c.host) {
 		return startPlan{}, &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
 	}
-	examples, rest := placeholders(in.full())
+	examples, _ := placeholders(in.full())
 	example := placeholderOf(examples, c.host)
 	inside, _ := inBrackets(in.full())
-	if example != nil && !example.unsure {
-		if named, _ := namesHost(rest, c.host); !named || inside[c.host] {
-			return startPlan{}, &targetRefusal{Code: "target_placeholder", Target: target, Example: example.text,
-				Message: c.host + " stands in the placeholder " + example.text + " of the text; put the target in its place, without the words around it"}
-		}
-	}
 	p := startPlan{target: target, chosen: c, seen: opts.Shown != "" || opts.preview}
 	p.unfilled = firstPlaceholder(examples)
 	p.lines, p.more = in.notes(c.host)
@@ -495,6 +489,7 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	case reading.sameLine && reading.only() == c.host:
 		reasons, why = append(reasons, confirmLine), append(why, "a line of the text that names "+c.host+" has a restriction")
 	}
+	// A real target can stand there as well ("Target: pages such as https://shop.example.com").
 	if example != nil || inside[c.host] {
 		reasons, why = append(reasons, confirmBracket), append(why, "the text has "+c.host+" in brackets or quotes or as an example, so it may be a placeholder")
 	}

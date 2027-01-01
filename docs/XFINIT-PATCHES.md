@@ -230,7 +230,8 @@ Deploy notes:
   needs the same second confirmation, and the lines stand on the page with the number of their task. Whatever was added
   later to one of them always needs the second confirmation (`creator_note`). Nothing is filled in from these texts.
   When such a task is deleted or archived, the same transaction copies its texts into the payload of the origin fact of
-  each task that it led to (`creators`), where they go with that task. **So a deleted task leaves its texts there as long as a
+  each task that it led to (`creators`), where they go with that task. Only the page of the target reads them: they are left out wherever the node is
+  shown (`scanNode`). **So a deleted task leaves its texts there as long as a
   task that its agents led to exists.** When nothing is left, because the creator was deleted before this change or while
   the waiting task was in the archive, a person has to confirm a second time (`creator_lost`). An older image
   ignores `creators`.
@@ -241,14 +242,18 @@ Deploy notes:
   What a person is asked: goals and constraints that were added while the task waited count as part of its text; they
   are always shown and always need the second confirmation. The line that names the target stands first among the lines
   and is never cut. The hosts of the LLM gateway and of every stored LLM profile
-  are no target, for good; a profile without an address counts with the default one of its provider. Neither is the
-  example in a placeholder of a template that nobody filled in ("<TARGET URL, for example https://www.example.com>"),
-  unless the text names the host elsewhere, too; the form says that the placeholder is still there. The same without brackets, when words
-  behind the target label call the host an example ("Target: TARGET URL, for example https://www.example.com"). When only
-  the word "target" stands there once more ("Target: https://www.example.com (replace with the target)"), the placeholder is
-  named and the host is not offered, but a person can type it and confirm it a second time. Every other host that
-  stands only in brackets or quotes beside other words ("[https://www.example.com the shop]", `${URL:-www.example.com}`)
-  may be a placeholder as well as the target: it is not filled in, and choosing it needs the second confirmation. One host in a line with a word
+  are no target, for good; a profile without an address counts with the default one of its provider. Nothing else but a
+  block rule refuses for good: a person can start on every other host that they confirm a second time.
+
+  A host in a placeholder of a template that nobody filled in ("<TARGET URL, for example https://www.example.com>") is
+  not filled in, and not offered unless the text names it elsewhere, too; the form says that the placeholder is still
+  there. The same without brackets, when words behind the target label call the host an example ("Target: TARGET URL, for
+  example https://www.example.com") or the word "target" stands there once more ("Target: https://www.example.com (replace
+  with the target)"). A real target can have the same form ("Target: pages such as https://shop.example.com/login",
+  "Target: our target https://shop.example.com"): it has to be typed and confirmed a second time. A host that stands only in brackets or quotes beside other
+  words ("[https://www.example.com the shop]", `${URL:-www.example.com}`) is offered, not filled in, and needs the second
+  confirmation as well. Not seen as a placeholder: an example that stands behind the host ("https://www.example.com
+  (example)"), or behind another label than that of a target ("URL: TARGET URL, for example ..."). One host in a line with a word
   of a refusal is not filled in, unless a target label names it on its own line. A block rule of the kind `exact_url`
   refuses exactly the URL that it names: a rule for `/admin` does not refuse `/admin/`, nor the host. To keep a task away
   from a host, block the domain or the address.

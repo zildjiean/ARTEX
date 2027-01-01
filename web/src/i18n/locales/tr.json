@@ -3442,7 +3442,6 @@
   "The target of the text is filled in for you. Check it, then start.": "Metindeki hedef sizin için dolduruldu. Kontrol edin, sonra başlatın.",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "tamamlanmadı: süresi geçen {count} ana makine bitmemiş görevler yüzünden kalıyor",
   "Held up by the tasks:": "Şu görevler tutuyor:",
-  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target}, {placeholder} yer tutucusunun içinde. Yerine, çevresindeki sözcükler olmadan hedefi yazın.",
   "A line of the text that names {target} has a restriction.": "Metinde {target} geçen bir satır kısıtlama içeriyor.",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "Metinde {target} ayraç veya tırnak içinde ya da örnek olarak geçiyor. Bir yer tutucu olabilir.",
   "Goals or constraints were added while the task waited.": "Görev beklerken hedefler veya kısıtlamalar eklendi.",

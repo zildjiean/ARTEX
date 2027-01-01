@@ -24,9 +24,8 @@ func isLookupHost(host string) bool {
 // placeholder is a part of a template that nobody filled in: "<TARGET URL, for example
 // https://www.example.com>".
 type placeholder struct {
-	text   string
-	hosts  []string // the examples in it
-	unsure bool     // only the form of the line says so: a person can confirm the host
+	text  string
+	hosts []string // the examples in it
 }
 
 var (
@@ -114,7 +113,7 @@ var (
 // target label, or behind the one in the line above, stand
 //   - words that call the host an example: "Target: TARGET URL, for example https://www.example.com";
 //   - or the word "target" once more, before the host or at the end of a remark behind it:
-//     "Target: https://www.example.com (replace with the target)". This one is unsure.
+//     "Target: https://www.example.com (replace with the target)".
 //
 // without is the line without the sentence of the placeholder.
 func openPlaceholder(line, above string) (p placeholder, without string, ok bool) {
@@ -149,7 +148,7 @@ func openPlaceholder(line, above string) (p placeholder, without string, ok bool
 			remark = text[end:m.start]
 		}
 	}
-	// A host in brackets is left to inBrackets, which is never sure.
+	// A host in brackets is left to inBrackets, which names no placeholder.
 	if !reExampleWord.MatchString(before) || strings.ContainsAny(before, openers) {
 		if i := strings.IndexAny(remark, ")]>）】"); i >= 0 {
 			remark = remark[:i]
@@ -159,7 +158,6 @@ func openPlaceholder(line, above string) (p placeholder, without string, ok bool
 		if !again && (about == nil || !strings.ContainsFunc(reLabelFill.ReplaceAllString(about[1], ""), unicode.IsLetter)) {
 			return p, "", false
 		}
-		p.unsure = true
 	}
 	p.text = shortNote(tightBrackets.Replace(strings.Join(strings.Fields(before+text[first.start:to]), " ")))
 	return p, text[:from] + " " + text[to:], true

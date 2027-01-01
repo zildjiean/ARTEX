@@ -3442,7 +3442,6 @@
   "The target of the text is filled in for you. Check it, then start.": "已為您填入文字中的目標。請核對後再開始。",
   "not complete: {count} hosts past the limit stay because of unfinished tasks": "未完成：{count} 個超過期限的主機因未結束的任務而保留",
   "Held up by the tasks:": "被以下任務阻止：",
-  "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.": "{target} 位於預留位置 {placeholder} 中。請用目標替換整個預留位置，不要保留周圍的文字。",
   "A line of the text that names {target} has a restriction.": "文字中提到 {target} 的一行含有限制。",
   "The text has {target} in brackets or quotes or as an example. It may be a placeholder.": "文字中的 {target} 位於括號或引號內，或作為範例出現，可能是預留位置。",
   "Goals or constraints were added while the task waited.": "任務等待期間新增了目標或約束。",

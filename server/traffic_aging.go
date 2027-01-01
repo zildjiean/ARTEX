@@ -323,6 +323,8 @@ type trafficAging struct {
 	maxPlans int
 	// patience is agingPatience.
 	patience time.Duration
+	// hold is traffic.AgingOptions.Hold.
+	hold time.Duration
 
 	awakeMu sync.Mutex
 	awakeAt time.Time  // up to when awake has counted
@@ -792,7 +794,7 @@ func (a *trafficAging) work(ctx context.Context, tr *traffic.Traffic, manual boo
 		return nil
 	}
 	res, err = tr.RunAging(ctx, traffic.AgingOptions{
-		Targets: targets, Stop: stop, Allowed: allowed, Delete: remove, MinFree: agingMinFree, Grace: a.grace, Progress: a.setProgress,
+		Targets: targets, Stop: stop, Allowed: allowed, Delete: remove, MinFree: agingMinFree, Grace: a.grace, Hold: a.hold, Progress: a.setProgress,
 	})
 	if err == nil {
 		err = planErr
