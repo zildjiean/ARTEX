@@ -286,6 +286,11 @@ func (b *BrowserProxy) verifyAuth(header string) bool {
 func (b *BrowserProxy) handle(client net.Conn) {
 	_ = client.SetReadDeadline(time.Now().Add(browserProxyHeaderTimeout))
 	br := bufio.NewReader(client)
+	// A browser opens connections in advance. One that stays unused is closed without a
+	// word: the browser would take an answer for the one to its next request.
+	if _, err := br.Peek(1); err != nil {
+		return
+	}
 	req, err := readBrowserProxyRequest(br)
 	if err != nil {
 		writeBrowserProxyStatus(client, 400, "Bad Request")

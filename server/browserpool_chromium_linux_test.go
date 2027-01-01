@@ -535,6 +535,8 @@ true`, profile, b.b.id.dir, pid, secret[0], web, recording, sharedSite, secret[1
 	})
 
 	t.Run("take over touches one browser", func(t *testing.T) {
+		// The call below waits for all of the 30 seconds. So the connections that
+		// Chromium opened in advance time out, and the next page must load all the same.
 		code, _ := w.do(t, "POST", "/api/browser/control", fmt.Sprintf(`{"browser":%q,"action":"take"}`, runs[1].b.scope))
 		if code != 200 {
 			t.Fatal(code)
