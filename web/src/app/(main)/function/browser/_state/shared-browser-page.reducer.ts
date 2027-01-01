@@ -85,7 +85,7 @@ export function sharedBrowserPageReducer(
   if (isRequestAction<"control">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
     case "poolLoaded": {
-      const names = action.status.browsers?.map((b) => b.browser) ?? [];
+      const names = (action.status.browsers ?? []).map((b) => b.browser);
       const next = { ...state, pool: action.status };
       const shown = names.includes(state.selected)
         ? next

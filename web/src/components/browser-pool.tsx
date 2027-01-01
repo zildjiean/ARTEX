@@ -72,7 +72,15 @@ export function BrowserDriver({ browser }: { browser: TaskBrowser }) {
   return <Badge variant="outline">{t("Idle since {time}", { time: browserClock(browser.last_use) })}</Badge>;
 }
 
-function BrowserRow({ browser, selected, onSelect }: { browser: TaskBrowser; selected: boolean; onSelect: () => void }) {
+function BrowserRow({
+  browser,
+  selected,
+  onSelect,
+}: {
+  browser: TaskBrowser;
+  selected: boolean;
+  onSelect: () => void;
+}) {
   return (
     <li
       className={cn(
@@ -254,7 +262,9 @@ export function BrowserSettings({
               onChange={(e) => setDraft((d) => ({ ...d, free: e.target.value }))}
             />
             <p id="browser-free-note" className="text-muted-foreground text-xs">
-              {t("Below this no new browser starts and the task waits. 0 turns it off; with one browser it does not apply.")}{" "}
+              {t(
+                "Below this no new browser starts and the task waits. 0 turns it off; with one browser it does not apply.",
+              )}{" "}
               {(pool.free_mb ?? -1) >= 0 && t("Free now: {size}", { size: formatBytes((pool.free_mb ?? 0) * MB) })}
             </p>
           </div>

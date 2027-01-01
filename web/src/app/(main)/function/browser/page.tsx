@@ -272,11 +272,7 @@ export default function SharedBrowserPage() {
   } else {
     placeholder = (
       <>
-        <span>
-          {t(
-            "A browser starts when an agent of a task needs it. Choose one in the list to watch it here.",
-          )}
-        </span>
+        <span>{t("A browser starts when an agent of a task needs it. Choose one in the list to watch it here.")}</span>
         {pool.error && <span className="text-red-600 dark:text-red-400">{pool.error}</span>}
         <Button size="sm" disabled={busy} onClick={() => void run(() => api.browserStart())}>
           {busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PlayIcon className="size-3.5" />}

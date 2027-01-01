@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 // dynamic entries, while retaining the existing literal-call coverage check.
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const localeDir = join(root, "src/i18n/locales");
+// Dictionaries that cover only some pages (PARTIAL in src/i18n/index.ts): a text that is
+// missing shows in English. What they have is checked like the others.
+const partial = new Set(["th.json"]);
 const errors = [];
 const dictionaries = readdirSync(localeDir)
   .filter((name) => name.endsWith(".json"))
@@ -38,11 +41,12 @@ for (const file of files) {
   }
 }
 
-const allKeys = new Set(dictionaries.flatMap(([, dict]) => Object.keys(dict)));
+const allKeys = new Set(dictionaries.flatMap(([name, dict]) => (partial.has(name) ? [] : Object.keys(dict))));
 if (!dictionaries.length) errors.push("No locale dictionaries found");
 for (const [name, dict] of dictionaries) {
   for (const key of new Set([...allKeys, ...calls.keys()])) {
     if (!Object.hasOwn(dict, key)) {
+      if (partial.has(name)) continue;
       errors.push(`${name}: missing ${JSON.stringify(key)} (${calls.get(key) ?? "dictionary parity"})`);
       continue;
     }
@@ -54,6 +58,9 @@ for (const [name, dict] of dictionaries) {
     } else if (!preservesFormatting(key, value)) {
       errors.push(`${name}: formatting tag mismatch for ${JSON.stringify(key)}`);
     }
+  }
+  for (const key of partial.has(name) ? Object.keys(dict) : []) {
+    if (!allKeys.has(key)) errors.push(`${name}: ${JSON.stringify(key)} is no text of the UI`);
   }
   console.log(`i18n: ${calls.size} literal keys checked against ${Object.keys(dict).length} ${name} entries`);
 }
