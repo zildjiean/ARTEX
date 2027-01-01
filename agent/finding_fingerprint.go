@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,6 +64,25 @@ func FindingFingerprint(in db.RecordFindingInput) string {
 		return ""
 	}
 	h := sha256.Sum256([]byte(vulnClass + "\x00" + assetKey + "\x00" + endpointKey))
+	return "fp:" + hex.EncodeToString(h[:16])
+}
+
+// droppedAssetFingerprint is the fingerprint of a report whose asset ids were all
+// refused: class, the refused ids, every host in the text, and the endpoint. The
+// same report with the same wrong id is one finding, as it was while such ids were
+// stored; the hosts keep reports of different systems apart.
+func droppedAssetFingerprint(in db.RecordFindingInput) string {
+	vulnClass := normalizeFingerprintToken(in.VulnClass)
+	if len(in.DroppedAssetIDs) == 0 || vulnClass == "" {
+		return ""
+	}
+	assetKey, _ := canonicalFindingAssetKey(in.DroppedAssetIDs, "")
+	corpus := strings.Join([]string{in.Name, in.Summary, in.Evidence}, "\n")
+	endpointKey := canonicalFindingEndpointKey(corpus, "")
+	if assetKey == "" || endpointKey == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte("dropped\x00" + vulnClass + "\x00" + assetKey + "\x00" + strings.Join(db.NamedHosts(corpus), ",") + "\x00" + endpointKey))
 	return "fp:" + hex.EncodeToString(h[:16])
 }
 
@@ -304,12 +324,13 @@ func isDismissedFindingStatus(status string) bool {
 // fingerprintDuplicate checks already registered active findings in this task,
 // its directly related tasks, and tasks sharing the same assets for an exact
 // deterministic fingerprint match (#473).
-func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerprintMatch, bool) {
+func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingInput) (findingFingerprintMatch, bool) {
 	if t.ts == nil {
 		return findingFingerprintMatch{}, false
 	}
 	candFP := FindingFingerprint(in)
-	if candFP == "" {
+	candDropped := droppedAssetFingerprint(in)
+	if candFP == "" && candDropped == "" {
 		return findingFingerprintMatch{}, false
 	}
 	nodes, err := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -364,10 +385,11 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 			continue
 		}
 		var payload struct {
-			VulnClass string `json:"vulnclass"`
-			Name      string `json:"name"`
-			Summary   string `json:"summary"`
-			Status    string `json:"status"`
+			VulnClass string  `json:"vulnclass"`
+			Name      string  `json:"name"`
+			Summary   string  `json:"summary"`
+			Status    string  `json:"status"`
+			Dropped   []int64 `json:"dropped_asset_ids"`
 			Evidence  struct {
 				PoC string `json:"poc"`
 			} `json:"evidence"`
@@ -378,22 +400,33 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 		if isDismissedFindingStatus(payload.Status) {
 			continue
 		}
-		existingFP := FindingFingerprint(db.RecordFindingInput{
-			VulnClass: payload.VulnClass,
-			Name:      payload.Name,
-			Summary:   payload.Summary,
-			Evidence:  payload.Evidence.PoC,
-			AssetIDs:  m.AssetIDs,
-		})
-		if existingFP != "" && existingFP == candFP {
-			slog.Info("[dedup] deterministic fingerprint matched existing finding",
-				"finding_id", n.FindingID, "node_id", n.ID, "fingerprint", candFP)
-			return findingFingerprintMatch{
-				FindingID:   n.FindingID,
-				NodeID:      n.ID,
-				Fingerprint: candFP,
-			}, true
+		existing := db.RecordFindingInput{
+			VulnClass:       payload.VulnClass,
+			Name:            payload.Name,
+			Summary:         payload.Summary,
+			Evidence:        payload.Evidence.PoC,
+			AssetIDs:        m.AssetIDs,
+			DroppedAssetIDs: payload.Dropped,
 		}
+		candFP := candFP
+		if candDropped != "" && candDropped == droppedAssetFingerprint(existing) {
+			candFP = candDropped
+		} else if existingFP := FindingFingerprint(existing); existingFP == "" || existingFP != candFP {
+			continue
+		}
+		if len(in.DroppedAssetIDs)+len(existing.DroppedAssetIDs) > 0 {
+			// Without an asset only the texts tell two systems apart.
+			if same, err := t.ts.SameFindingHosts(ctx, n.FindingID, in); err != nil || !same {
+				continue
+			}
+		}
+		slog.Info("[dedup] deterministic fingerprint matched existing finding",
+			"finding_id", n.FindingID, "node_id", n.ID, "fingerprint", candFP)
+		return findingFingerprintMatch{
+			FindingID:   n.FindingID,
+			NodeID:      n.ID,
+			Fingerprint: candFP,
+		}, true
 	}
 	return findingFingerprintMatch{}, false
 }

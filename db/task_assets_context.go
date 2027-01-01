@@ -151,7 +151,9 @@ tested AS (
 // companies, scope membership is additionally bounded to those companies:
 // assets are global and a reused IP:port may still be owned by another company
 // from an earlier run, so an ip/cidr/domain rule alone must never surface
-// another company's assets in this task's asset library.
+// another company's assets in this task's asset library. Rows without a company
+// are judged by their host and their tasks (otherCompanyAsset), on the joined row:
+// in an EXISTS, PostgreSQL judges every asset of every task first.
 const scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
@@ -203,12 +205,64 @@ scope_matches AS (
   ` + contextICPMatch + `
 ),
 target AS (
-  SELECT a.id
-  FROM scope_matches a
+  SELECT m.id
+  FROM scope_matches m JOIN assets a ON a.id=m.id
   WHERE NOT EXISTS (SELECT 1 FROM task_companies)
-     OR a.company_id IS NULL
-     OR a.company_id IN (SELECT company_id FROM task_companies)
+     OR m.company_id IN (SELECT company_id FROM task_companies)
+     OR (m.company_id IS NULL AND NOT ` + otherCompanyAsset + `)
 )`
+
+// The fragments below judge the asset row a for the tasks in context_tasks.
+const (
+	// contextCompanies are the companies these tasks work for.
+	contextCompanies = `(
+  SELECT company_id FROM task_companies
+  UNION SELECT t.company_id FROM tasks t JOIN context_tasks ctx ON ctx.task_id=t.id WHERE t.company_id IS NOT NULL)`
+
+	// assetHostCompanies are the owners of the host a service or an endpoint runs
+	// on. Its own row often has no company, and then it belongs to them. One SELECT
+	// per type, so each uses the unique index of its type: with OR, every asset in
+	// scope searched the whole table.
+	assetHostCompanies = `(
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='ip' AND h.ip = COALESCE(NULLIF(a.domain,''), a.ip)
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='subdomain' AND h.domain = a.domain
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='root_domain' AND h.domain = a.domain
+  UNION ALL
+  SELECT h.company_id FROM assets h
+  WHERE a.type IN ('service','endpoint') AND h.company_id IS NOT NULL AND h.type='root_domain' AND h.domain = a.root_domain)`
+
+	// assetTaskCompanies are the companies of the tasks a is attached to.
+	assetTaskCompanies = `(
+  SELECT t.company_id FROM tasks t WHERE t.id = ANY(a.task_ids) AND t.company_id IS NOT NULL
+  UNION SELECT ts.company_id FROM task_scope ts WHERE ts.task_id = ANY(a.task_ids) AND ts.company_id IS NOT NULL)`
+
+	// otherCompanyAsset: the host belongs to other companies only, or only tasks of
+	// other companies have the asset. What these tasks have themselves is theirs,
+	// also when another customer uses the same private address.
+	otherCompanyAsset = `(
+  NOT EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id = ANY(a.task_ids)) AND (
+  (EXISTS (SELECT 1 FROM ` + assetHostCompanies + ` o)
+   AND NOT EXISTS (SELECT 1 FROM ` + assetHostCompanies + ` o WHERE o.company_id IN ` + contextCompanies + `))
+  OR (cardinality(a.task_ids) > 0
+   AND NOT EXISTS (SELECT 1 FROM unnest(a.task_ids) v(id)
+         WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=v.id AND t.company_id IS NOT NULL
+              UNION ALL SELECT 1 FROM task_scope ts WHERE ts.task_id=v.id AND ts.company_id IS NOT NULL))
+   AND NOT EXISTS (SELECT 1 FROM ` + assetTaskCompanies + ` o WHERE o.company_id IN ` + contextCompanies + `))))`
+
+	// unclearPrivateAsset: a private address, which every customer can have, that
+	// nothing ties to the companies of these tasks.
+	unclearPrivateAsset = `(
+  EXISTS (SELECT 1 FROM unnest(ARRAY['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10','169.254.0.0/16','127.0.0.0/8','fc00::/7','fe80::/10','::1/128']::inet[]) private(net)
+          WHERE try_inet(COALESCE(NULLIF(a.domain,''), a.ip)) <<= private.net)
+  AND NOT EXISTS (
+    SELECT 1 FROM (SELECT a.company_id UNION SELECT company_id FROM ` + assetHostCompanies + ` h UNION SELECT company_id FROM ` + assetTaskCompanies + ` t) o
+    WHERE o.company_id IN ` + contextCompanies + `))`
+)
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
 // scopes of its direct source tasks. TaskScope.TaskID preserves provenance.

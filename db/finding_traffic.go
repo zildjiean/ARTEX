@@ -534,6 +534,12 @@ type RecordFindingInput struct {
 	// note to the caller instead.
 	CVSSVector string
 	AssetIDs   []int64
+	// DroppedAssetIDs are ids the report gave that are not assets of the task. The
+	// node keeps them so that the same report is recognized when it comes again.
+	DroppedAssetIDs []int64
+	// Steps are the steps as the model sent them. They are only read to compare
+	// reports; SaveAgentFindingSteps stores them.
+	Steps json.RawMessage
 }
 
 type RecordedFinding struct {
@@ -596,6 +602,9 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
 	if in.CVSSVector != "" {
 		payloadMap["cvss_vector"] = in.CVSSVector
+	}
+	if len(in.DroppedAssetIDs) > 0 {
+		payloadMap["dropped_asset_ids"] = in.DroppedAssetIDs
 	}
 	payload, _ := json.Marshal(payloadMap)
 	out := &RecordedFinding{}

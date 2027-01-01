@@ -596,12 +596,7 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 }
 
 func (s *AssetStore) queryTaskAssets(taskID int64, q string, args ...any) ([]*Asset, error) {
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	assets, err := scanAssets(rows)
+	assets, err := s.queryAssetsNoJIT(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -611,6 +606,25 @@ func (s *AssetStore) queryTaskAssets(taskID int64, q string, args ...any) ([]*As
 		}
 	}
 	return assets, nil
+}
+
+// queryAssetsNoJIT runs a query without PostgreSQL's compiler: for the long scope
+// queries it took seconds, more than the query itself.
+func (s *AssetStore) queryAssetsNoJIT(q string, args ...any) ([]*Asset, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`SET LOCAL jit = off`); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAssets(rows)
 }
 
 // QueryDSLInScope is QueryDSL restricted to assets that BELONG to taskID's (and its
