@@ -54,11 +54,10 @@ export function commonMark(suggestions: TargetSuggestion[]): SuggestionMark {
 }
 
 export interface TargetRefusal {
-  code: string; // target_invalid | target_blocked | target_gateway | target_placeholder | target_confirm | target_changed
-  reasons: string[]; // excluded | restricted | restricted_line | later_note | bracket | out_of_scope, with target_confirm
+  code: string; // target_invalid | target_blocked | target_gateway | target_confirm | target_changed
+  reasons: string[]; // excluded | restricted | restricted_line | later_note | creator_note | creator_lost | bracket | out_of_scope, with target_confirm
   target: string;
   rule?: BlockRule | null; // with target_blocked
-  placeholder?: string; // with target_placeholder
   lines: string[]; // with target_confirm, like those of TargetPreview
   moreLines: number;
   shown: string;
@@ -110,14 +109,13 @@ export function targetView(typed: string | null, { preview, refusal }: TargetAns
 // targetRefusal returns the refusal of a typed target, or null for any other error.
 export function targetRefusal(error: unknown): TargetRefusal | null {
   if (!(error instanceof ApiError)) return null;
-  const { code, reasons, target, rule, placeholder, lines, more_lines, target_shown } = error.details;
+  const { code, reasons, target, rule, lines, more_lines, target_shown } = error.details;
   if (typeof code !== "string" || !code.startsWith("target_")) return null;
   return {
     code,
     reasons: Array.isArray(reasons) ? reasons.map(String) : [],
     target: typeof target === "string" ? target : "",
     rule: rule as BlockRule | undefined,
-    placeholder: typeof placeholder === "string" ? placeholder : "",
     lines: Array.isArray(lines) ? lines.map(String) : [],
     moreLines: Number(more_lines) || 0,
     shown: typeof target_shown === "string" ? target_shown : "",
@@ -134,14 +132,6 @@ export function refusalText(refusal: TargetRefusal): string {
       return blockedText(target, refusal.rule);
     case "target_gateway":
       return t("{target} is the LLM gateway of this installation and cannot be a target.", { target });
-    case "target_placeholder":
-      return t(
-        "{target} stands in the placeholder {placeholder}. Put the target in its place, without the words around it.",
-        {
-          target,
-          placeholder: refusal.placeholder ?? "",
-        },
-      );
     case "target_confirm":
       return confirmText(target, refusal.reasons);
     case "target_changed":
@@ -164,6 +154,8 @@ export function confirmText(target: string, reasons: string[]): string {
       if (reason === "bracket")
         return t("The text has {target} in brackets or quotes or as an example. It may be a placeholder.", { target });
       if (reason === "later_note") return t("Goals or constraints were added while the task waited.");
+      if (reason === "creator_note") return t("Goals or constraints were added to a task that led to this one.");
+      if (reason === "creator_lost") return t("The text of a task that led to this one is gone.");
       return t("{target} is not in the scope of the task.", { target });
     })
     .join(" ");

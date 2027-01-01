@@ -34,19 +34,27 @@ var (
 	reBeforeSpace = regexp.MustCompile(`^\S*`)
 )
 
-// reTemplateWord tells that what stands beside it is an example, and not the target itself.
-// A word that is missing here makes the host doubtful, no more (brackets).
-var reTemplateWord = regexp.MustCompile(`(?i)\be\.\s?g\b|\bz\.\s?B\b|\b(?:for example|for instance|example|such as|placeholder|(?:target|your)[ _-]?(?:url|host|domain|site|address|ip|target)|por ejemplo|por exemplo|par exemple|zum beispiel|contoh|misalnya|örnek)\b|ví dụ|เช่น|ตัวอย่าง|例如|比如|示例|範例`)
+// exampleWords tell that what stands beside them is an example, and not the target itself.
+const exampleWords = `\be\.\s?g\b|\bz\.\s?B\b|\b(?:for example|for instance|example|such as|por ejemplo|por exemplo|par exemple|zum beispiel|contoh|misalnya|örnek)\b|ví dụ|เช่น|ตัวอย่าง|例如|比如|示例|範例`
+
+// reTemplateWord matches them, and the words that stand where the target belongs. A word that
+// is missing here makes the host doubtful, no more (brackets).
+var (
+	reExampleWord  = regexp.MustCompile(`(?i)` + exampleWords)
+	reTemplateWord = regexp.MustCompile(`(?i)` + exampleWords + `|\b(?:placeholder|(?:target|your)[ _-]?(?:url|host|domain|site|address|ip|target))\b`)
+)
 
 // placeholders returns the brackets that hold an example of a host, and those that stand
 // where the target belongs. "<https://shop.example.com>" is only a way to write a URL.
 // In curly brackets it can be code, and in square ones a remark: these count only behind a
-// target label.
-func placeholders(text string) (out []placeholder) {
-	for line := range strings.SplitSeq(newlines.Replace(text), "\n") {
-		if !strings.ContainsAny(line, "<{[") {
-			continue
-		}
+// target label. A line with a target label and no such bracket can be one as well (openPlaceholder).
+// rest is the text without them.
+func placeholders(text string) (out []placeholder, rest string) {
+	lines := strings.Split(newlines.Replace(text), "\n")
+	above := "" // the last line with text
+	for i, line := range lines {
+		n := len(out)
+		cut := []byte(line)
 		for _, at := range rePlaceholder.FindAllStringSubmatchIndex(line, -1) {
 			angle := at[2] >= 0
 			from, to := max(at[2], at[4], at[6]), max(at[3], at[5], at[7])
@@ -72,21 +80,124 @@ func placeholders(text string) (out []placeholder) {
 			case angle && reMarkupTag.MatchString(line[from:to]) && !labelled:
 				continue
 			}
-			out = append(out, placeholder{line[at[0]:at[1]], hosts})
+			out = append(out, placeholder{text: line[at[0]:at[1]], hosts: hosts})
+			for j := at[0]; j < at[1]; j++ {
+				cut[j] = ' '
+			}
+		}
+		lines[i] = string(cut)
+		if len(out) == n {
+			if p, without, ok := openPlaceholder(line, above); ok {
+				out, lines[i] = append(out, p), without
+			}
+		}
+		if strings.TrimSpace(line) != "" {
+			above = line
 		}
 	}
-	return out
+	return out, strings.Join(lines, "\n")
+}
+
+var (
+	// reTargetLead matches the target label that a line starts with.
+	reTargetLead = regexp.MustCompile(lineStart + labelBefore + labelWords)
+	reLabelEnd   = regexp.MustCompile(`[:：=|–—]|\s-\s`)
+	reTargetWord = regexp.MustCompile(`(?i)\btargets?\b|เป้าหมาย|目标`)
+	// reAboutTarget matches a remark that ends with the target: "replace with the target".
+	reAboutTarget = regexp.MustCompile(`(?i)^(.*)(?:\btargets?\b|เป้าหมาย|目标)(?:` + labelRest + `|[.,!])*(?:\pL+[\s).,!\]]*)?$`)
+	reLabelFill   = regexp.MustCompile(`(?i)` + labelRest + `|` + labelBefore)
+	tightBrackets = strings.NewReplacer("( ", "(", " )", ")")
+)
+
+// openPlaceholder reads a placeholder without brackets from the form of a line: behind its
+// target label, or behind the one in the line above, stand
+//   - words that call the host an example: "Target: TARGET URL, for example https://www.example.com";
+//   - or the word "target" once more, before the host or at the end of a remark behind it:
+//     "Target: https://www.example.com (replace with the target)".
+//
+// without is the line without the sentence of the placeholder.
+func openPlaceholder(line, above string) (p placeholder, without string, ok bool) {
+	text := spacedOut(line)
+	mentions := slices.DeleteFunc(hostMentions(text, nil), func(m hostMention) bool { return m.last.IsValid() || namesNoHost(text, m) })
+	if len(mentions) == 0 {
+		return p, "", false
+	}
+	first, from, label := mentions[0], 0, ""
+	before := text[:first.start]
+	if value, found := behindLabel(before); found {
+		from = len(before) - len(value)
+		label, before = before[:from], value
+	} else if value, found := behindLabel(above); found && len(hostMentions(spacedOut(above), nil)) == 0 {
+		label, before = above[:len(above)-len(value)], value+" "+before
+	} else {
+		return p, "", false
+	}
+	// The sentence of the host goes on behind its address.
+	end := len(text)
+	if i := strings.IndexAny(text[first.start:], endOfAddress); i >= 0 {
+		end = first.start + i
+	}
+	end = max(first.end, first.start+len(strings.TrimRight(text[first.start:end], ".,;!?。；，")))
+	to := end + sentences("x" + text[end:])[0][1] - 1 // "x" stands for the address
+	remark := text[end:to]
+	for _, m := range mentions {
+		if m.start >= first.start && m.start < to {
+			p.hosts = append(p.hosts, m.names...)
+		}
+		if m.start >= end && m.start < to && len(remark) > m.start-end {
+			remark = text[end:m.start]
+		}
+	}
+	// A host in brackets is left to inBrackets, which names no placeholder.
+	if !reExampleWord.MatchString(before) || strings.ContainsAny(before, openers) {
+		if i := strings.IndexAny(remark, ")]>）】"); i >= 0 {
+			remark = remark[:i]
+		}
+		about := reAboutTarget.FindStringSubmatch(blankHarmless(remark)) // not "no other targets"
+		again := reTemplateWord.MatchString(before) || reTargetWord.MatchString(label) && reTargetWord.MatchString(before)
+		if !again && (about == nil || !strings.ContainsFunc(reLabelFill.ReplaceAllString(about[1], ""), unicode.IsLetter)) {
+			return p, "", false
+		}
+	}
+	p.text = shortNote(tightBrackets.Replace(strings.Join(strings.Fields(before+text[first.start:to]), " ")))
+	return p, text[:from] + " " + text[to:], true
+}
+
+// behindLabel returns what stands behind the target label that a line starts with.
+func behindLabel(line string) (value string, ok bool) {
+	lead := reTargetLead.FindStringIndex(line)
+	if lead == nil {
+		return "", false
+	}
+	if end := reLabelEnd.FindStringIndex(line[lead[1]:]); end != nil {
+		return line[lead[1]+end[1]:], true
+	}
+	return "", rePlainLabel.MatchString(line) // "# Target"
+}
+
+// namesHost reports whether a text names a host, and whether it does so for the host itself
+// and not for all below it.
+func namesHost(text, host string) (named, itself bool) {
+	text = spacedOut(text)
+	mentions := hostMentions(text, []string{host})
+	raw := maskHosts(text, mentions)
+	for _, m := range mentions {
+		if slices.Contains(m.names, host) && !namesNoHost(text, m) {
+			named, itself = true, itself || !m.namesSuffix(raw)
+		}
+	}
+	return named, itself
 }
 
 // placeholderOf returns the placeholder that a host is only an example of: the host itself,
 // its www twin, or a domain above it.
-func placeholderOf(all []placeholder, host string) string {
-	for _, p := range all {
+func placeholderOf(all []placeholder, host string) *placeholder {
+	for i, p := range all {
 		if slices.ContainsFunc(p.hosts, func(h string) bool { return h == host || h == twin(host) || strings.HasSuffix(h, "."+host) }) {
-			return p.text
+			return &all[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 // closers are the ends of the forms that a template, or a remark, is written in.

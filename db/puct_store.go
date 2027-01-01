@@ -211,14 +211,18 @@ RETURNING `+nodeCols, s.expID, owner, token, ids))
 // node. The record is bookkeeping: every prompt, tool result and view that shows an intent
 // shows the payload of its node.
 func withoutIntentRecord(payload []byte) json.RawMessage {
-	if !bytes.Contains(payload, []byte(`"`+puctKeyName+`"`)) {
+	return withoutField(payload, puctKeyName)
+}
+
+func withoutField(payload []byte, key string) json.RawMessage {
+	if !bytes.Contains(payload, []byte(`"`+key+`"`)) {
 		return payload
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(payload, &fields) != nil {
 		return payload
 	}
-	delete(fields, puctKeyName)
+	delete(fields, key)
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false) // the text is shown as it was written

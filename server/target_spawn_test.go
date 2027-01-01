@@ -89,6 +89,8 @@ func TestSpawnedTaskTakesOnlyTheConfirmedTarget(t *testing.T) {
 		{"no host", confirmed, "planner", map[string]any{"goal": noTargetGoal}, shopURL},
 		{"the target", confirmed, "planner", login, shopURL},
 		{"the target, and a rule for the work", confirmed, "planner", map[string]any{"goal": "Test shop.example.com, but no brute force."}, shopURL},
+		{"the target as an example", confirmed, "planner", map[string]any{"goal": "Target: pages of the shop such as https://shop.example.com/login"}, shopURL},
+		{"another host as an example", confirmed, "planner", map[string]any{"goal": "Target: pages of the shop such as https://pay.example.com/login"}, ""},
 		{"its text excludes the target", confirmed, "planner", map[string]any{"goal": "shop.example.com is out of scope."}, ""},
 		{"another host", confirmed, "planner", map[string]any{"goal": other}, ""},
 		{"two hosts", confirmed, "planner", map[string]any{"goal": "Compare shop.example.com and api.example.com."}, ""},
@@ -227,15 +229,15 @@ func TestDecomposedGoalsAreNoLaterNote(t *testing.T) {
 		notes, err := task.laterNotes()
 		got := make([]string, len(notes))
 		for i, n := range notes {
-			got[i] = n.kind
+			got[i] = n.Kind
 		}
 		if err != nil || strings.Join(got, " ") != want {
 			t.Fatalf("%q, %v, want %q", got, err, want)
 		}
 	}
-	add("SQL injection in shop.example.com is proved", goalDecomposer)
+	add("SQL injection in shop.example.com is proved", db.GoalDecomposer)
 	add("Test shop.example.com.", "system") // skip_goal_decomposition
-	if _, err := task.Store.AddConstraint("deny", "No DoS on shop.example.com", goalDecomposer); err != nil {
+	if _, err := task.Store.AddConstraint("deny", "No DoS on shop.example.com", db.GoalDecomposer); err != nil {
 		t.Fatal(err)
 	}
 	want("")

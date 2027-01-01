@@ -710,7 +710,10 @@ func TestTrafficAgingChangesDuringASlowCheck(t *testing.T) {
 // Slow answers of PostgreSQL say nothing about how much can be deleted at once.
 func TestTrafficAgingSlowDatabase(t *testing.T) {
 	f := busyFixture(t, 160)
-	f.slowMark(0.15)
+	// An answer takes longer than a batch may hold the lock, and a batch of a slow machine
+	// does not: with the usual 30 ms its size would say more about the machine.
+	f.s.aging.hold, f.s.aging.patience = 500*time.Millisecond, time.Minute
+	f.slowMark(0.6)
 	batches := 0
 	f.s.aging.stepHook = func(s string) {
 		if s != "checked" {

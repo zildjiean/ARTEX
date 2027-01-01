@@ -70,10 +70,11 @@ const waitingAdvice = "This is no error and nothing is lost: the task is stored 
 
 // startInput is what the start of a task is decided on.
 type startInput struct {
-	text           string   // taskText
-	later          []string // goals and constraints that were added while the task waited
-	parents        []string // those of the tasks whose agents led to this one, which it does not get itself
-	llm            []string // the hosts of the LLM gateway and of the LLM profiles, never a target
+	text           string           // taskText
+	later          []string         // goals and constraints that were added while the task waited
+	creators       []db.TaskCreator // the tasks whose agents led to this one, which does not get their texts itself
+	lost           int64            // one of them of which nothing is known any more, 0 = none
+	llm            []string         // the hosts of the LLM gateway and of the LLM profiles, never a target
 	allow, block   []db.AssetInterceptRule
 	domains, cidrs []string    // the scope that the task has or will have
 	sources        []foundHost // the root of each source task, or of the task whose agent starts this one
@@ -115,7 +116,8 @@ func (s *Server) suggest(in startInput) startPlan {
 	reading := readText(in.full(), rules)
 	p := s.propose(reading, rules, in)
 	p.fromLabel = p.fill != "" && reading.byName[hostOf(p.fill)] != nil && reading.byName[hostOf(p.fill)].labelled
-	p.unfilled = firstPlaceholder(placeholders(in.full()))
+	examples, _ := placeholders(in.full())
+	p.unfilled = firstPlaceholder(examples)
 	if !in.android {
 		return p
 	}
@@ -147,11 +149,42 @@ func (s *Server) propose(reading *textReading, rules []ruleTarget, in startInput
 			found = append([]foundHost{{fill, restricts(reading.raw), reading.excludes(canonicalTargetHost(host), nil), false}}, found...)
 		}
 	}
-	examples := placeholders(in.full())
-	example := func(target string) bool { return placeholderOf(examples, hostOf(target)) != "" }
-	found = slices.DeleteFunc(found, func(f foundHost) bool { return example(f.Target) })
+	examples, rest := placeholders(in.full())
+	example := func(target string) bool { return placeholderOf(examples, hostOf(target)) != nil }
+	found = slices.DeleteFunc(found, func(f foundHost) bool {
+		if !example(f.Target) {
+			return false
+		}
+		_, itself := namesHost(rest, hostOf(f.Target))
+		return !itself
+	})
 	if inside, _ := inBrackets(in.full()); example(fill) || inside[hostOf(fill)] {
 		fill = ""
+	}
+	if len(in.creators) > 0 { // what they refuse counts like the text itself
+		whole := readText(in.whole(), rules)
+		refuses := restricts(whole.raw)
+		for i, f := range found {
+			var page *url.URL
+			if h := reading.byName[hostOf(f.Target)]; h != nil {
+				page = h.page
+			}
+			found[i].Restricted = f.Restricted || refuses
+			found[i].Excluded = f.Excluded || whole.excludes(hostOf(f.Target), page)
+		}
+		rank := func(f foundHost) int {
+			switch {
+			case f.Lookup:
+				return 2
+			case f.Excluded:
+				return 1
+			}
+			return 0
+		}
+		slices.SortStableFunc(found, func(a, b foundHost) int { return rank(a) - rank(b) })
+		if fill != "" && whole.excludes(hostOf(fill), nil) {
+			fill = ""
+		}
 	}
 	p := startPlan{reason: noTargetRead, found: s.offerable(slices.Clone(found), in)}
 	switch refused := cmp.Or(fill, firstTarget(found)); {
@@ -270,25 +303,59 @@ func (in startInput) full() string {
 	return strings.Join(append([]string{in.text}, in.later...), "\n\n"+goalMark)
 }
 
-// notes are the lines to compare the target with. What was added while the task waited, or
-// to the task whose agent created it, is always among them. The line that names the target stands first and is never left out.
-func (in startInput) notes(target string) (lines []string, more int) {
-	for _, text := range slices.Concat(in.later, in.parents) {
-		for line := range strings.Lines(newlines.Replace(text)) {
-			if line = strings.TrimSpace(line); line == "" {
-				continue
-			}
-			if len(lines) == maxNotes {
-				more++
-				continue
-			}
-			lines = append(lines, shortNote(line))
+// whole is full and what people wrote for the tasks whose agents led to this one. Only what
+// speaks against a target is read from it, never a target.
+func (in startInput) whole() string {
+	parts := []string{in.full()}
+	for _, c := range in.creators {
+		parts = append(parts, taskText(c.Name, c.Description, c.Goal))
+		for _, n := range c.Notes {
+			parts = append(parts, n.Text)
 		}
 	}
+	return strings.Join(parts, "\n\n"+goalMark)
+}
+
+// notes are the lines to compare the target with. What was added while the task waited, or
+// to a task that led to this one, is always among them, and the lines of such a task that name
+// the target come right behind. Lines of such a task begin with its number. The line of the
+// own text that names the target stands first and is never left out.
+func (in startInput) notes(target string) (lines []string, more int) {
 	all, first := readNotes(in.text, target)
-	if i := slices.Index(all, first); i >= 0 {
+	i := slices.Index(all, first)
+	if i >= 0 {
 		all = slices.Delete(all, i, i+1)
-	} else if inside, _ := inBrackets(in.full()); len(lines)+len(all) == 0 && !inside[target] {
+	}
+	var added []string
+	add := func(prefix, text string) {
+		for line := range strings.Lines(newlines.Replace(text)) {
+			if line = strings.TrimSpace(line); line != "" {
+				added = append(added, prefix+line)
+			}
+		}
+	}
+	for _, text := range in.later {
+		add("", text)
+	}
+	for _, c := range in.creators {
+		prefix := "#" + strconv.FormatInt(c.Task, 10) + ": "
+		for _, n := range c.Notes {
+			add(prefix, n.Text)
+		}
+		theirs, names := readNotes(taskText(c.Name, c.Description, c.Goal), target)
+		if names != "" && !slices.Contains(theirs, names) {
+			theirs = append([]string{names}, theirs...)
+		}
+		for _, line := range theirs {
+			if target != "" && strings.Contains(strings.ToLower(line), target) {
+				lines = append(lines, prefix+line)
+			} else {
+				all = append(all, prefix+line)
+			}
+		}
+	}
+	lines, more = cutNotes(append(added, lines...))
+	if inside, _ := inBrackets(in.full()); i < 0 && len(lines)+len(all) == 0 && !inside[target] {
 		first = "" // nothing to compare
 	}
 	own, rest := cutNotes(all)
@@ -356,12 +423,11 @@ func parseChosenTarget(raw string) (*chosenTarget, error) {
 // targetRefusal says why a chosen target is not taken. A refusal with reasons can be
 // confirmed; one without cannot.
 type targetRefusal struct {
-	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_placeholder | target_confirm | target_changed
+	Code    string    `json:"code"` // target_invalid | target_blocked | target_gateway | target_confirm | target_changed
 	Reasons []string  `json:"reasons,omitempty"`
 	Target  string    `json:"target,omitempty"`
-	Rule    *blockHit `json:"rule,omitempty"`        // with target_blocked
-	Example string    `json:"placeholder,omitempty"` // with target_placeholder: it stands in there
-	Lines   []string  `json:"lines,omitempty"`       // with target_confirm: the lines of the text to compare the target with
+	Rule    *blockHit `json:"rule,omitempty"`  // with target_blocked
+	Lines   []string  `json:"lines,omitempty"` // with target_confirm: the lines of the text to compare the target with
 	More    int       `json:"more_lines,omitempty"`
 	Shown   string    `json:"target_shown,omitempty"` // to send with the confirmation
 	Message string    `json:"error"`
@@ -374,17 +440,21 @@ const (
 	confirmRestricted = "restricted"      // several hosts, and the text refuses something
 	confirmLine       = "restricted_line" // one host, and a line that names it refuses something
 	confirmLater      = "later_note"      // goals or constraints were added while the task waited
+	confirmCreator    = "creator_note"    // or to a task that led to this one
+	confirmLost       = "creator_lost"    // what people wrote for such a task is not known any more
 	confirmBracket    = "bracket"         // it stands only in brackets or quotes beside other words, or belongs to an example
 	confirmScope      = "out_of_scope"
 )
 
 // check holds a chosen target against the block rules, the exclusions of the text and the
-// scope. A block rule is final. The other two need the person's confirmation: the reading
-// of a text can be wrong, and a scope can be older than the wish. When the text names
-// several hosts and refuses anything, every choice needs it, since the reading cannot tell
-// which host is meant. Only the one target that the form fills in and shows does not,
-// when it has a label on its own line: a heading or an allow rule is not enough. What was
-// added while the task waited always needs it, whatever it says.
+// scope. Only a block rule and the LLM gateway are final. All else needs the person's
+// confirmation: the reading of a text can be wrong, and a scope can be older than the wish.
+// When the text names several hosts and refuses anything, every choice needs it, since the
+// reading cannot tell which host is meant. Only the one target that the form fills in and
+// shows does not, when it has a label on its own line: a heading or an allow rule is not
+// enough. What was added while the task waited always needs it, whatever it says. The texts
+// of the tasks that led to this one count like its own: it does not get them, so a person
+// has to know them.
 func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	c, err := parseChosenTarget(opts.Target)
 	if err != nil {
@@ -398,13 +468,9 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	if slices.Contains(in.llm, c.host) {
 		return startPlan{}, &targetRefusal{Code: "target_gateway", Target: target, Message: c.host + " is the LLM gateway of this installation and cannot be a target"}
 	}
-	examples := placeholders(in.full())
+	examples, _ := placeholders(in.full())
 	example := placeholderOf(examples, c.host)
-	inside, outside := inBrackets(in.full())
-	if example != "" && !outside[c.host] {
-		return startPlan{}, &targetRefusal{Code: "target_placeholder", Target: target, Example: example,
-			Message: c.host + " stands in the placeholder " + example + " of the text; put the target in its place, without the words around it"}
-	}
+	inside, _ := inBrackets(in.full())
 	p := startPlan{target: target, chosen: c, seen: opts.Shown != "" || opts.preview}
 	p.unfilled = firstPlaceholder(examples)
 	p.lines, p.more = in.notes(c.host)
@@ -414,7 +480,7 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 		page = c.url
 	}
 	rules := exactAllowTargets(in.allow)
-	reading := readText(in.full(), append(slices.Clone(rules), ruleTarget{host: c.host}))
+	reading := readText(in.whole(), append(slices.Clone(rules), ruleTarget{host: c.host}))
 	switch {
 	case reading.excludes(c.host, page):
 		reasons, why = append(reasons, confirmExcluded), append(why, "the text of the task may exclude "+c.host)
@@ -423,11 +489,18 @@ func (s *Server) check(in startInput, opts startOptions) (startPlan, error) {
 	case reading.sameLine && reading.only() == c.host:
 		reasons, why = append(reasons, confirmLine), append(why, "a line of the text that names "+c.host+" has a restriction")
 	}
-	if example != "" || inside[c.host] {
+	// A real target can stand there as well ("Target: pages such as https://shop.example.com").
+	if example != nil || inside[c.host] {
 		reasons, why = append(reasons, confirmBracket), append(why, "the text has "+c.host+" in brackets or quotes or as an example, so it may be a placeholder")
 	}
 	if len(in.later) > 0 {
 		reasons, why = append(reasons, confirmLater), append(why, "goals or constraints were added while the task waited")
+	}
+	if i := slices.IndexFunc(in.creators, func(c db.TaskCreator) bool { return len(c.Notes) > 0 }); i >= 0 {
+		reasons, why = append(reasons, confirmCreator), append(why, fmt.Sprintf("goals or constraints were added to task #%d, which led to this one", in.creators[i].Task))
+	}
+	if in.lost > 0 {
+		reasons, why = append(reasons, confirmLost), append(why, fmt.Sprintf("the text of task #%d, which led to this one, is gone", in.lost))
 	}
 	if len(in.domains)+len(in.cidrs) > 0 && !inScope(c.host, in.domains, in.cidrs) {
 		reasons, why = append(reasons, confirmScope), append(why, c.host+" is not in the scope of the task")
@@ -454,7 +527,7 @@ func (in startInput) mark(target string, reasons []string) string {
 			rules = append(rules, r.Action+" "+r.Kind+" "+r.Pattern)
 		}
 	}
-	raw, _ := json.Marshal([]any{newlines.Replace(in.full()), rules, in.domains, in.cidrs, target, reasons, in.parents})
+	raw, _ := json.Marshal([]any{newlines.Replace(in.full()), rules, in.domains, in.cidrs, target, reasons, in.creators, in.lost})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
 }
@@ -715,10 +788,10 @@ func (s *Server) waitingInput(ctx context.Context, t *Task) (in startInput, err 
 		return in, fmt.Errorf("read the goals and constraints of the task: %w", err)
 	}
 	for _, n := range later {
-		in.later = append(in.later, n.text)
+		in.later = append(in.later, n.Text)
 	}
-	if in.parents, err = s.notesOfCreators(ctx, t); err != nil {
-		return in, err
+	if in.creators, in.lost, err = s.m.pg.TaskCreators(taskID); err != nil {
+		return in, fmt.Errorf("read the tasks that led to task #%d: %w", taskID, err)
 	}
 	if in.block, in.allow, err = s.m.Assets().TaskInterceptRulesSplitContext(ctx, taskID); err != nil {
 		return in, fmt.Errorf("read the rules of the task: %w", err)

@@ -138,18 +138,14 @@ test("a mark that all hosts have stands once above them", () => {
   assert.equal(commonMark([]), "");
 });
 
-test("the example of a template is refused for good, and the new reasons have words", async () => {
-  const placeholder = "<TARGET URL, for example https://www.example.com>";
-  const target = "https://www.example.com";
-  const refusal = targetRefusal(await answer(409, { error: "x", code: "target_placeholder", target, placeholder }));
-  assert.equal(
-    refusalText(refusal),
-    `${target} stands in the placeholder ${placeholder}. Put the target in its place, without the words around it.`,
-  );
-  assert.equal(targetView(target, { preview: null, refusal }).problem, refusal);
+test("the reasons of a second confirmation have words", () => {
   assert.equal(
     confirmText("a.example.com", ["restricted_line", "later_note"]),
     "A line of the text that names a.example.com has a restriction. Goals or constraints were added while the task waited.",
+  );
+  assert.equal(
+    confirmText("a.example.com", ["creator_note", "creator_lost"]),
+    "Goals or constraints were added to a task that led to this one. The text of a task that led to this one is gone.",
   );
   assert.equal(
     confirmText("a.example.com", ["bracket"]),

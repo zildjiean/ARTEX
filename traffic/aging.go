@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -250,6 +251,8 @@ type AgingOptions struct {
 	// Grace is how long a replaced index stays readable for a request that chose it
 	// just before the switch.
 	Grace time.Duration
+	// Hold is what one batch aims to hold the write lock for, 0 = agingHold.
+	Hold time.Duration
 	// Progress is called when a step begins and every second in it, for display only.
 	Progress func(AgingProgress)
 
@@ -563,12 +566,13 @@ func (r *agingRun) step(fn func(tx *sql.Tx) error) (time.Duration, error) {
 	return held, r.rest(held, waited)
 }
 
-// adapt sizes the next batch so that it holds the lock for about agingHold.
-func adapt(n int, held time.Duration, lo, hi int) int {
+// adapt sizes the next batch so that it holds the lock for about opt.Hold.
+func (r *agingRun) adapt(n int, held time.Duration, lo, hi int) int {
+	aim := cmp.Or(r.opt.Hold, agingHold)
 	switch {
-	case held > agingHold:
-		n = int(float64(n) * float64(agingHold) / float64(held))
-	case held < agingHold/2:
+	case held > aim:
+		n = int(float64(n) * float64(aim) / float64(held))
+	case held < aim/2:
 		n *= 2
 	}
 	return min(max(n, lo), hi)
@@ -614,7 +618,7 @@ func (r *agingRun) packHost(tg AgingTarget) error {
 			if err != nil {
 				return err
 			}
-			limit = adapt(limit, held, 1, 512)
+			limit = r.adapt(limit, held, 1, 512)
 			r.did(int64(len(items)))
 			if err := r.trim(); err != nil {
 				return err
@@ -1060,7 +1064,7 @@ func (r *agingRun) retire() error {
 			if gone == 0 {
 				break
 			}
-			n = adapt(n, held, 16, 1<<15)
+			n = r.adapt(n, held, 16, 1<<15)
 			if i == 0 {
 				r.did(gone * agingPageSize)
 			}
@@ -1223,7 +1227,7 @@ ORDER BY e.ts,e.rowid LIMIT ?`, tg.Host, tg.UpTo, ts, rowid, limit)
 		if err := r.rest(held, waited); err != nil {
 			return err
 		}
-		limit = adapt(limit, held, 1, 500)
+		limit = r.adapt(limit, held, 1, 500)
 		r.did(int64(len(ids)))
 		if err := r.trim(); err != nil {
 			return err
@@ -1350,7 +1354,7 @@ func (r *agingRun) shrink(keep int64) error {
 		if after <= keep || after >= before {
 			return nil
 		}
-		r.pages = adapt(r.pages, held, 16, reclaimChunkPages)
+		r.pages = r.adapt(r.pages, held, 16, reclaimChunkPages)
 		if err := r.rest(held, waited); err != nil {
 			return err
 		}
