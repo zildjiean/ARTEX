@@ -17,7 +17,7 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { BrowserTaskLink } from "@/components/task-browser";
+import { BrowserList, BrowserSettings, BrowserTaskLink } from "@/components/browser-pool";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,16 +25,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { MOCK } from "@/lib/mock/enabled";
+import { startPolling } from "@/lib/polling";
 import type { SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
 
-// The shared browser: the same Chromium the agents drive through the browser MCP.
-// The page shows its viewed tab live (CDP screencast frames over SSE). Take over to
+// The browsers the agents drive through the browser MCP, one for each task that has
+// one. The page lists them and shows the viewed tab of one of them live (CDP screencast frames over SSE). Take over to
 // solve a CAPTCHA, enter an OTP or sign in; the agent's browser tools wait while
 // you hold control, and continue in the same tab with the same cookies after
-// Hand back. See server/sharedbrowser.go.
+// Hand back. See
+// server/browserpool.go and server/sharedbrowser.go.
 
 const EMPTY: SharedBrowserStatus = {
   enabled: true,
@@ -70,13 +72,14 @@ function tabLabel(tab: { title: string; url: string }): string {
 
 export default function SharedBrowserPage() {
   const [state, dispatch] = React.useReducer(sharedBrowserPageReducer, EMPTY, initSharedBrowserPageState);
-  const { status, frame, connected } = state;
+  const { pool, selected, status, frame, connected } = state;
   const { value: address, editing: editingAddress } = state.address;
   const { pending: busy, error } = state.requests.control;
 
   const viewRef = React.useRef<HTMLDivElement>(null);
   const imgRef = React.useRef<HTMLImageElement>(null);
   const queue = React.useRef<SharedBrowserInput[]>([]);
+  const queueFor = React.useRef(""); // the browser that the waiting input is for
   const flushTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressed = React.useRef(false);
   const lastMove = React.useRef(0);
@@ -90,50 +93,57 @@ export default function SharedBrowserPage() {
     if (!editingAddress) dispatch({ type: "addressChanged", patch: { value: viewedTab?.url ?? "" } });
   }, [viewedTab?.url, editingAddress]);
 
-  // Live view: status and frame events.
+  // The list of all browsers. A link may name the one to show.
+  const wanted = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (MOCK) return;
-    let es: ReturnType<typeof openSSE> | null = null;
-    let closed = false;
-    const open = () => {
-      es = openSSE("/api/browser/stream");
-      es.onopen = () => dispatch({ type: "connectionChanged", connected: true });
-      es.onerror = () => dispatch({ type: "connectionChanged", connected: false }); // The stream reconnects by itself.
-      es.onmessage = (e) => {
-        try {
-          const ev = JSON.parse(e.data) as
-            | { type: "status"; status: SharedBrowserStatus }
-            | { type: "frame"; data: string };
-          if (ev.type === "status")
-            dispatch({ type: "statusChanged", status: { ...ev.status, tabs: ev.status.tabs ?? [] } });
-          else if (ev.type === "frame") dispatch({ type: "frameReceived", frame: ev.data });
-        } catch {
-          /* ignore a malformed event */
-        }
-      };
+    wanted.current ??= new URLSearchParams(window.location.search).get("browser") ?? "";
+    const poller = startPolling({
+      ask: (signal) => api.browserStatus(selected || wanted.current || "", signal),
+      apply: (s) => {
+        wanted.current = "";
+        dispatch({ type: "poolLoaded", status: s });
+      },
+      failed: (e) => {
+        if (wanted.current === "") return; // a later round answers; only the first one leaves the page empty
+        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) });
+      },
+      delay: 4000,
+    });
+    return () => poller.stop();
+  }, [selected]);
+
+  // Live view of the chosen browser: status and frame events.
+  const open = status.enabled && !!pool.browsers?.some((b) => b.browser === selected && !b.starting);
+  React.useEffect(() => {
+    if (MOCK || !open) return;
+    const es = openSSE(`/api/browser/stream?browser=${encodeURIComponent(selected)}`);
+    es.onopen = () => dispatch({ type: "connectionChanged", connected: true });
+    es.onerror = () => dispatch({ type: "connectionChanged", connected: false }); // The stream reconnects by itself.
+    es.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data) as
+          | { type: "status"; status: SharedBrowserStatus }
+          | { type: "frame"; data: string };
+        if (ev.type === "status")
+          dispatch({
+            type: "viewChanged",
+            browser: selected,
+            status: { ...ev.status, tabs: ev.status.tabs ?? [] },
+          });
+        else if (ev.type === "frame") dispatch({ type: "frameReceived", browser: selected, frame: ev.data });
+      } catch {
+        /* ignore a malformed event */
+      }
     };
-    // The stream answers 409 when the shared browser is turned off: read the status first.
-    api
-      .browserStatus()
-      .then((s) => {
-        if (closed) return;
-        dispatch({ type: "statusChanged", status: s });
-        if (s.enabled) open();
-      })
-      .catch((e: unknown) =>
-        dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
-      );
-    return () => {
-      closed = true;
-      es?.close();
-    };
-  }, []);
+    return () => es.close();
+  }, [open, selected]);
 
   const run = React.useCallback(async (fn: () => Promise<SharedBrowserStatus | undefined>) => {
     dispatch({ type: "request/started", key: "control" });
     try {
       const s = await fn();
-      if (s) dispatch({ type: "statusChanged", status: { ...s, tabs: s.tabs ?? [] } });
+      if (s) dispatch({ type: "poolLoaded", status: { ...s, tabs: s.tabs ?? [] } });
     } catch (e) {
       dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -142,8 +152,8 @@ export default function SharedBrowserPage() {
   }, []);
 
   const control = React.useCallback(
-    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(action, target)),
-    [run],
+    (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(selected, action, target)),
+    [run, selected],
   );
 
   // Input is batched: one request per ~30ms instead of one per event.
@@ -153,17 +163,20 @@ export default function SharedBrowserPage() {
     queue.current = [];
     if (!events.length) return;
     api
-      .browserInput(events)
+      .browserInput(queueFor.current, events)
       .catch((e: unknown) =>
         dispatch({ type: "request/failed", key: "control", error: e instanceof Error ? e.message : String(e) }),
       );
   }, []);
   const send = React.useCallback(
     (ev: SharedBrowserInput) => {
+      // What was typed for one browser never goes to another.
+      if (queueFor.current !== selected) queue.current = [];
+      queueFor.current = selected;
       queue.current.push(ev);
       if (!flushTimer.current) flushTimer.current = setTimeout(flush, 30);
     },
-    [flush],
+    [flush, selected],
   );
 
   // Pointer position as fractions of the frame; the server maps them to page pixels.
@@ -244,6 +257,8 @@ export default function SharedBrowserPage() {
     if (address.trim()) void control("goto", address.trim());
   };
 
+  const shownTask = pool.browsers?.find((b) => b.browser === selected)?.task;
+
   let holder: "operator" | "agent" | "idle" = "idle";
   if (status.operator) holder = "operator";
   else if (status.agent) holder = "agent";
@@ -257,12 +272,8 @@ export default function SharedBrowserPage() {
   } else {
     placeholder = (
       <>
-        <span>
-          {t(
-            "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.",
-          )}
-        </span>
-        {status.error && <span className="text-red-600 dark:text-red-400">{status.error}</span>}
+        <span>{t("A browser starts when an agent of a task needs it. Choose one in the list to watch it here.")}</span>
+        {pool.error && <span className="text-red-600 dark:text-red-400">{pool.error}</span>}
         <Button size="sm" disabled={busy} onClick={() => void run(() => api.browserStart())}>
           {busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <PlayIcon className="size-3.5" />}
           {t("Start browser")}
@@ -275,10 +286,10 @@ export default function SharedBrowserPage() {
     <div className="flex flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">{t("Shared browser")}</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{t("Browsers of the tasks")}</h1>
           <p className="text-muted-foreground text-sm">
             {t(
-              "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
+              "Each task that uses the browser has one of its own. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
             )}
           </p>
         </div>
@@ -308,27 +319,26 @@ export default function SharedBrowserPage() {
         </div>
       )}
 
-      {status.enabled && (status.task || !!status.waiting_tasks?.length) && (
-        <div className="grid gap-1 rounded-lg border px-3 py-2 text-sm">
-          {status.task && (
-            <p>
-              {t("Open for task")} <BrowserTaskLink task={status.task} />
-            </p>
-          )}
-          {!!status.waiting_tasks?.length && (
-            <p className="flex flex-wrap gap-x-2">
-              <span className="text-muted-foreground">{t("Waiting for the browser")}:</span>
-              {status.waiting_tasks.map((task) => (
-                <BrowserTaskLink key={task.id} task={task} />
-              ))}
-            </p>
-          )}
+      {pool.enabled && pool.browsers && (
+        <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <BrowserList
+            pool={pool}
+            selected={selected}
+            onSelect={(browser) => dispatch({ type: "browserSelected", browser })}
+          />
+          <BrowserSettings pool={pool} onSaved={(s) => dispatch({ type: "poolLoaded", status: s })} />
         </div>
       )}
 
+      {status.enabled && shownTask && (
+        <h2 className="break-words font-medium text-sm">
+          {t("On view: the browser of task")} <BrowserTaskLink task={shownTask} />
+        </h2>
+      )}
+
       {status.enabled && !status.headed && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
-          <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm">
+          <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             {t(
               "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",

@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { GlobeIcon } from "lucide-react";
 
+import { BrowserDriver, browserClock } from "@/components/browser-pool";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -17,7 +18,7 @@ import { queryKeys } from "@/lib/query/keys";
 import type { SharedBrowserStatus } from "@/lib/types";
 
 // The task option "Use browser": the shared browser goes only to tasks with it on,
-// to one of them at a time. See server/sharedbrowser_tasks.go.
+// each with a browser of its own. See server/browserpool.go.
 
 function useBrowserStatus(enabled: boolean, refetchInterval?: number) {
   return useQuery({
@@ -44,17 +45,6 @@ function setupProblem(status: SharedBrowserStatus | undefined): string {
   return "";
 }
 
-const taskHref = (id: string) => `/function/tasks/detail?id=${encodeURIComponent(id)}`;
-
-export function BrowserTaskLink({ task }: { task: { id: string; name: string } }) {
-  return (
-    <Link prefetch={false} className="font-medium underline-offset-4 hover:underline" href={taskHref(task.id)}>
-      #{task.id}
-      {task.name && ` ${task.name}`}
-    </Link>
-  );
-}
-
 /** The switch in the form of a new task. */
 export function TaskBrowserField({
   open,
@@ -79,7 +69,7 @@ export function TaskBrowserField({
       </div>
       <p id="task-use-browser-note" className="text-muted-foreground text-xs">
         {t(
-          "Off by default. While on, agents of this task open pages in the shared browser, which you can watch and take over. One task has the browser at a time; others go on without it. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.",
+          "Off by default. While on, agents of this task open pages in a browser of its own, which you can watch and take over. When all browsers are in use, the task goes on without one and gets one later. With the network target gate on, block rules also hold for what a page loads; rules on a URL only while traffic capture is on. You can change this later on the task overview.",
         )}
       </p>
       {problem && <p className="text-amber-800 text-xs dark:text-amber-300">{problem}</p>}
@@ -96,8 +86,8 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
   const on = saved ?? stored;
   const { data: status } = useBrowserStatus(true, on && !finished ? 10_000 : undefined);
   const problem = setupProblem(status);
-  const has = status?.task?.id === taskId;
-  const waits = status?.waiting_tasks?.some((w) => w.id === taskId) ?? false;
+  const own = status?.browsers?.find((b) => b.task?.id === taskId);
+  const wait = status?.waiting_tasks?.find((w) => w.id === taskId);
 
   React.useEffect(() => {
     if (saved !== null && saved === stored) setSaved(null);
@@ -115,36 +105,34 @@ export function TaskBrowserCard({ taskId, stored, finished }: { taskId: string; 
     }
   }
 
-  let note: React.ReactNode = t("Off: agents of this task get no shared browser.");
-  if (on) note = t("On: the next agent run of this task that finds the browser free gets it.");
+  let note: React.ReactNode = t("Off: agents of this task get no browser.");
+  if (on) note = t("On: the next agent run of this task gets a browser when one is free.");
   if (on && problem)
     note = null; // it says why no run gets it
-  else if (on && has) note = t("The browser is open with the profile of this task.");
-  else if (on && waits)
-    note = status?.task ? (
-      <>
-        {t("Another task has the browser:")} <BrowserTaskLink task={status.task} />
-      </>
-    ) : (
-      t("The browser is busy. A later run of this task gets it when it is free.")
-    );
+  else if (on && own) note = t("This task has a browser of its own now.");
+  else if (on && wait?.reason === "memory")
+    note = t("The server has too little free memory for another browser. A later run of this task gets one.");
+  else if (on && wait)
+    note = t("All {count} browsers are in use. A later run of this task gets one when it is free.", {
+      count: status?.places ?? 1,
+    });
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-          <GlobeIcon className="size-4 text-sky-500" /> {t("Shared browser")}
-          {on && has && !problem && <Badge variant="secondary">{t("Has the browser")}</Badge>}
-          {on && waits && !problem && (
+          <GlobeIcon className="size-4 text-sky-500" /> {t("Browser")}
+          {on && own && !problem && <BrowserDriver browser={own} />}
+          {on && wait && !own && !problem && (
             <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
-              {t("Waiting for the browser")}
+              {t("Waiting for a browser since {time}", { time: browserClock(wait.since) })}
             </Badge>
           )}
           {on && status?.enabled && (
             <Link
               prefetch={false}
               className="ms-auto font-normal text-muted-foreground text-xs underline-offset-4 hover:underline"
-              href="/function/browser"
+              href={own ? `/function/browser?browser=${encodeURIComponent(own.browser)}` : "/function/browser"}
             >
               {t("Open live view")}
             </Link>

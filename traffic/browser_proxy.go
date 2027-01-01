@@ -76,6 +76,7 @@ type BrowserProxy struct {
 	authURL       string
 	noise         func(ctx context.Context, host, path string) bool
 	allowUnauth   bool
+	onlyUID       atomic.Uint32 // OnlyUser
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -182,6 +183,11 @@ func (b *BrowserProxy) AuthURL() string {
 	return b.authURL
 }
 
+// OnlyUser makes the proxy drop every client that does not run as this user. A
+// direct Chromium sends no credentials, so without it any local process could send
+// requests in the name and the scope of this task. Zero accepts every client.
+func (b *BrowserProxy) OnlyUser(uid uint32) { b.onlyUID.Store(uid) }
+
 // Addr returns the loopback host:port the proxy listens on.
 func (b *BrowserProxy) Addr() string {
 	if b == nil || b.ln == nil {
@@ -229,6 +235,9 @@ func (b *BrowserProxy) acceptLoop() {
 			defer b.wg.Done()
 			defer b.untrack(conn)
 			defer conn.Close()
+			if uid := b.onlyUID.Load(); uid != 0 && !LoopbackClientIs(conn.RemoteAddr().String(), conn.LocalAddr().String(), uid) {
+				return
+			}
 			b.handle(conn)
 		}()
 	}

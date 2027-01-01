@@ -38,7 +38,7 @@ func mcpGateKey(name string) string {
 // hostTools, if set, returns runtime host tools (currently the traffic tools when
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
-func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *sharedBrowser, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
+func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context) ([]actool.CoreTool, map[string][]string), priv ExecPrivilege, browser *browserPool, taskProxyFactory ...func(string) (*traffic.BrowserProxy, error)) {
 	var taskBrowserProxy func(string) (*traffic.BrowserProxy, error)
 	for _, fn := range taskProxyFactory {
 		if fn != nil {
@@ -51,7 +51,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// The run's identity for the shared browser's lease & profile isolation (sharedbrowser_guard.go).
 		browserRunInfo := agent.RunInfoFrom(ctx)
 		browserHolder, browserLabel := browserRunHolder(browserRunInfo, agentKey)
-		usedSharedBrowser := false
+		var ownBrowser *sharedBrowser // the browser of this run's task (browserpool.go)
 		var browserRevokes []func()
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
@@ -142,7 +142,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						continue
 					}
 					var revoke func()
-					dial, shared, revoke = browser.taskMCP(ctx, m, browserRunInfo, browserHolder)
+					dial, ownBrowser, revoke = browser.taskMCP(ctx, m, browserRunInfo, browserHolder)
+					shared = ownBrowser != nil
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
@@ -151,7 +152,6 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						// (taskMCP): no stock headless browser MCP instead.
 						continue
 					}
-					usedSharedBrowser = usedSharedBrowser || shared
 				}
 				browserTaskID := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx))
 				if browserTaskID == "" && browserRunInfo.TaskID != 0 {
@@ -199,7 +199,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
-					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, ownBrowser.priv())
 				} else {
 					cl, err = connectMCP(ctx, dial, priv)
 				}
@@ -220,7 +220,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
 				if shared && browser.cfg.CaptureTool != nil {
-					ts = append(ts, browser.cfg.CaptureTool(browserRunInfo, browserHolder, browserLabel))
+					ts = append(ts, browser.cfg.CaptureTool(ownBrowser, browserRunInfo, browserHolder, browserLabel))
 				}
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
@@ -235,7 +235,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						if browser.cfg.CaptureTool != nil && strings.HasSuffix(t.Name(), "browser_navigate") {
 							desc += captureEvidenceNote
 						}
-						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel, task: browserRunInfo.TaskID}
+						tool = &sharedBrowserTool{CoreTool: t, b: ownBrowser, holder: browserHolder, label: browserLabel, task: browserRunInfo.TaskID}
 					}
 					extra = append(extra, agent.DecorateTool(tool, desc, nil))
 					allNames = append(allNames, t.Name())
@@ -344,8 +344,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			for _, rev := range browserRevokes {
 				rev()
 			}
-			if usedSharedBrowser {
-				browser.AgentDone(browserHolder)
+			if ownBrowser != nil {
+				ownBrowser.AgentDone(browserHolder)
 			}
 		}
 		var skillNames []string

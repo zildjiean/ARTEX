@@ -61,3 +61,24 @@ func TestIsBrowserStderrNoiseMatchesOnlyChromiumDBusSubsystem(t *testing.T) {
 		}
 	}
 }
+
+// Chromium marks a missing GPU as an error. The log page shows a warning; a real
+// error, and a page that only talks of Vulkan, stay what they are.
+func TestBrowserGPULinesAreWarnings(t *testing.T) {
+	for line, want := range map[string]string{
+		"[12:12:0101/085642.1:ERROR:gpu/vulkan/vulkan_instance.cc:91] vkCreateInstance() failed: -9":                         "warn",
+		"[12:12:0101/085642.1:ERROR:ui/gl/angle_platform_impl.cc:42] Display.cpp:1023 (initialize): vkCreateInstance failed": "warn",
+		"[12:12:0101/085642.1:ERROR:ui/gl/gl_display.cc:497] EGL Driver message (Critical) eglInitialize: not found":         "warn",
+		"[12:12:0101/085642.1:ERROR:content/browser/gpu/gpu_process_host.cc:957] GPU process exited unexpectedly":            "error",
+		"[12:12:0101/085642.1:ERROR:chrome/browser/process_singleton_posix.cc:300] Failed to create a lock":                  "error",
+		"[12:12:0101/085642.1:INFO:x.cc:3] started":                                                                          "info",
+		"vkCreateInstance failed, said without the header of Chromium":                                                       "error",
+	} {
+		sink, _ := captureLogSink(t)
+		drainBrowserLog(strings.NewReader(line + "\n"))
+		got, _ := sink.recent(0, 0)
+		if len(got) != 1 || got[0].Level != want || got[0].Tag != "browser" || !strings.Contains(got[0].Text, line) {
+			t.Errorf("%s: %+v, want level %s", line, got, want)
+		}
+	}
+}

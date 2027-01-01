@@ -64,7 +64,8 @@ func TestOpenStreamsDoNotBlockShutdown(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			s := &Server{ctx: ctx, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
-			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{})
+			s.browser = newBrowserPool(ctx, sharedBrowserConfig{})
+			openFake(t, s.browser, 1)
 			if err := shutdownWithOpenStream(t, s, stop, c.h(s), c.target); err != nil {
 				t.Errorf("shutdown with the stream open: %v", err)
 			}

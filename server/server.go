@@ -79,7 +79,7 @@ type Server struct {
 
 	// browser is the shared Chromium the operator can watch and take over
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
-	browser                  *sharedBrowser
+	browser                  *browserPool
 	sharedBrowserOn          bool
 	sharedBrowserHeaded      bool
 	sharedBrowserLockTimeout time.Duration
@@ -397,7 +397,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			return a.TaskTimeoutWrapupMaxTurns, true
 		})
 		if s.sharedBrowserOn {
-			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
+			s.browser = newBrowserPool(ctx, sharedBrowserConfig{
 				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
 				Priv:                s.execPriv,
 				Headed:              s.sharedBrowserHeaded,
@@ -406,6 +406,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				Unguarded:           s.browserUnguarded,
 				Task:                m.sharedBrowserTask,
 				CaptureTool:         s.captureTool,
+				Limits:              s.browserLimits,
 			})
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset

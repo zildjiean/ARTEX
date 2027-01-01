@@ -659,11 +659,16 @@ export const api = {
       remaining_seconds: number;
     }>(`/tasks/${id}/extend`, { seconds }),
   // ---- shared browser (Function → Browser) ----
-  browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
+  browserStatus: (browser = "", signal?: AbortSignal) =>
+    get<SharedBrowserStatus>(`/browser/status${browser && `?browser=${encodeURIComponent(browser)}`}`, signal).then(
+      (s) => ({ ...s, tabs: arr(s.tabs) }),
+    ),
   browserStart: () => post<SharedBrowserStatus>("/browser/start"),
-  browserControl: (action: SharedBrowserAction, target?: string) =>
-    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
-  browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
+  browserControl: (browser: string, action: SharedBrowserAction, target?: string) =>
+    post<SharedBrowserStatus>("/browser/control", { browser, action, target: target ?? "" }),
+  browserInput: (browser: string, events: SharedBrowserInput[]) => post<void>("/browser/input", { browser, events }),
+  saveBrowserSettings: (settings: { places: number; min_free_mb: number }) =>
+    put<SharedBrowserStatus>("/browser/settings", settings),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {
