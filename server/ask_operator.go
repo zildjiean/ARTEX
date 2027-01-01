@@ -82,14 +82,14 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
 			text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer. Without a reply within " + plannerHeartbeatInterval(t).String() + " the intent is closed as blocked and the planner works around it; a later reply here still reopens it.)"
-			if s.browser != nil {
+			if b := s.browser.ofTask(ri.TaskID); b != nil {
 				// The question releases the CAPTCHA block of this run's browser tools, and
 				// a run that was driving the shared browser points the operator at it.
 				holder, _ := browserRunHolder(ri, "worker")
-				if s.browser.UsedRecentlyBy(holder) {
+				if b.UsedRecentlyBy(holder) {
 					text += " — the page is open in the shared browser: Function → Browser, Take over, then Hand back when done"
 				}
-				s.browser.NoteAsk(holder)
+				b.NoteAsk(holder)
 			}
 			act := askOperatorActivity(text, att, targetDerivedHosts(q, goalTargets(t.goalSnapshot())))
 			node := ri.IntentID

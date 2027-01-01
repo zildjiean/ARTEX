@@ -134,6 +134,10 @@ func isPreparedSharedBrowserMCP(m *db.MCPServer) bool {
 		return false
 	}
 	args := jsonStrSlice(m.Args)
+	// The server sets it in the environment, which other users cannot read.
+	if endpoint := jsonStrMap(m.Env)[envMCPEndpoint]; endpoint != "" {
+		args = append(args, "--cdp-endpoint", endpoint)
+	}
 	for i := 0; i < len(args); i++ {
 		endpoint := ""
 		if args[i] == "--cdp-endpoint" && i+1 < len(args) {
@@ -180,6 +184,9 @@ func sharedBrowserMCPArgs(args []string, endpoint string) []string {
 			continue
 		}
 		out = append(out, a)
+	}
+	if endpoint == "" {
+		return out
 	}
 	return append(out, "--cdp-endpoint", endpoint)
 }
@@ -295,7 +302,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 		}
 	}
 	if t.b != nil {
-		if refusal := t.b.TaskGate(t.task); refusal != "" {
+		if refusal := t.b.TaskGate(ctx, t.task); refusal != "" {
 			return actool.Errorf(refusal), nil
 		}
 		if refusal := t.b.AgentGate(ctx, t.holder, t.label, t.Name()); refusal != "" {
@@ -498,7 +505,8 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 		return m, false, nil
 	}
 	cp := *m
-	cp.Args = encodeJSON(sharedBrowserMCPArgs(args, endpoint))
+	cp.Args = encodeJSON(sharedBrowserMCPArgs(args, ""))
+	cp.Env = encodeJSON(b.id.mcpEnv(jsonStrMap(m.Env), endpoint))
 	return &cp, true, revoke
 }
 

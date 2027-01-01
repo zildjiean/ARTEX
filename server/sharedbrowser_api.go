@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,10 @@ import (
 //	POST /api/browser/start    start the browser (opt-in; optional {task_id|session_id} profile scope)
 //	POST /api/browser/control  {action: take|release|select_tab|goto|back|forward|reload|new_tab|close_tab, target}
 //	POST /api/browser/input    {events: [...]} mouse, wheel, key and text input (takes control)
+//	PUT  /api/browser/settings {places, min_free_mb} (browserpool_status.go)
+//
+// Several browsers can be open. status and stream take ?browser=<name>, control and
+// input the field "browser"; without it there must be only one.
 //
 // All of them sit behind requireAuth like every other /api route.
 
@@ -28,14 +33,16 @@ func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
 	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
 	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
 	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
+	s.handle(mux, "PUT /api/browser/settings", perm.Authenticated, s.putBrowserSettings)
 }
 
-func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) browserStatus(w http.ResponseWriter, r *http.Request) {
 	if s.browser == nil {
-		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}, WaitingTasks: []SharedBrowserTaskRef{}, MCPReady: s.sharedBrowserMCPReady()})
+		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}, WaitingTasks: []SharedBrowserTaskRef{}, MCPReady: s.sharedBrowserMCPReady(),
+			browserPoolStatus: browserPoolStatus{Browsers: []browserInfo{}}})
 		return
 	}
-	st := s.browser.Status()
+	st := s.browser.Status(r.URL.Query().Get("browser"))
 	st.MCPReady = s.sharedBrowserMCPReady()
 	writeJSON(w, 200, st)
 }
@@ -49,7 +56,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scope := "operator"
-	taskID := ""
+	task := int64(0)
 	if r.Body != nil {
 		var req struct {
 			TaskID    int64  `json:"task_id"`
@@ -67,7 +74,7 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				scope = fmt.Sprintf("task-%d", req.TaskID)
-				taskID = fmt.Sprint(req.TaskID)
+				task = req.TaskID
 			case strings.TrimSpace(req.SessionID) != "":
 				scope = "session-" + sanitizeProfileScope(req.SessionID)
 			}
@@ -86,11 +93,14 @@ func (s *Server) browserStart(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	if err := s.browser.EnsureTask(ctx, scope, proxy, caCertPath, "", taskID); err != nil {
+	if err := s.browser.start(ctx, task, scope, proxy, caCertPath); errors.Is(err, errBrowserPlacesTaken) || errors.Is(err, errBrowserNoMemory) {
+		writeErr(w, 409, err.Error())
+		return
+	} else if err != nil {
 		writeErr(w, 500, "start the shared browser: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, s.browser.Status())
+	writeJSON(w, 200, s.browser.Status(scope))
 }
 
 func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
@@ -99,25 +109,30 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Action string `json:"action"`
-		Target string `json:"target"`
+		Browser string `json:"browser"`
+		Action  string `json:"action"`
+		Target  string `json:"target"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
+	b, err := s.browser.named(req.Browser)
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	var err error
 	switch req.Action {
 	case "take":
-		s.browser.SetOperator(true)
+		b.SetOperator(true)
 	case "release":
-		s.browser.SetOperator(false)
+		b.SetOperator(false)
 	case "select_tab":
-		err = s.browser.SelectTab(req.Target)
+		err = b.SelectTab(req.Target)
 	case "goto", "back", "forward", "reload", "new_tab", "close_tab":
-		err = s.browser.Navigate(ctx, req.Action, req.Target)
+		err = b.Navigate(ctx, req.Action, req.Target)
 	default:
 		writeErr(w, 400, fmt.Sprintf("unknown action %q", req.Action))
 		return
@@ -126,7 +141,7 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.browser.Status())
+	writeJSON(w, 200, s.browser.Status(b.scope))
 }
 
 func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +150,8 @@ func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Events []sbInput `json:"events"`
+		Browser string    `json:"browser"`
+		Events  []sbInput `json:"events"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON")
@@ -147,15 +163,21 @@ func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	if err := s.browser.Input(ctx, req.Events); err != nil {
+	b, err := s.browser.named(req.Browser)
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	if err := b.Input(ctx, req.Events); err != nil {
 		writeErr(w, 409, err.Error())
 		return
 	}
 	w.WriteHeader(204)
 }
 
-// browserStream is the live view: one status event on connect and on every
-// change, and a frame event per screencast frame of the viewed tab.
+// browserStream is the live view of one browser: one status event on connect and on
+// every change, and a frame event per screencast frame of the viewed tab. It ends
+// with that browser; the page then reads the status.
 func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -171,6 +193,11 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
 	}
+	b, err := s.browser.named(r.URL.Query().Get("browser"))
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
 	// A long-lived stream must not be cut by the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	defer s.endWritesOnStop(w)()
@@ -179,7 +206,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := s.browser.Subscribe()
+	ch, unsub := b.Subscribe()
 	defer unsub()
 	ctx := r.Context()
 	ping := time.NewTicker(20 * time.Second)
@@ -187,6 +214,8 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-b.gone:
 			return
 		case <-s.ctx.Done():
 			return // http.Server.Shutdown waits for this handler

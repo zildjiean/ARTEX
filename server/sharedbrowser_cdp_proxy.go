@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/gorilla/websocket"
 )
 
@@ -23,11 +24,12 @@ import (
 // requests while the operator holds control or another holder owns the lease
 // receive 403 Forbidden.
 //
-// Residual risk: because playwright-mcp runs under the same executor UID as
-// agent Bash, its --cdp-endpoint argv token is readable via /proc/<pid>/cmdline
-// by same-UID agent processes while that run is active. Mitigations: Chromium
-// itself exposes no TCP port on Unix (--remote-debugging-pipe), tokens are
-// revoked immediately when the run ends, and this proxy re-checks token
+// The endpoint with its token goes to playwright-mcp in the environment, which only
+// its own user can read. In the pool each browser has a user of its own, and the
+// proxy accepts only that one, so the token of another task is of no use. Chromium
+// itself exposes no TCP port on Unix (--remote-debugging-pipe). Where the server
+// cannot start other users, processes of the same user can read the token while its
+// run is active; then there is one browser only. This proxy re-checks token
 // validity, operator hold (operatorActiveLocked), and active lease on every
 // HTTP request and every WebSocket message so operator take-over cannot be
 // bypassed even if the token is read.
@@ -166,6 +168,10 @@ func (p *cdpProxy) authenticate(r *http.Request) (token, holder, restPath string
 }
 
 func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if priv := p.b.ownUser(); priv.Enabled && !traffic.LoopbackClientIs(r.RemoteAddr, p.addr, priv.UID) {
+		http.Error(w, "forbidden: this browser belongs to another task", http.StatusForbidden)
+		return
+	}
 	token, holder, rest, ok := p.authenticate(r)
 	if !ok {
 		http.Error(w, "unauthorized: valid per-run CDP token required", http.StatusUnauthorized)
