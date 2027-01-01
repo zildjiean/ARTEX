@@ -3,9 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"net"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -22,10 +20,11 @@ import (
 
 // findingTaskAssetsCTE selects the assets a finding of task $1 may name: those
 // attached to the task or to a direct source task, and everything list_assets
-// returns (the approved scope of these tasks, a whole company included).
+// returns (the approved scope of these tasks, a whole company included), except
+// private addresses that may be those of another customer.
 const findingTaskAssetsCTE = scopeTargetCTE + `,
 finding_assets AS (
-  SELECT id FROM target
+  SELECT a.id FROM assets a JOIN target ON target.id=a.id WHERE NOT ` + unclearPrivateAsset + `
   UNION
   SELECT a.id FROM assets a WHERE a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
 )`
@@ -47,10 +46,11 @@ type FindingAssetCheck struct {
 
 // CheckFindingAssets sorts out which of ids a finding of the task may name.
 //
-// An asset outside the task is still right when the finding names its domain:
-// there is one asset row per domain, so it is the system that was meant. An
-// address does not count, because two customers can use the same private one.
-func (s *ExplorationStore) CheckFindingAssets(ctx context.Context, taskID int64, ids []int64, name, summary, evidence string) (FindingAssetCheck, error) {
+// An asset outside the task is still right when its domain is the affected host
+// (affectsOnly): there is one asset row per domain, so it is the system that was
+// meant. An address does not count, because two customers can use the same
+// private one, and neither does anything that belongs to another company.
+func (s *ExplorationStore) CheckFindingAssets(ctx context.Context, taskID int64, ids []int64, vulnClass, name, summary, evidence string) (FindingAssetCheck, error) {
 	var out FindingAssetCheck
 	var given []int64
 	for _, id := range ids {
@@ -67,7 +67,14 @@ func (s *ExplorationStore) CheckFindingAssets(ctx context.Context, taskID int64,
 	allowed := map[int64]bool{}
 	rows, err := s.db.QueryContext(ctx, `WITH `+findingTaskAssetsCTE+`
 SELECT a.id, COALESCE(a.domain,''), a.id IN (SELECT id FROM finding_assets),
-       NOT EXISTS (SELECT 1 FROM task_companies) OR a.company_id IS NULL OR a.company_id IN (SELECT company_id FROM task_companies)
+       NOT EXISTS (
+         SELECT 1 FROM (
+           SELECT a.company_id
+           UNION SELECT company_id FROM `+assetHostCompanies+` h
+           UNION SELECT company_id FROM `+assetTaskCompanies+` t
+         ) owner
+         WHERE owner.company_id IS NOT NULL
+           AND owner.company_id NOT IN `+contextCompanies+`)
 FROM assets a WHERE a.id = ANY($2::bigint[])`, taskID, given)
 	if err != nil {
 		return out, err
@@ -77,13 +84,11 @@ FROM assets a WHERE a.id = ANY($2::bigint[])`, taskID, given)
 	for rows.Next() {
 		var id int64
 		var domain string
-		var ofTask, companyFits bool
-		if err := rows.Scan(&id, &domain, &ofTask, &companyFits); err != nil {
+		var ofTask, noOtherCompany bool
+		if err := rows.Scan(&id, &domain, &ofTask, &noOtherCompany); err != nil {
 			return out, err
 		}
-		domain = DomainKey(domain)
-		_, addrErr := netip.ParseAddr(domain)
-		allowed[id] = ofTask || (companyFits && addrErr != nil && slices.Contains(tokens, domain))
+		allowed[id] = ofTask || (noOtherCompany && affectsOnly(vulnClass+"\n"+name+"\n"+summary, domain))
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
@@ -114,6 +119,20 @@ LIMIT `+strconv.Itoa(findingAssetCandidates), taskID, tokens)
 		out.IDs, out.Candidates = []int64{out.ByHost.ID}, nil
 	}
 	return out, nil
+}
+
+// KeepFindingAssets returns the assets of list that a finding of the task may name.
+func (s *ExplorationStore) KeepFindingAssets(ctx context.Context, taskID int64, list []*Asset) ([]*Asset, error) {
+	ids := make([]int64, 0, len(list))
+	for _, a := range list {
+		ids = append(ids, a.ID)
+	}
+	kept, err := queryListContext(ctx, s.db, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
+		`WITH `+findingTaskAssetsCTE+` SELECT id FROM finding_assets WHERE id = ANY($2::bigint[])`, taskID, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(list), func(a *Asset) bool { return !slices.Contains(kept, a.ID) }), nil
 }
 
 func scanFindingHostAsset(rows *sql.Rows) (*Asset, error) {
@@ -259,43 +278,4 @@ func looksLikeDomain(host string) bool {
 	}
 	_, icann := publicsuffix.PublicSuffix("a." + host[strings.LastIndexByte(host, '.')+1:])
 	return icann
-}
-
-// LinkUnlinkedFinding gives a finding of the task that has no asset the assets
-// in ids. It is the second half of a report whose ids were refused: the finding
-// was stored without them, and the agent repeats the report with the right ones.
-// Only the same class, name and summary count as that report. ids must have
-// passed CheckFindingAssets.
-func (s *ExplorationStore) LinkUnlinkedFinding(ctx context.Context, taskID int64, vulnClass, name, summary string, ids []int64) (findingID, nodeID int64, err error) {
-	if taskID <= 0 || len(ids) == 0 {
-		return 0, 0, nil
-	}
-	err = s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if err := LockTaskEvidenceTx(tx, taskID); err != nil {
-			return err
-		}
-		err := tx.QueryRowContext(ctx, `SELECT f.id, f.node_id FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
-WHERE f.task_id=$1 AND n.exploration_id=$2 AND f.asset_ids='[]'::jsonb
-  AND f.vulnclass=$3 AND f.name=$4 AND f.summary=$5
-ORDER BY f.id DESC LIMIT 1 FOR UPDATE OF f`, taskID, s.expID, vulnClass, name, summary).Scan(&findingID, &nodeID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := checkAnchorAssetsContext(ctx, tx, ids); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id,asset_id)
-SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`, nodeID, ids); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE findings SET asset_ids=to_jsonb($2::bigint[]) WHERE id=$1`, findingID, ids)
-		return err
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	return findingID, nodeID, nil
 }

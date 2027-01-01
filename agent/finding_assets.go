@@ -16,26 +16,27 @@ const findingAssetNote = "\nasset_ids are the ids that list_assets or insert_ass
 
 // findingAssets is the outcome of the asset check of one report.
 type findingAssets struct {
-	ids    []int64
-	note   string // what was changed; empty when everything was accepted
-	advice string // how to add the missing link, for a finding that was stored
+	ids     []int64
+	dropped []int64 // refused ids, when none is left
+	note    string  // what was changed; empty when everything was accepted
+	advice  string  // how to add the missing link, for a finding that was stored
 }
 
 // checkFindingAssets keeps the assets of this task and replaces a wrong id by the
 // asset of the finding's host when that is certain. It never refuses the report:
 // a finding without an asset can be linked later, a lost one is gone.
-func (t *ToolSet) checkFindingAssets(ctx context.Context, raw []json.RawMessage, name, summary, evidence string) findingAssets {
+func (t *ToolSet) checkFindingAssets(ctx context.Context, raw []json.RawMessage, vulnClass, name, summary, evidence string) findingAssets {
 	ids := pidList(raw)
 	if t.taskID <= 0 || len(raw) == 0 {
 		return findingAssets{ids: ids}
 	}
 	if len(ids) == 0 {
-		return findingAssets{note: "asset_ids has no usable id, so no asset was linked.", advice: t.findingAssetAdvice(nil)}
+		return findingAssets{note: "asset_ids has no usable id, so no asset was linked.", advice: t.findingAssetAdvice(nil, name, summary, evidence)}
 	}
-	check, err := t.ts.CheckFindingAssets(ctx, t.taskID, ids, name, summary, evidence)
+	check, err := t.ts.CheckFindingAssets(ctx, t.taskID, ids, vulnClass, name, summary, evidence)
 	if err != nil {
 		slog.Warn("[finding] asset check failed", "task_id", t.taskID, "err", err)
-		return findingAssets{note: "asset_ids could not be checked, so no asset was linked.", advice: t.findingAssetAdvice(nil)}
+		return findingAssets{dropped: ids, note: "asset_ids could not be checked, so no asset was linked.", advice: t.findingAssetAdvice(nil, name, summary, evidence)}
 	}
 	out := findingAssets{ids: check.IDs}
 	if len(check.Rejected) == 0 {
@@ -49,18 +50,57 @@ func (t *ToolSet) checkFindingAssets(ctx context.Context, raw []json.RawMessage,
 	case len(check.IDs) > 0:
 		out.note += fmt.Sprintf(" Linked: %v.", check.IDs)
 	default:
-		out.advice = t.findingAssetAdvice(check.Candidates)
+		out.dropped = check.Rejected
+		out.advice = t.findingAssetAdvice(check.Candidates, name, summary, evidence)
 	}
 	return out
 }
 
-func (t *ToolSet) findingAssetAdvice(candidates []*db.Asset) string {
-	advice := " The finding has no asset now. To add it, call report_finding once more with the same vulnclass, name and summary and the right asset_ids: no second finding is created."
+func (t *ToolSet) findingAssetAdvice(candidates []*db.Asset, name, summary, evidence string) string {
+	advice := " The finding has no asset now. To add it, call report_finding once more with the same vulnclass, name, severity, summary and evidence and the right asset_ids: it goes into this finding as long as neither text names a host other than that asset's."
+	if db.NamesSeveralHosts(name + "\n" + summary + "\n" + evidence) {
+		advice = " The finding has no asset now. Its text names more than one host, so a further report with the right asset_ids is registered as a second finding; send one only when the asset matters more than a double finding."
+	}
 	if len(candidates) > 0 {
 		return advice + " On the hosts the finding names: " + formatValidTaskAssetsHint(candidates, false) + "."
 	}
-	if hint := strings.TrimSpace(t.validTaskAssetsHint()); hint != "" {
+	if hint := t.findingAssetsHint(); hint != "" {
 		return advice + " No asset of this task has a host the finding names; register the host with insert_assets if it is missing. Now: " + hint + "."
 	}
 	return advice + " Look the id up with list_assets."
+}
+
+func (t *ToolSet) findingAssetsHint() string {
+	return strings.TrimSpace(t.taskAssetsHint(func(list []*db.Asset) ([]*db.Asset, error) {
+		return t.ts.KeepFindingAssets(context.Background(), t.taskID, list)
+	}))
+}
+
+// linkEarlierReport puts a report with accepted ids into the finding an earlier
+// call stored without an asset, and returns nil when there is no such finding or
+// any doubt that it is the same one. The report is then handled like any other.
+func (t *ToolSet) linkEarlierReport(ctx context.Context, in db.RecordFindingInput, assets findingAssets, refs []db.TrafficRef) *db.LinkedFinding {
+	if t.taskID <= 0 || len(assets.ids) == 0 || assets.note != "" {
+		return nil
+	}
+	urls := make([]string, 0, len(refs))
+	if len(refs) > 0 {
+		reader, ok := t.findingRecorder.(FindingExchangeReader)
+		if !ok {
+			return nil
+		}
+		for _, ref := range refs {
+			x, err := reader.FindingExchange(ctx, t.taskID, ref.TrafficID)
+			if err != nil {
+				return nil
+			}
+			urls = append(urls, x.URL)
+		}
+	}
+	linked, err := t.ts.LinkUnlinkedFinding(ctx, in, urls)
+	if err != nil {
+		slog.Warn("[finding] earlier report not linked, registering a new one", "task_id", t.taskID, "err", err)
+		return nil
+	}
+	return linked
 }

@@ -2321,7 +2321,10 @@ func formatFetchedTaskAssetsHint(assets []*db.Asset, fetchedAny, fetchedFull boo
 // scope so add_intent can give the planner real IDs to recover from fabricated
 // or invalid asset_ids. It strictly requires t.taskID > 0 so it never reads
 // global unscoped assets across tasks.
-func (t *ToolSet) validTaskAssetsHint() string {
+func (t *ToolSet) validTaskAssetsHint() string { return t.taskAssetsHint(nil) }
+
+// taskAssetsHint is validTaskAssetsHint for the assets that keep lets through.
+func (t *ToolSet) taskAssetsHint(keep func([]*db.Asset) ([]*db.Asset, error)) string {
 	if t.as == nil || t.taskID <= 0 {
 		return ""
 	}
@@ -2350,6 +2353,11 @@ func (t *ToolSet) validTaskAssetsHint() string {
 	}
 	fetchedAny := len(assets) > 0
 	fetchedFull := len(assets) >= intentAssetHintFetchLimit
+	if keep != nil && fetchedAny {
+		if assets, err = keep(assets); err != nil || len(assets) == 0 {
+			return ""
+		}
+	}
 	if fetchedAny {
 		ids := make([]int64, 0, len(assets))
 		for _, a := range assets {
@@ -3031,19 +3039,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
 		}
-		assets := t.checkFindingAssets(ctx, a.AssetIDs, a.Name, a.Summary, a.Evidence)
-		if assets.note == "" && len(assets.ids) > 0 && !a.ForceRegister {
-			// The repeat of a report that was stored without an asset.
-			linked, node, err := t.ts.LinkUnlinkedFinding(ctx, t.taskID, a.VulnClass, a.Name, a.Summary, assets.ids)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			if linked > 0 {
-				raw, _ := json.Marshal(map[string]any{"finding_id": strconv.FormatInt(linked, 10), "finding_node_id": strconv.FormatInt(node, 10), "asset_ids": assets.ids,
-					"note": "This finding was already registered without an asset; the assets were added to it and no new finding was created. If this is in fact a second defect, call report_finding again with force_register=true."})
-				return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked, node, raw)), nil
-			}
-		}
+		assets := t.checkFindingAssets(ctx, a.AssetIDs, a.VulnClass, a.Name, a.Summary, a.Evidence)
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
 		// stripTrafficParameters already removes them from the advertised schema, but
 		// models routinely emit fields anyway — failing here would discard a confirmed
@@ -3112,7 +3108,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// without it, and report the rejection in the result. Severity is
 		// untouched.
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assets.ids, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assets.ids, DroppedAssetIDs: assets.dropped, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -3125,6 +3121,31 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// retry hits the same check and is suppressed again.
 		if a.ForceRegister {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "task_id", t.taskID, "intent_id", pid(a.IntentID))
+		} else if linked := t.linkEarlierReport(ctx, input, assets, refs); linked != nil {
+			res := map[string]any{
+				"finding_id": strconv.FormatInt(linked.FindingID, 10), "finding_node_id": strconv.FormatInt(linked.NodeID, 10),
+				"asset_ids": assets.ids, "evidence_added": linked.EvidenceAdded,
+				"steps_status": t.saveFindingSteps(ctx, linked.FindingID, a.Steps),
+				"note":         "This finding was already registered without an asset. The assets and what is new in this report were added to it, and no new finding was created. If this is in fact a second defect, call report_finding again with force_register=true.",
+			}
+			if cvssErr != "" {
+				res["cvss_error"] = cvssErr
+			}
+			if granted := grantOn(linked.NodeID); len(granted) > 0 {
+				res["capability_grants"] = granted
+			}
+			if impact.doubt != "" {
+				res["impact_check"] = impact.doubt
+			}
+			if repair != nil {
+				res["repair"] = repair
+			}
+			if decoyDoubt != "" {
+				res["decoy_check"] = decoyDoubt
+			}
+			t.bindDuplicateTrafficForFinding(ctx, res, linked.FindingID, input, refs, impact.doubt, decoyDoubt, nil)
+			raw, _ := json.Marshal(res)
+			return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked.FindingID, linked.NodeID, raw)), nil
 		} else if dup, ok := t.fingerprintDuplicate(input); ok {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,

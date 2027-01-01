@@ -1,14 +1,18 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -160,11 +164,369 @@ func TestReportFindingTakesOnlyAssetsOfItsTask(t *testing.T) {
 		if ids := stored(t, a.FindingID); !slices.Equal(ids, []int64{shop}) {
 			t.Fatalf("stored %v", ids)
 		}
-		// The link is set once: a later report never moves it to another asset.
-		if id, _, err := ts.ts.LinkUnlinkedFinding(context.Background(), task.ID, "xss", "repeat", "XSS in the repeated search", []int64{login}); err != nil || id != 0 {
-			t.Fatalf("moved finding %d, %v", id, err)
-		}
 	})
+}
+
+// linkFixture is a task with two hosts and a tool set that can bind traffic.
+type linkFixture struct {
+	d                   *db.DB
+	task                *db.Task
+	ts                  *ToolSet
+	one, two, elsewhere int64 // elsewhere is an address of another task
+	record              func(host, path string) string
+}
+
+func newLinkFixture(t *testing.T) *linkFixture {
+	t.Helper()
+	d := testDB(t)
+	t.Cleanup(func() { d.Close() })
+	ensureTestSecrets(t, d)
+	previous := FindingTrafficBindingEnabled()
+	SetFindingTrafficBindingEnabled(func() bool { return true })
+	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
+	newTask := func() *db.Task {
+		task, err := d.CreateTask("finding link", "fixture", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.DeleteFindingsByTask(task.ID); _ = d.DeleteTask(task.ID) })
+		return task
+	}
+	f := &linkFixture{d: d, task: newTask()}
+	other := newTask()
+	id := func(id int64, err error) int64 {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = d.Assets().DeleteByIDs([]int64{id}) })
+		return id
+	}
+	f.one = id(d.Assets().UpsertSubdomain(db.UpsertSubdomainReq{Domain: "one.fl.example.com", TaskID: f.task.ID}))
+	f.two = id(d.Assets().UpsertSubdomain(db.UpsertSubdomainReq{Domain: "two.fl.example.com", TaskID: f.task.ID}))
+	f.elsewhere = id(d.Assets().UpsertIP(db.UpsertIPReq{IP: "192.0.2.78", TaskID: other.ID}))
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	f.record = func(host, path string) string {
+		t.Helper()
+		id, err := tr.RecordWireExchange(traffic.WireExchange{TaskID: strconv.FormatInt(f.task.ID, 10), Method: http.MethodGet, URL: "https://" + host + path,
+			RequestHead: []byte("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n"), ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"), ResponseBody: []byte("<p>ok</p>")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	rec := evidence.New(d, tr, t.TempDir())
+	f.ts = NewToolSet(d.Exploration(f.task.ExplorationID), "worker")
+	f.ts.SetAssetStore(d.Assets(), d.Companies())
+	f.ts.SetTaskID(f.task.ID)
+	f.ts.SetFindingRecorder(rec)
+	f.ts.SetTrafficProofChecker(rec.TrafficExists)
+	return f
+}
+
+// report sends a report and returns the finding it went into, and the answer.
+func (f *linkFixture) report(t *testing.T, args map[string]any) (int64, string) {
+	t.Helper()
+	all := map[string]any{"vulnclass": "rate_limit", "name": "Missing rate limit", "severity": "low", "summary": "The login has no rate limit"}
+	maps.Copy(all, args)
+	raw, _ := json.Marshal(all)
+	res := callGuardTool(t, f.ts.addFinding(), string(raw))
+	_, rest, _ := strings.Cut(res.Flatten(), "\n")
+	var out struct {
+		FindingID string `json:"finding_id"`
+	}
+	if err := json.Unmarshal([]byte(rest), &out); res.IsError || err != nil || out.FindingID == "" {
+		t.Fatalf("report: %v, %s", err, res.Flatten())
+	}
+	id, _ := strconv.ParseInt(out.FindingID, 10, 64)
+	return id, res.Flatten()
+}
+
+func (f *linkFixture) finding(t *testing.T, id int64) *db.DBFinding {
+	t.Helper()
+	out, err := f.d.GetFinding(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Two hosts with the same weakness are two findings, whatever the ids were.
+func TestRepeatedReportOfAnotherHostIsASecondFinding(t *testing.T) {
+	const one, two = "GET https://one.fl.example.com/login, 100 times 200", "GET https://two.fl.example.com/login, 100 times 200"
+	for _, c := range []struct {
+		name                     string
+		first, second            string // evidence
+		firstTraffic, secondHost string
+		onlyHost                 bool // the first report names just one host of the task
+		merged                   bool
+	}{
+		{name: "other host in the evidence", onlyHost: true, first: one, second: two},
+		{name: "host header", onlyHost: true, first: "Host: one.fl.example.com", second: "Host: two.fl.example.com"},
+		{name: "internal name", first: "Host: db01", second: two},
+		{name: "first without a host, other evidence", first: "100 requests, no 429", second: two},
+		{name: "other host next to the right one", first: one + "\n" + two, second: two},
+		{name: "traffic of the first went elsewhere", first: "100 requests", second: "100 requests", firstTraffic: "one.fl.example.com", secondHost: ""},
+		{name: "traffic of the second went elsewhere", first: "100 requests", second: "100 requests", secondHost: "one.fl.example.com"},
+		{name: "same host", onlyHost: true, first: two, second: two, merged: true},
+		{name: "no host, same evidence", first: "100 requests, no 429", second: "100 requests, no 429", merged: true},
+		{name: "no evidence at all", merged: true},
+	} {
+		for _, wrongID := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, wrong id %v", c.name, wrongID), func(t *testing.T) {
+				f := newLinkFixture(t)
+				first := map[string]any{"evidence": c.first}
+				if wrongID {
+					if c.onlyHost {
+						t.Skip("the server links the only host itself")
+					}
+					first["asset_ids"] = []int64{f.elsewhere}
+				}
+				if c.firstTraffic != "" {
+					first["traffic_refs"] = []map[string]string{{"traffic_id": f.record(c.firstTraffic, "/login"), "role": "supporting"}}
+				}
+				second := map[string]any{"evidence": c.second, "asset_ids": []int64{f.two}}
+				if c.secondHost != "" {
+					second["traffic_refs"] = []map[string]string{{"traffic_id": f.record(c.secondHost, "/login"), "role": "supporting"}}
+				}
+				a, _ := f.report(t, first)
+				b, answer := f.report(t, second)
+				if (a == b) != c.merged {
+					t.Fatalf("findings %d and %d: %s", a, b, answer)
+				}
+				if got := f.finding(t, b); !slices.Equal(got.AssetIDs, []int64{f.two}) || !strings.Contains(got.Evidence, c.second) {
+					t.Errorf("second: assets %v, evidence %q", got.AssetIDs, got.Evidence)
+				}
+				if got := f.finding(t, a); !c.merged && (len(got.AssetIDs) != 0 || got.Evidence != c.first) {
+					t.Errorf("first changed: assets %v, evidence %q", got.AssetIDs, got.Evidence)
+				}
+			})
+		}
+	}
+}
+
+// What a person closed stays closed, and a new report does not vanish in it.
+func TestRepeatedReportLeavesAClosedFindingAlone(t *testing.T) {
+	for _, status := range []string{db.FindingFalsePositive, db.FindingIgnored, db.FindingDuplicate, db.FindingFixed, db.FindingResolved, db.FindingRiskAccepted} {
+		t.Run(status, func(t *testing.T) {
+			f := newLinkFixture(t)
+			a, _ := f.report(t, nil)
+			if _, err := f.d.Exec(`UPDATE findings SET status=$2 WHERE id=$1`, a, status); err != nil {
+				t.Fatal(err)
+			}
+			b, answer := f.report(t, map[string]any{"asset_ids": []int64{f.two}})
+			if a == b || len(f.finding(t, a).AssetIDs) != 0 || f.finding(t, b).Status != db.FindingPending {
+				t.Fatalf("findings %d and %d: %s", a, b, answer)
+			}
+		})
+	}
+}
+
+func TestRepeatedReportAddsWhatIsNew(t *testing.T) {
+	f := newLinkFixture(t)
+	const first, second = "GET https://two.fl.example.com/login, 100 times 200", "GET https://two.fl.example.com/reset, 50 times 200"
+	a, _ := f.report(t, map[string]any{"evidence": first})
+	b, answer := f.report(t, map[string]any{"evidence": second, "asset_ids": []int64{f.two}, "counterevidence": "a captcha after 200 requests",
+		"confidence_rationale": "repeated twice", "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+		"traffic_refs": []map[string]string{{"traffic_id": f.record("two.fl.example.com", "/reset"), "role": "proof"}}})
+	got := f.finding(t, a)
+	if a != b || !slices.Equal(got.AssetIDs, []int64{f.two}) {
+		t.Fatalf("findings %d and %d, assets %v: %s", a, b, got.AssetIDs, answer)
+	}
+	if !strings.HasPrefix(got.Evidence, first) || !strings.Contains(got.Evidence, second) || !strings.Contains(answer, `"evidence_added":true`) {
+		t.Errorf("evidence %q: %s", got.Evidence, answer)
+	}
+	if got.Counterevidence != "a captcha after 200 requests" || got.ConfidenceRationale != "repeated twice" || got.CVSSVector == "" {
+		t.Errorf("remarks %q, %q, vector %q", got.Counterevidence, got.ConfidenceRationale, got.CVSSVector)
+	}
+	if list, err := f.d.GetFindingTraffic(t.Context(), a); err != nil || len(list.Bindings) != 1 || !strings.Contains(answer, `"bound_to_existing_finding"`) {
+		t.Errorf("traffic %+v, %v: %s", list, err, answer)
+	}
+	// It has its asset now; a later report never moves it to another one.
+	if c, _ := f.report(t, map[string]any{"asset_ids": []int64{f.one}}); c == a || !slices.Equal(f.finding(t, a).AssetIDs, []int64{f.two}) {
+		t.Errorf("finding %d moved by %d", a, c)
+	}
+}
+
+// An asset outside the task counts only when it is surely the affected host, and
+// never when it belongs to another company.
+func TestReportFindingWithAnAssetOutsideTheTask(t *testing.T) {
+	f := newLinkFixture(t)
+	company, err := f.d.Companies().UpsertByName("finding link other company")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.d.Companies().DeleteCompany(company) })
+	outside := func(domain string, ofCompany bool) int64 {
+		t.Helper()
+		task, err := f.d.CreateTask("finding link outside", "fixture", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.d.DeleteTask(task.ID) })
+		if ofCompany {
+			if _, err := f.d.Exec(`INSERT INTO task_scope(task_id,kind,company_id,source,approved_by_operator) VALUES($1,'company',$2,'manual',true)`, task.ID, company); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := f.d.Assets().UpsertSubdomain(db.UpsertSubdomainReq{Domain: domain, TaskID: task.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.d.Assets().DeleteByIDs([]int64{id}) })
+		// The company of the asset row itself may be unknown.
+		if _, err := f.d.Exec(`UPDATE assets SET company_id=NULL WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	free, foreign := outside("free.fl-out.example.org", false), outside("owned.fl-out.example.org", true)
+	for i, c := range []struct {
+		id                int64
+		summary, evidence string
+		linked            bool
+	}{
+		{free, "XSS on https://free.fl-out.example.org/q", "", true},
+		{free, "XSS in the search", "GET https://free.fl-out.example.org/q", false},
+		{free, "The login redirects to https://free.fl-out.example.org/", "", false},
+		{free, "XSS in the search", "Origin: https://free.fl-out.example.org", false},
+		{free, "SSRF, for example on http://free.fl-out.example.org/", "", false},
+		{free, "XSS on /proxy/free.fl-out.example.org/a", "", false},
+		{free, "XSS on the account admin@free.fl-out.example.org", "", false},
+		{free, "XSS on *.free.fl-out.example.org", "", false},
+		{foreign, "XSS on https://owned.fl-out.example.org/q", "", false},
+	} {
+		id, answer := f.report(t, map[string]any{"vulnclass": "xss", "name": fmt.Sprintf("Outside %d", i), "summary": c.summary, "evidence": c.evidence, "asset_ids": []int64{c.id}, "force_register": true})
+		if got := f.finding(t, id).AssetIDs; slices.Equal(got, []int64{c.id}) != c.linked || (!c.linked && (len(got) != 0 || !strings.Contains(answer, "has no asset now"))) {
+			t.Errorf("%q %q: assets %v: %s", c.summary, c.evidence, got, answer)
+		}
+	}
+}
+
+// A wrong id that was dropped must not double a finding that is reported twice.
+func TestSameReportWithTheSameWrongIDIsOneFinding(t *testing.T) {
+	f := newLinkFixture(t)
+	report := func(name, evidence string, ids ...int64) (string, string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"vulnclass": "sqli", "name": name, "severity": "high", "summary": "SQL injection in the search", "evidence": evidence, "asset_ids": ids})
+		res := callGuardTool(t, f.ts.addFinding(), string(raw))
+		if res.IsError {
+			t.Fatal(res.Flatten())
+		}
+		_, rest, _ := strings.Cut(res.Flatten(), "\n")
+		var out struct {
+			FindingID string `json:"finding_id"`
+			Duplicate int64  `json:"duplicate_of_finding_id"`
+		}
+		if err := json.Unmarshal([]byte(rest), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Duplicate > 0 {
+			return strconv.FormatInt(out.Duplicate, 10), res.Flatten()
+		}
+		return out.FindingID, res.Flatten()
+	}
+	for _, c := range []struct {
+		name, first, second string
+		merged              bool
+	}{
+		{"no host", "GET /search?q=1", "GET /search?q=1", true},
+		{"same unknown host", "GET https://new.fl.example.com/search?q=1", "GET https://new.fl.example.com/search?q=1", true},
+		{"two hosts by URL", "GET https://new.fl.example.com/search?q=1", "GET https://old.fl.example.com/search?q=1", false},
+		{"two hosts by header", "GET /search?q=1 HTTP/1.1\nHost: db01", "GET /search?q=1 HTTP/1.1\nHost: db02", false},
+		{"two hosts behind one login", "POST https://sso.fl.example.com/in then https://new.fl.example.com/search", "POST https://sso.fl.example.com/in then https://old.fl.example.com/search", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, _ := report(c.name, c.first, f.elsewhere)
+			b, answer := report(c.name, c.second, f.elsewhere)
+			if (a == b) != c.merged {
+				t.Errorf("findings %s and %s: %s", a, b, answer)
+			}
+		})
+	}
+}
+
+// Two customers use the same private network. A service belongs to whoever owns
+// its address, also when its own row has no company.
+func TestReportFindingKeepsPrivateAddressesOfCustomersApart(t *testing.T) {
+	f := newLinkFixture(t)
+	company := func(name string) int64 {
+		t.Helper()
+		id, err := f.d.Companies().UpsertByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.d.Companies().DeleteCompany(id) })
+		return id
+	}
+	a, b := company("finding link customer a"), company("finding link customer b")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.d.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := func(task, company int64) {
+		t.Helper()
+		exec(`INSERT INTO task_scope(task_id,kind,company_id,source,approved_by_operator) VALUES($1,'company',$2,'manual',true)`, task, company)
+	}
+	scope(f.task.ID, a)
+	exec(`INSERT INTO task_scope(task_id,kind,net,source,approved_by_operator) VALUES($1,'cidr','10.9.1.0/24','manual',true)`, f.task.ID)
+	otherTask, err := f.d.CreateTask("finding link b", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.d.DeleteTask(otherTask.ID) })
+	scope(otherTask.ID, b)
+	row := func(kind, ip, url string, company any, tasks ...int64) int64 {
+		t.Helper()
+		if tasks == nil {
+			tasks = []int64{}
+		}
+		var id int64
+		if err := f.d.QueryRow(`INSERT INTO assets(type,ip,domain,url,port,service_type,method,company_id,task_ids)
+VALUES($1,$2,CASE WHEN $1='ip' THEN NULL ELSE $2 END,NULLIF($3,''),CASE WHEN $1='ip' THEN NULL ELSE 8081 END,CASE WHEN $1='service' THEN 'http' END,CASE WHEN $1='endpoint' THEN 'GET' END,$4,$5::bigint[]) RETURNING id`, kind, ip, url, company, tasks).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.d.Assets().DeleteByIDs([]int64{id}) })
+		return id
+	}
+	row("ip", "10.9.1.7", "", b)
+	ofB := row("service", "10.9.1.7", "http://10.9.1.7:8081/", nil)
+	endpointOfB := row("endpoint", "10.9.1.7", "http://10.9.1.7:8081/customer-b", nil)
+	byTaskOfB := row("service", "10.9.1.8", "http://10.9.1.8:8081/customer-b", nil, otherTask.ID)
+	unclear := row("service", "10.9.1.9", "http://10.9.1.9:8081/unclear", nil)
+	row("ip", "10.9.1.10", "", a)
+	ofA := row("service", "10.9.1.10", "http://10.9.1.10:8081/", nil)
+
+	for i, c := range []struct {
+		host string
+		id   int64
+		want []int64
+	}{
+		{"10.9.1.7", 1 << 60, nil}, {"10.9.1.7", ofB, nil}, {"10.9.1.7", endpointOfB, nil},
+		{"10.9.1.8", 1 << 60, nil}, {"10.9.1.8", byTaskOfB, nil},
+		{"10.9.1.9", 1 << 60, nil}, {"10.9.1.9", unclear, nil},
+		{"10.9.1.10", 1 << 60, []int64{ofA}}, {"10.9.1.10", ofA, []int64{ofA}},
+	} {
+		id, answer := f.report(t, map[string]any{"vulnclass": "xss", "name": fmt.Sprintf("Private %d", i), "summary": "XSS on http://" + c.host + ":8081/", "asset_ids": []int64{c.id}, "force_register": true})
+		if got := f.finding(t, id).AssetIDs; !slices.Equal(got, c.want) {
+			t.Errorf("%s with id %d: assets %v: %s", c.host, c.id, got, answer)
+		}
+		for _, secret := range []string{"customer-b", "unclear", "10.9.1.7", "10.9.1.8", "10.9.1.9"} {
+			if _, check, _ := strings.Cut(answer, `"asset_check":`); strings.Contains(check, secret) {
+				t.Errorf("the answer shows %q: %s", secret, answer)
+			}
+		}
+	}
+	// list_assets of customer A: nothing of B, whose rows have no company of their own.
+	got, err := f.d.Assets().GetByIDsInScope(f.task.ID, []int64{ofB, endpointOfB, byTaskOfB, ofA})
+	if err != nil || len(got) != 1 || got[0].ID != ofA {
+		t.Errorf("list_assets of A: %+v, %v", got, err)
+	}
 }
 
 func TestReportFindingDescriptionSaysWhatAnAssetIDIs(t *testing.T) {
