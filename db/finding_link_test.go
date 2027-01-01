@@ -55,3 +55,39 @@ func TestPossibleHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyIn(t *testing.T) {
+	own := ownHosts{hosts: map[string]bool{"two.example.com": true}}
+	for text, want := range map[string]bool{
+		"GET https://two.example.com/v1/login2, 100 requests, no 429":                   true,
+		"The login on two.example.com has no rate limit over 100 requests":              true,
+		"GET /api/v2/login HTTP/1.1\nHost: two.example.com\n\nHTTP/2 200, TLSv1.2, MD5": true,
+		"two.example.com and web01":                       false,
+		"two.example.com and db-2":                        false,
+		"two.example.com behind the firewall":             false,
+		"On intern: two.example.com answers":              false,
+		"two.example.com forwards it":                     false,
+		"two.example.com (192.0.2.7)":                     false,
+		"two.example.com และเครื่องเว็บ":                  false,
+		"https://two.example.com/a,web01":                 false,
+		"two.example.com, same as on the production host": true, // no sign of a name
+	} {
+		if got := own.onlyIn(text); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}
+
+func TestStepTexts(t *testing.T) {
+	for raw, want := range map[string]string{
+		``:     "",
+		`null`: "",
+		`[{"action":"Open","url":"https://a.example.com","traffic_id":"t1"}]`: "action: Open\nurl: https://a.example.com\n",
+		`"[{\"detail\":{\"Host\":\"db01\"}}]"`:                                "Host: db01\n",
+		`["Open db01"]`:                                                       "step: Open db01\n",
+	} {
+		if got := stepTexts([]byte(raw)); got != want {
+			t.Errorf("%s: %q, want %q", raw, got, want)
+		}
+	}
+}

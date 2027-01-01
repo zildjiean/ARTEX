@@ -3108,7 +3108,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// without it, and report the rejection in the result. Severity is
 		// untouched.
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assets.ids, DroppedAssetIDs: assets.dropped, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assets.ids, DroppedAssetIDs: assets.dropped, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector, Steps: a.Steps}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -3146,7 +3146,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.bindDuplicateTrafficForFinding(ctx, res, linked.FindingID, input, refs, impact.doubt, decoyDoubt, nil)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("assets linked to finding_id %d (node %d)\n%s", linked.FindingID, linked.NodeID, raw)), nil
-		} else if dup, ok := t.fingerprintDuplicate(input); ok {
+		} else if dup, ok := t.fingerprintDuplicate(ctx, input); ok {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,

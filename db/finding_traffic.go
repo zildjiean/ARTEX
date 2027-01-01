@@ -537,6 +537,9 @@ type RecordFindingInput struct {
 	// DroppedAssetIDs are ids the report gave that are not assets of the task. The
 	// node keeps them so that the same report is recognized when it comes again.
 	DroppedAssetIDs []int64
+	// Steps are the steps as the model sent them. They are only read to compare
+	// reports; SaveAgentFindingSteps stores them.
+	Steps json.RawMessage
 }
 
 type RecordedFinding struct {

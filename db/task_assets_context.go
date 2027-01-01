@@ -233,15 +233,17 @@ const (
   UNION SELECT ts.company_id FROM task_scope ts WHERE ts.task_id = ANY(a.task_ids) AND ts.company_id IS NOT NULL)`
 
 	// otherCompanyAsset: the host belongs to other companies only, or only tasks of
-	// other companies have the asset.
+	// other companies have the asset. What these tasks have themselves is theirs,
+	// also when another customer uses the same private address.
 	otherCompanyAsset = `(
+  NOT EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id = ANY(a.task_ids)) AND (
   (EXISTS (SELECT 1 FROM ` + assetHostCompanies + ` o)
    AND NOT EXISTS (SELECT 1 FROM ` + assetHostCompanies + ` o WHERE o.company_id IN ` + contextCompanies + `))
   OR (cardinality(a.task_ids) > 0
-   AND NOT EXISTS (SELECT 1 FROM unnest(a.task_ids) v(id) WHERE v.id IN (SELECT task_id FROM context_tasks)
-         OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=v.id AND t.company_id IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM unnest(a.task_ids) v(id)
+         WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=v.id AND t.company_id IS NOT NULL
               UNION ALL SELECT 1 FROM task_scope ts WHERE ts.task_id=v.id AND ts.company_id IS NOT NULL))
-   AND NOT EXISTS (SELECT 1 FROM ` + assetTaskCompanies + ` o WHERE o.company_id IN ` + contextCompanies + `)))`
+   AND NOT EXISTS (SELECT 1 FROM ` + assetTaskCompanies + ` o WHERE o.company_id IN ` + contextCompanies + `))))`
 
 	// unclearPrivateAsset: a private address, which every customer can have, that
 	// nothing ties to the companies of these tasks.

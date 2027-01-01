@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,7 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
+	"unicode"
 )
 
 // The rules here decide whether two texts speak of one host. They look for
@@ -26,20 +27,22 @@ type LinkedFinding struct {
 
 // LinkUnlinkedFinding gives a finding of the task that has no asset the assets of
 // in, and adds what is new in the report. It is the second half of a report whose
-// ids were refused: the finding was stored without them, and the agent repeats it
-// with the right ones. in.AssetIDs must have passed CheckFindingAssets;
-// trafficURLs are those of the exchanges the report cites.
+// ids were missing or refused: the finding was stored without them, and the agent
+// repeats it with the right ones. in.AssetIDs must have passed CheckFindingAssets;
+// trafficURLs are those of every exchange the report cites, in its steps too.
 //
-// It returns nil unless exactly one finding is surely that report: open, with the
-// same class, name, severity and summary, and neither side naming a host other
-// than that of the assets. When the finding names no host at all, the report must
-// repeat its evidence.
+// It returns nil unless exactly one finding is surely that report. Two findings
+// that are one cost a person a moment, two that were joined lose one. So the
+// finding must be open and have the same class, name, severity and summary, and
+//   - it names the host of every one of the assets itself,
+//   - neither it nor the report has a word that may mean another host (onlyIn),
+//   - the report repeats all it says, steps included, so that nothing is lost.
 func (s *ExplorationStore) LinkUnlinkedFinding(ctx context.Context, in RecordFindingInput, trafficURLs []string) (*LinkedFinding, error) {
 	if in.TaskID <= 0 || len(in.AssetIDs) == 0 {
 		return nil, nil
 	}
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
-	head := in.Name + "\n" + in.Summary
+	steps, _ := ParseFindingSteps(in.Steps)
 	var out *LinkedFinding
 	err := s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := LockTaskEvidenceTx(tx, in.TaskID); err != nil {
@@ -52,7 +55,7 @@ func (s *ExplorationStore) LinkUnlinkedFinding(ctx context.Context, in RecordFin
 		if err != nil {
 			return err
 		}
-		if own.otherIn(head+"\n"+in.Evidence) || own.otherURL(trafficURLs) {
+		if len(own.hosts) == 0 || !own.onlyIn(in.texts()) || own.otherURL(trafficURLs) {
 			return nil
 		}
 		earlier, err := unlinkedFindingsTx(ctx, tx, s.expID, in)
@@ -61,14 +64,10 @@ func (s *ExplorationStore) LinkUnlinkedFinding(ctx context.Context, in RecordFin
 		}
 		var same []unlinkedFinding
 		for _, f := range earlier {
-			text := head + "\n" + f.evidence
-			if own.otherIn(text) || own.otherURL(f.urls) {
-				continue
+			said := f.said.texts()
+			if own.allIn(said) && own.onlyIn(said+"\n"+f.remarks) && !own.otherURL(f.urls) && f.repeatedBy(in, steps) {
+				same = append(same, f)
 			}
-			if !own.in(text) && len(f.urls) == 0 && !strings.Contains(in.Evidence, strings.TrimSpace(f.evidence)) {
-				continue
-			}
-			same = append(same, f)
 		}
 		if len(same) != 1 {
 			return nil
@@ -82,14 +81,66 @@ func (s *ExplorationStore) LinkUnlinkedFinding(ctx context.Context, in RecordFin
 	return out, nil
 }
 
+// texts is everything a report says, one field per line.
+func (in RecordFindingInput) texts() string {
+	return strings.Join([]string{in.Name, in.Summary, in.Evidence, in.Counterevidence, in.ConfidenceRationale, stepTexts(in.Steps)}, "\n")
+}
+
+// stepTexts returns every text in the steps as they were sent, also what
+// ParseFindingSteps shortens or drops. Ids of traffic and pictures are no text.
+func stepTexts(raw json.RawMessage) string {
+	var out strings.Builder
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch v := v.(type) {
+		case string:
+			var inner any
+			if text := strings.TrimSpace(v); text != "" && strings.ContainsRune("[{\"", rune(text[0])) && json.Unmarshal([]byte(text), &inner) == nil {
+				walk(key, inner)
+				return
+			}
+			fmt.Fprintf(&out, "%s: %s\n", key, v) // a header in an object reads like a header
+		case []any:
+			for _, item := range v {
+				walk(key, item)
+			}
+		case map[string]any:
+			for _, name := range slices.Sorted(maps.Keys(v)) {
+				if name != "traffic_id" && name != "picture_id" {
+					walk(name, v[name])
+				}
+			}
+		}
+	}
+	var steps any
+	if len(raw) > 0 && json.Unmarshal(raw, &steps) != nil {
+		return string(raw)
+	}
+	walk("step", steps)
+	return out.String()
+}
+
 type unlinkedFinding struct {
 	id, nodeID int64
-	evidence   string
-	urls       []string // of the bound traffic
+	said       RecordFindingInput // the texts only
+	remarks    string             // written about it later
+	urls       []string           // of the bound traffic
+}
+
+// repeatedBy reports whether in has all that the finding says.
+func (f unlinkedFinding) repeatedBy(in RecordFindingInput, steps []FindingStep) bool {
+	has := func(whole, part string) bool { return strings.Contains(whole, strings.TrimSpace(part)) }
+	if !has(in.Evidence, f.said.Evidence) || !has(in.Counterevidence, f.said.Counterevidence) || !has(in.ConfidenceRationale, f.said.ConfidenceRationale) {
+		return false
+	}
+	before, _ := ParseFindingSteps(f.said.Steps)
+	return !slices.ContainsFunc(before, func(step FindingStep) bool { return !slices.Contains(steps, step) })
 }
 
 func unlinkedFindingsTx(ctx context.Context, tx *sql.Tx, expID int64, in RecordFindingInput) ([]unlinkedFinding, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.node_id, COALESCE(f.evidence,''),
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.node_id, COALESCE(f.evidence,''), COALESCE(f.counterevidence,''), COALESCE(f.confidence_rationale,''),
+  COALESCE(f.report,'')||E'\n'||COALESCE(f.verification_note,''),
+  COALESCE((SELECT x.steps FROM xfinit_finding_steps x WHERE x.finding_id=f.id),'[]'::jsonb)::text,
   COALESCE((SELECT jsonb_agg(s.url) FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=f.id),'[]'::jsonb)::text
 FROM findings f JOIN exploration_nodes n ON n.id=f.node_id
 WHERE f.task_id=$1 AND n.exploration_id=$2 AND f.asset_ids='[]'::jsonb
@@ -103,11 +154,12 @@ ORDER BY f.id FOR UPDATE OF f`, in.TaskID, expID, in.VulnClass, in.Name, in.Summ
 	defer rows.Close()
 	var out []unlinkedFinding
 	for rows.Next() {
-		var f unlinkedFinding
-		var urls string
-		if err := rows.Scan(&f.id, &f.nodeID, &f.evidence, &urls); err != nil {
+		f := unlinkedFinding{said: RecordFindingInput{Name: in.Name, Summary: in.Summary}}
+		var steps, urls string
+		if err := rows.Scan(&f.id, &f.nodeID, &f.said.Evidence, &f.said.Counterevidence, &f.said.ConfidenceRationale, &f.remarks, &steps, &urls); err != nil {
 			return nil, err
 		}
+		f.said.Steps = json.RawMessage(steps)
 		if err := json.Unmarshal([]byte(urls), &f.urls); err != nil {
 			return nil, err
 		}
@@ -116,37 +168,48 @@ ORDER BY f.id FOR UPDATE OF f`, in.TaskID, expID, in.VulnClass, in.Name, in.Summ
 	return out, rows.Err()
 }
 
+// linkFindingTx adds the report to f. Its texts take the place of those of f,
+// because it repeats them (repeatedBy). A CVSS vector only fills a gap.
 func linkFindingTx(ctx context.Context, tx *sql.Tx, f unlinkedFinding, in RecordFindingInput) (*LinkedFinding, error) {
-	out := &LinkedFinding{FindingID: f.id, NodeID: f.nodeID}
-	merged := f.evidence
-	if added := strings.TrimSpace(in.Evidence); added != "" && !strings.Contains(merged, added) {
-		out.EvidenceAdded = true
-		if strings.TrimSpace(merged) == "" {
-			merged = in.Evidence
-		} else {
-			merged = fmt.Sprintf("%s\n\n### From the repeated report (%s)\n\n%s", strings.TrimSpace(merged), time.Now().UTC().Format(time.DateOnly), added)
-		}
-	}
+	out := &LinkedFinding{FindingID: f.id, NodeID: f.nodeID, EvidenceAdded: strings.TrimSpace(in.Evidence) != strings.TrimSpace(f.said.Evidence)}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_anchors(node_id,asset_id)
 SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`, f.nodeID, in.AssetIDs); err != nil {
 		return nil, err
 	}
-	// Remarks are added, a CVSS vector only fills a gap.
-	if _, err := tx.ExecContext(ctx, `UPDATE findings SET asset_ids=to_jsonb($2::bigint[]), evidence=$3,
-  counterevidence=CASE WHEN strpos(COALESCE(counterevidence,''),$4::text)>0 THEN counterevidence ELSE btrim(COALESCE(counterevidence,'')||E'\n'||$4::text, E' \n') END,
-  confidence_rationale=CASE WHEN strpos(COALESCE(confidence_rationale,''),$5::text)>0 THEN confidence_rationale ELSE btrim(COALESCE(confidence_rationale,'')||E'\n'||$5::text, E' \n') END,
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET asset_ids=to_jsonb($2::bigint[]),
+  evidence=CASE WHEN $3::text='' THEN evidence ELSE $3::text END,
+  counterevidence=CASE WHEN $4::text='' THEN counterevidence ELSE $4::text END,
+  confidence_rationale=CASE WHEN $5::text='' THEN confidence_rationale ELSE $5::text END,
   cvss_vector=COALESCE(cvss_vector,NULLIF($6::text,''))
-WHERE id=$1`, f.id, in.AssetIDs, merged, strings.TrimSpace(in.Counterevidence), strings.TrimSpace(in.ConfidenceRationale), in.CVSSVector); err != nil {
+WHERE id=$1`, f.id, in.AssetIDs, in.Evidence, in.Counterevidence, in.ConfidenceRationale, in.CVSSVector); err != nil {
 		return nil, err
 	}
 	if !out.EvidenceAdded {
 		return out, nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=jsonb_set(payload,'{evidence,poc}',to_jsonb($2::text))
-WHERE id=$1 AND jsonb_typeof(payload->'evidence')='object'`, f.nodeID, merged); err != nil {
+WHERE id=$1 AND jsonb_typeof(payload->'evidence')='object'`, f.nodeID, in.Evidence); err != nil {
 		return nil, err
 	}
 	return out, bumpEvidenceVersionTx(tx, f.id) // a report written before is on older evidence
+}
+
+// SameFindingHosts reports whether the report in and a stored finding name the
+// same hosts, short names included, in all they say.
+func (s *ExplorationStore) SameFindingHosts(ctx context.Context, findingID int64, in RecordFindingInput) (bool, error) {
+	var said RecordFindingInput
+	var steps string
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(summary,''), COALESCE(evidence,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
+  COALESCE((SELECT x.steps FROM xfinit_finding_steps x WHERE x.finding_id=f.id),'[]'::jsonb)::text
+FROM findings f WHERE id=$1`, findingID).Scan(&said.Name, &said.Summary, &said.Evidence, &said.Counterevidence, &said.ConfidenceRationale, &steps); err != nil {
+		return false, err
+	}
+	said.Steps = json.RawMessage(steps)
+	places := func(in RecordFindingInput) []string {
+		text := in.texts()
+		return slices.Concat(NamedHosts(text), slices.Compact(slices.Sorted(slices.Values(numberedNames(withoutAddresses(text))))))
+	}
+	return slices.Equal(places(said), places(in)), nil
 }
 
 // ownHosts are the hosts of the assets of a report.
@@ -169,10 +232,9 @@ func ownHostsTx(ctx context.Context, tx *sql.Tx, ids []int64) (ownHosts, error) 
 		if err := rows.Scan(&kind, &domain, &ip, &rawURL, &port); err != nil {
 			return own, err
 		}
-		for _, host := range []string{domain, ip, evidenceURLHost(rawURL)} {
-			if host = canonicalHost(host); host != "" {
-				own.hosts[host] = true
-			}
+		// The address of a named host is another one: many names can share it.
+		if host := canonicalHost(cmp.Or(domain, evidenceURLHost(rawURL), ip)); host != "" {
+			own.hosts[host] = true
 		}
 		own.ports[port] = true
 		onlyServices = onlyServices && kind == "service" && port > 0
@@ -198,13 +260,55 @@ func (o ownHosts) otherPort(ports []int) bool {
 	return o.ports != nil && slices.ContainsFunc(ports, func(port int) bool { return !o.ports[port] })
 }
 
-func (o ownHosts) in(text string) bool {
-	for host := range possibleHosts(text) {
-		if o.hosts[host] {
-			return true
+func (o ownHosts) allIn(text string) bool {
+	named := possibleHosts(text)
+	for host := range o.hosts {
+		if !named[host] {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+var (
+	addressRe = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>\x60\\),;|]+|(?:^|[\s"'(])/[^\s"'<>),;|]*`)
+	wordRe    = regexp.MustCompile(`[a-z][a-z0-9_-]*`)
+	// numberedTermRe are words with a number that are no host.
+	numberedTermRe = regexp.MustCompile(`^(?:https?[123]|h2c?|sha-?(?:1|2|3|224|256|384|512)|md5|base(?:32|64)(?:url)?|utf-?(?:8|16)|iso-?8859-?1|ipv[46]|tlsv?1|sslv[23]|oauth2|(?:cve|cwe|rfc)-?[0-9-]+)$`)
+	// relayRe are words of a text in which one host stands behind another.
+	relayRe = regexp.MustCompile(`\b(?:via|over\s+[^\s0-9]|through|behind|reach\w*|prox\w+|tunnel\w*|forward\w*|jump\w*|pivot\w*|bastion|gateway|balancer|vhost\w*|virtual host|upstream|back-?end|internal\w*|intranet|localhost|another|other)`)
+	// placeRe finds the word after "on": a short name such as "intern", unless it
+	// is one of plainWords.
+	placeRe = regexp.MustCompile(`\b(?:on|at|host|hostname|machine|node|vm)\s+["'\x60(]*([a-z][a-z0-9_-]*)`)
+)
+
+var plainWords = []string{"a", "all", "an", "any", "both", "each", "every", "has", "header", "is", "its", "least", "most", "once", "port", "that", "the", "these", "this", "those", "was", "which"}
+
+func withoutAddresses(text string) string {
+	return addressRe.ReplaceAllString(strings.ToLower(text), " . ")
+}
+
+// numberedNames returns the words of a lower-case text that look like the short
+// name of a machine: web01, db-2.
+func numberedNames(text string) []string {
+	return slices.DeleteFunc(wordRe.FindAllString(text, -1), func(word string) bool {
+		return !strings.ContainsAny(word, "0123456789") || numberedTermRe.MatchString(word)
+	})
+}
+
+// onlyIn reports whether text surely speaks of no other host than these. A short
+// name can be any word, so this looks for the signs of one, and a text in another
+// language than English is never sure. It is meant to say no too often.
+func (o ownHosts) onlyIn(text string) bool {
+	if o.otherIn(text) || strings.ContainsFunc(text, func(r rune) bool { return r >= 0x80 && unicode.IsLetter(r) }) {
+		return false
+	}
+	rest := withoutAddresses(text)
+	for host := range o.hosts {
+		rest = strings.ReplaceAll(rest, host, " . ")
+	}
+	return len(numberedNames(rest)) == 0 && !relayRe.MatchString(rest) &&
+		!slices.ContainsFunc(placeRe.FindAllStringSubmatch(rest, -1), func(m []string) bool { return !slices.Contains(plainWords, m[1]) })
 }
 
 // otherURL checks where requests went to; what stands in their path does not count.
@@ -220,9 +324,6 @@ func (o ownHosts) otherURL(urls []string) bool {
 
 // NamedHosts returns everything in text that could be a host, sorted.
 func NamedHosts(text string) []string { return slices.Sorted(maps.Keys(possibleHosts(text))) }
-
-// NamesSeveralHosts reports whether text may speak of more than one host.
-func NamesSeveralHosts(text string) bool { return len(possibleHosts(text)) > 1 }
 
 var (
 	authorityRe  = regexp.MustCompile(`(?i)(?:://|%3a%2f%2f)([^/\s?#"'<>\x60\\%]+)`)

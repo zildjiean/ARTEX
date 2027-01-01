@@ -154,9 +154,9 @@ func TestReportFindingTakesOnlyAssetsOfItsTask(t *testing.T) {
 
 	t.Run("the repeated report adds the link", func(t *testing.T) {
 		args := func(ids ...int64) map[string]any {
-			return map[string]any{"name": "repeat", "summary": "XSS in the repeated search", "asset_ids": ids}
+			return map[string]any{"name": "repeat", "summary": "XSS in the repeated search of https://shop.fa-own.example.com/", "asset_ids": ids}
 		}
-		a, _ := report(t, args(foreignIP))
+		a, _ := report(t, args())
 		b, first := report(t, args(shop))
 		if a.FindingID != b.FindingID || !strings.HasPrefix(first, "assets linked to finding_id "+a.FindingID) {
 			t.Fatalf("first %q, then %q: %s", a.FindingID, b.FindingID, first)
@@ -272,8 +272,9 @@ func TestRepeatedReportOfAnotherHostIsASecondFinding(t *testing.T) {
 		{name: "traffic of the first went elsewhere", first: "100 requests", second: "100 requests", firstTraffic: "one.fl.example.com", secondHost: ""},
 		{name: "traffic of the second went elsewhere", first: "100 requests", second: "100 requests", secondHost: "one.fl.example.com"},
 		{name: "same host", onlyHost: true, first: two, second: two, merged: true},
-		{name: "no host, same evidence", first: "100 requests, no 429", second: "100 requests, no 429", merged: true},
-		{name: "no evidence at all", merged: true},
+		{name: "no host, same evidence", first: "100 requests, no 429", second: "100 requests, no 429"},
+		{name: "no evidence at all"},
+		{name: "very short evidence", first: "200", second: "200"},
 	} {
 		for _, wrongID := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, wrong id %v", c.name, wrongID), func(t *testing.T) {
@@ -308,16 +309,84 @@ func TestRepeatedReportOfAnotherHostIsASecondFinding(t *testing.T) {
 	}
 }
 
+// The host of a report can stand in any of its fields, and as a short name.
+func TestRepeatedReportReadsEveryFieldForTheHost(t *testing.T) {
+	const none, one, two = "100 requests, no 429", "https://one.fl.example.com/login", "https://two.fl.example.com/login"
+	steps := func(url string) []map[string]string {
+		return []map[string]string{{"action": "Send 100 requests", "url": url, "seen": "no 429"}}
+	}
+	type args = map[string]any
+	for _, c := range []struct {
+		name          string
+		first, second args
+		merged        bool
+	}{
+		{name: "host in the steps of the first, no evidence", first: args{"steps": steps(one)}, second: args{}},
+		{name: "host in the steps of the first, same evidence", first: args{"evidence": none, "steps": steps(one)}, second: args{"evidence": none}},
+		{name: "host in the steps of both", first: args{"evidence": none, "steps": steps(one)}, second: args{"evidence": none, "steps": steps(two)}},
+		{name: "host in the counterevidence", first: args{"evidence": none, "counterevidence": "A captcha on one.fl.example.com after 200"}, second: args{"evidence": none}},
+		{name: "host in the rationale", first: args{"evidence": none, "confidence_rationale": "Repeated on one.fl.example.com"}, second: args{"evidence": none}},
+		{name: "host in the rationale next to the right one", first: args{"evidence": two, "confidence_rationale": "Repeated on one.fl.example.com"}, second: args{"evidence": two, "confidence_rationale": "Repeated on one.fl.example.com"}},
+		{name: "host in the steps of the second", first: args{"evidence": none}, second: args{"evidence": none, "steps": steps(one)}},
+		{name: "host in the steps of the second, right one in the evidence", first: args{"evidence": two}, second: args{"evidence": two, "steps": steps(one)}},
+		{name: "host in steps sent as a text", first: args{"evidence": two}, second: args{"evidence": two, "steps": `[{"action":"Open","detail":{"Host":"db01"}}]`}},
+		{name: "host in a step that is not kept", first: args{"evidence": two}, second: args{"evidence": two, "steps": []map[string]string{{"url": one}}}},
+		{name: "short name", first: args{"evidence": "On web01, reached over two.fl.example.com: no 429"}, second: args{"evidence": two}},
+		{name: "short name in both", first: args{"evidence": "On web01, reached over two.fl.example.com: no 429"}, second: args{"evidence": "On web01, reached over two.fl.example.com: no 429"}},
+		{name: "short name without a number", first: args{"evidence": "On intern, two.fl.example.com answers: no 429"}, second: args{"evidence": "On intern, two.fl.example.com answers: no 429"}},
+		{name: "steps of the first are missing in the second", first: args{"evidence": two, "steps": steps(two)}, second: args{"evidence": two}},
+		{name: "other steps", first: args{"evidence": two, "steps": steps(two)}, second: args{"evidence": two, "steps": steps("https://two.fl.example.com/reset")}},
+		{name: "other evidence of the same host", first: args{"evidence": two}, second: args{"evidence": "https://two.fl.example.com/reset"}},
+		{name: "right host only in the steps", first: args{"steps": steps(two)}, second: args{"steps": steps(two)}, merged: true},
+		{name: "right host everywhere", first: args{"evidence": two, "steps": steps(two)}, second: args{"evidence": two, "steps": steps(two)}, merged: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newLinkFixture(t)
+			a, _ := f.report(t, c.first)
+			before, err := f.d.GetFindingSteps(t.Context(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.second["asset_ids"] = []int64{f.two}
+			b, answer := f.report(t, c.second)
+			if (a == b) != c.merged {
+				t.Errorf("findings %d and %d: %s", a, b, answer)
+			}
+			if got := f.finding(t, a).AssetIDs; slices.Equal(got, []int64{f.two}) != c.merged {
+				t.Errorf("assets of the first: %v", got)
+			}
+			after, err := f.d.GetFindingSteps(t.Context(), a)
+			if err != nil || !slices.Equal(before.Steps, after.Steps) {
+				t.Errorf("steps of the first: %+v, now %+v (%v)", before.Steps, after.Steps, err)
+			}
+		})
+	}
+}
+
+// A request that only a step names shows where the report belongs, too.
+func TestRepeatedReportReadsTheTrafficOfItsSteps(t *testing.T) {
+	for host, merged := range map[string]bool{"one.fl.example.com": false, "two.fl.example.com": true} {
+		f := newLinkFixture(t)
+		args := map[string]any{"evidence": "GET https://two.fl.example.com/login", "steps": []map[string]string{{"action": "Send it", "traffic_id": f.record(host, "/login")}}}
+		a, _ := f.report(t, args)
+		args["asset_ids"] = []int64{f.two}
+		if b, answer := f.report(t, args); (a == b) != merged {
+			t.Errorf("%s: findings %d and %d: %s", host, a, b, answer)
+		}
+	}
+}
+
 // What a person closed stays closed, and a new report does not vanish in it.
 func TestRepeatedReportLeavesAClosedFindingAlone(t *testing.T) {
 	for _, status := range []string{db.FindingFalsePositive, db.FindingIgnored, db.FindingDuplicate, db.FindingFixed, db.FindingResolved, db.FindingRiskAccepted} {
 		t.Run(status, func(t *testing.T) {
 			f := newLinkFixture(t)
-			a, _ := f.report(t, nil)
+			const evidence = "GET https://two.fl.example.com/login"
+			a, _ := f.report(t, map[string]any{"evidence": evidence})
 			if _, err := f.d.Exec(`UPDATE findings SET status=$2 WHERE id=$1`, a, status); err != nil {
 				t.Fatal(err)
 			}
-			b, answer := f.report(t, map[string]any{"asset_ids": []int64{f.two}})
+			b, answer := f.report(t, map[string]any{"evidence": evidence, "asset_ids": []int64{f.two}})
 			if a == b || len(f.finding(t, a).AssetIDs) != 0 || f.finding(t, b).Status != db.FindingPending {
 				t.Fatalf("findings %d and %d: %s", a, b, answer)
 			}
@@ -327,7 +396,7 @@ func TestRepeatedReportLeavesAClosedFindingAlone(t *testing.T) {
 
 func TestRepeatedReportAddsWhatIsNew(t *testing.T) {
 	f := newLinkFixture(t)
-	const first, second = "GET https://two.fl.example.com/login, 100 times 200", "GET https://two.fl.example.com/reset, 50 times 200"
+	const first, second = "GET https://two.fl.example.com/login, 100 times 200", "GET https://two.fl.example.com/login, 100 times 200\nGET https://two.fl.example.com/reset, 50 times 200"
 	a, _ := f.report(t, map[string]any{"evidence": first})
 	b, answer := f.report(t, map[string]any{"evidence": second, "asset_ids": []int64{f.two}, "counterevidence": "a captcha after 200 requests",
 		"confidence_rationale": "repeated twice", "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
@@ -336,7 +405,7 @@ func TestRepeatedReportAddsWhatIsNew(t *testing.T) {
 	if a != b || !slices.Equal(got.AssetIDs, []int64{f.two}) {
 		t.Fatalf("findings %d and %d, assets %v: %s", a, b, got.AssetIDs, answer)
 	}
-	if !strings.HasPrefix(got.Evidence, first) || !strings.Contains(got.Evidence, second) || !strings.Contains(answer, `"evidence_added":true`) {
+	if got.Evidence != second || !strings.Contains(answer, `"evidence_added":true`) {
 		t.Errorf("evidence %q: %s", got.Evidence, answer)
 	}
 	if got.Counterevidence != "a captcha after 200 requests" || got.ConfidenceRationale != "repeated twice" || got.CVSSVector == "" {
@@ -429,6 +498,16 @@ func TestSameReportWithTheSameWrongIDIsOneFinding(t *testing.T) {
 		}
 		return out.FindingID, res.Flatten()
 	}
+	t.Run("two hosts in the steps", func(t *testing.T) {
+		report := func(host string) int64 {
+			id, _ := f.report(t, map[string]any{"vulnclass": "sqli", "name": "Steps", "evidence": "GET /steps?q=1", "asset_ids": []int64{f.elsewhere}, "force_register": false,
+				"steps": []map[string]string{{"action": "Open", "url": "https://" + host + "/steps?q=1"}}})
+			return id
+		}
+		if a, b := report("new.fl.example.com"), report("old.fl.example.com"); a == b {
+			t.Errorf("one finding %d", a)
+		}
+	})
 	for _, c := range []struct {
 		name, first, second string
 		merged              bool
@@ -437,6 +516,7 @@ func TestSameReportWithTheSameWrongIDIsOneFinding(t *testing.T) {
 		{"same unknown host", "GET https://new.fl.example.com/search?q=1", "GET https://new.fl.example.com/search?q=1", true},
 		{"two hosts by URL", "GET https://new.fl.example.com/search?q=1", "GET https://old.fl.example.com/search?q=1", false},
 		{"two hosts by header", "GET /search?q=1 HTTP/1.1\nHost: db01", "GET /search?q=1 HTTP/1.1\nHost: db02", false},
+		{"two short names", "GET /search?q=1 on web01", "GET /search?q=1 on web02", false},
 		{"two hosts behind one login", "POST https://sso.fl.example.com/in then https://new.fl.example.com/search", "POST https://sso.fl.example.com/in then https://old.fl.example.com/search", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -526,6 +606,62 @@ VALUES($1,$2,CASE WHEN $1='ip' THEN NULL ELSE $2 END,NULLIF($3,''),CASE WHEN $1=
 	got, err := f.d.Assets().GetByIDsInScope(f.task.ID, []int64{ofB, endpointOfB, byTaskOfB, ofA})
 	if err != nil || len(got) != 1 || got[0].ID != ofA {
 		t.Errorf("list_assets of A: %+v, %v", got, err)
+	}
+}
+
+// A service stays in the list of its own task when a task of another customer
+// stores the same private address later.
+func TestOwnServiceStaysWhenAnotherCustomerHasItsAddress(t *testing.T) {
+	f := newLinkFixture(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.d.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	company := func(name string, task int64) int64 {
+		t.Helper()
+		id, err := f.d.Companies().UpsertByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.d.Companies().DeleteCompany(id) })
+		exec(`INSERT INTO task_scope(task_id,kind,company_id,source,approved_by_operator) VALUES($1,'company',$2,'manual',true)`, task, id)
+		return id
+	}
+	other, err := f.d.CreateTask("finding link b", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.d.DeleteTask(other.ID) })
+	company("finding link own", f.task.ID)
+	b := company("finding link other", other.ID)
+	exec(`INSERT INTO task_scope(task_id,kind,net,source,approved_by_operator) VALUES($1,'cidr','10.9.2.0/24','manual',true)`, f.task.ID)
+	own, err := f.d.Assets().UpsertHTTPService(db.UpsertHTTPServiceReq{URL: "http://10.9.2.7:8081/", TaskID: f.task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.d.Assets().DeleteByIDs([]int64{own}) })
+	exec(`UPDATE assets SET company_id=NULL WHERE id=$1`, own)
+	listed := func() bool {
+		t.Helper()
+		got, err := f.d.Assets().GetByIDsInScope(f.task.ID, []int64{own})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got) == 1
+	}
+	if !listed() {
+		t.Fatal("not listed at the start")
+	}
+	ip, err := f.d.Assets().UpsertIP(db.UpsertIPReq{IP: "10.9.2.7", TaskID: other.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.d.Assets().DeleteByIDs([]int64{ip}) })
+	exec(`UPDATE assets SET company_id=$2 WHERE id=$1`, ip, b)
+	if !listed() {
+		t.Error("the task lost its own service")
 	}
 }
 

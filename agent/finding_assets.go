@@ -57,9 +57,9 @@ func (t *ToolSet) checkFindingAssets(ctx context.Context, raw []json.RawMessage,
 }
 
 func (t *ToolSet) findingAssetAdvice(candidates []*db.Asset, name, summary, evidence string) string {
-	advice := " The finding has no asset now. To add it, call report_finding once more with the same vulnclass, name, severity, summary and evidence and the right asset_ids: it goes into this finding as long as neither text names a host other than that asset's."
-	if db.NamesSeveralHosts(name + "\n" + summary + "\n" + evidence) {
-		advice = " The finding has no asset now. Its text names more than one host, so a further report with the right asset_ids is registered as a second finding; send one only when the asset matters more than a double finding."
+	advice := " The finding has no asset now. A further report with the right asset_ids is registered as a second finding, because this one does not name exactly one host; send one only when the asset matters more than a double finding."
+	if len(db.NamedHosts(name+"\n"+summary+"\n"+evidence)) == 1 {
+		advice = " The finding has no asset now. To add it, call report_finding once more with every field unchanged, steps included, and the right asset_ids. It goes into this finding only when the whole report names the host of that asset and nothing that may be another host; otherwise it is registered as a second finding."
 	}
 	if len(candidates) > 0 {
 		return advice + " On the hosts the finding names: " + formatValidTaskAssetsHint(candidates, false) + "."
@@ -83,14 +83,23 @@ func (t *ToolSet) linkEarlierReport(ctx context.Context, in db.RecordFindingInpu
 	if t.taskID <= 0 || len(assets.ids) == 0 || assets.note != "" {
 		return nil
 	}
-	urls := make([]string, 0, len(refs))
-	if len(refs) > 0 {
+	var ids, urls []string
+	for _, ref := range refs {
+		ids = append(ids, ref.TrafficID)
+	}
+	steps, _ := db.ParseFindingSteps(in.Steps)
+	for _, step := range steps {
+		if step.TrafficID != "" {
+			ids = append(ids, step.TrafficID)
+		}
+	}
+	if len(ids) > 0 {
 		reader, ok := t.findingRecorder.(FindingExchangeReader)
 		if !ok {
 			return nil
 		}
-		for _, ref := range refs {
-			x, err := reader.FindingExchange(ctx, t.taskID, ref.TrafficID)
+		for _, id := range ids {
+			x, err := reader.FindingExchange(ctx, t.taskID, id)
 			if err != nil {
 				return nil
 			}
