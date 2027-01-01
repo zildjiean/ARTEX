@@ -467,17 +467,24 @@ func sameClaim(a, b findingClaim, summary bool) bool {
 		}
 		return plainText(c.class)
 	}
-	if class(a) != class(b) || plainText(a.name) != plainText(b.name) {
+	// Without the spaces too: Thai has none between words, but quotes leave some.
+	same := func(a, b string) bool {
+		return strings.ReplaceAll(plainText(a), " ", "") == strings.ReplaceAll(plainText(b), " ", "")
+	}
+	if class(a) != class(b) || !same(a.name, b.name) {
 		return false
 	}
-	if summary || !strings.ContainsFunc(genericNameRe.ReplaceAllString(" "+strings.ReplaceAll(plainText(b.name), " ", "  ")+" ", ""), unicode.IsLetter) {
-		return plainText(a.summary) == plainText(b.summary)
+	if summary || !strings.ContainsFunc(genericNameRe.ReplaceAllString(" "+strings.ReplaceAll(plainText(genericThaiRe.ReplaceAllString(b.name, " ")), " ", "  ")+" ", ""), unicode.IsLetter) {
+		return same(a.summary, b.summary)
 	}
 	return true
 }
 
 // Words that say which kind of defect it is, not where.
 var genericNameRe = regexp.MustCompile(` (?:reflected|stored|persistent|dom|based|blind|self|client|side|xss|cross|site|scripting|html|css|content|text|script|javascript|injection|open|url|redirect|redirection|unvalidated|clickjacking|idor|bola|insecure|direct|object|reference|broken|level|authorization|access|control|directory|listing|indexing|exposed|unauthenticated|admin|debug|page|panel|console|attack|chain|account|session|takeover|theft|vulnerability|issue|finding|web|app|application|in|on|of|the|a|an|via|with|and|to|for|by|cwe) `)
+
+// The same for the few Thai words around a kind ("พบช่องโหว่ XSS ในหน้าเว็บ").
+var genericThaiRe = regexp.MustCompile(`ช่องโหว่|พบ|หน้าเว็บ|เว็บไซต์|เว็บ|หน้า|ระบบ|ใน|บน|ที่|ของ`)
 
 // plainText keeps the letters and digits of every script, in small letters, as words.
 func plainText(s string) string {

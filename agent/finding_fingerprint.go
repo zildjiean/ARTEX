@@ -24,6 +24,9 @@ type findingFingerprintMatch struct {
 	NodeID      int64
 	Fingerprint string
 	Complete    bool // the same class, name and summary again, and nothing was missing
+	// Doubts are findings of the same class on the same page, newest first, when none is a
+	// certain repeat (finding_doubt.go).
+	Doubts []int64
 }
 
 var (
@@ -314,7 +317,7 @@ func isDismissedFindingStatus(status string) bool {
 
 // fingerprintDuplicate checks already registered active findings in this task,
 // and its direct source tasks (never another task on the same asset), for an exact
-// deterministic fingerprint match (#473).
+// deterministic fingerprint match (#473). Without one the answer has the doubts.
 func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingInput) (findingFingerprintMatch, bool) {
 	if t.ts == nil {
 		return findingFingerprintMatch{}, false
@@ -352,7 +355,8 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		slog.Warn("[dedup] fingerprint lookup skipped: load finding metadata failed", "err", err)
 		return findingFingerprintMatch{}, false
 	}
-	pathOnly := onlyPathKnown(in)
+	place, params := findingPlace(in)
+	var doubts []int64
 	// Check newest first for deterministic match selection.
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].ID > nodes[j].ID })
 	for _, n := range nodes {
@@ -391,16 +395,24 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		if candDropped != "" && candDropped == droppedAssetFingerprint(existing) {
 			candFP = candDropped
 		} else if existingFP := FindingFingerprint(existing); existingFP == "" || existingFP != candFP {
-			continue
-		}
-		if pathOnly && nameDifferentThings(in, existing) {
-			continue
+			// One with a parameter and one without can be the same.
+			if at, has := findingPlace(existing); place == "" || at != place || has == params {
+				continue
+			}
+			if !sameName(in, existing) {
+				doubts = append(doubts, n.FindingID)
+				continue
+			}
 		}
 		if len(in.DroppedAssetIDs)+len(existing.DroppedAssetIDs) > 0 {
 			// Without an asset only the texts tell two systems apart.
 			if same, err := t.ts.SameFindingHosts(ctx, n.FindingID, in); err != nil || !same {
 				continue
 			}
+		}
+		if !certainRepeat(in, existing) {
+			doubts = append(doubts, n.FindingID)
+			continue
 		}
 		slog.Info("[dedup] deterministic fingerprint matched existing finding",
 			"finding_id", n.FindingID, "node_id", n.ID, "fingerprint", candFP)
@@ -410,5 +422,5 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 			Fingerprint: candFP,
 		}, true
 	}
-	return findingFingerprintMatch{}, false
+	return findingFingerprintMatch{Doubts: doubts}, false
 }

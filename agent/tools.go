@@ -163,6 +163,9 @@ type ToolSet struct {
 	// judgements (currently the duplicate check in report_finding). nil = the
 	// judgement is left to the main model, exactly as before. See agent/triage.go.
 	triage TriageClient
+	// asked has the answers of this run, by question: the same question is not asked again.
+	askedMu sync.Mutex
+	asked   map[string]DuplicateAnswer
 	// trafficProofChecker verifies that a bound snapshot's source_traffic_id
 	// exists in the live capture store during prove_goal. Planner.Plan wires it
 	// from the finding recorder; nil or any error fails closed.
@@ -3226,7 +3229,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			t.proofForDuplicate(ctx, res, dup.FindingID, xss.execution, a.Steps)
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s) — not registered again\n%s", dup.FindingID, dup.NodeID, matched, raw)), nil
-		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
+		} else if ans, ok := t.triageDuplicate(ctx, input, dup.Doubts); ok && triageDuplicateHit(ans) {
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,
 				"duplicate_of_finding_node_id": ans.DuplicateOfNode,

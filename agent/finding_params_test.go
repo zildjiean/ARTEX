@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -91,48 +93,170 @@ func TestFingerprintReadsTheParameterBesideItsWord(t *testing.T) {
 	}
 }
 
-// Two defects of one page stay apart and one in other words stays one, in Thai and English.
-func TestFindingsOfOnePage(t *testing.T) {
-	r := browserRun(t)
-	n := 0
-	report := func(t *testing.T, asset int64, name, summary string) actool.Result {
-		return r.call("XSS", name, summary, map[string]any{"force_register": false, "asset_ids": []int64{asset}})
-	}
-	for _, tc := range []struct {
-		one       bool
-		name1, s1 string
-		name2, s2 string
-	}{
-		{false, "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "Stored XSS ในช่อง email", "ช่อง email บน /profile ถูกเก็บ"},
-		{false, "Stored XSS", "ฟิลด์ชื่อ 'name' ที่ /profile", "Stored XSS", "ฟิลด์ชื่อ 'email' ที่ /profile"},
-		{false, "Stored XSS", "ช่อง First name ที่ /profile", "Stored XSS", "ช่อง Last name ที่ /profile"},
-		{false, "Stored XSS in the first name field", "stored on /profile", "Stored XSS in the last name field", "stored on /profile"},
-		{false, "XSS ผ่าน header X-Forwarded-Host", "หน้า /login", "XSS ผ่าน header Referer", "หน้า /login"},
-		// No parameter to read: the names tell.
-		{false, "Stored XSS ในช่องค้นหา", "หน้า /profile เก็บสคริปต์", "Stored XSS ในช่องความคิดเห็น", "หน้า /profile เก็บสคริปต์"},
-		{false, "Stored XSS ในช่องที่อยู่", "หน้า /profile เก็บสคริปต์", "Stored XSS ในช่องชื่อเล่น", "หน้า /profile เก็บสคริปต์"},
-		{false, "Stored XSS ตอนอัปโหลดรูปภาพ", "หน้า /profile เก็บสคริปต์", "Stored XSS ตอนอัปโหลดเอกสาร", "หน้า /profile เก็บสคริปต์"},
-		{false, "Stored XSS in the avatar", "/profile stores it", "Stored XSS in the comment", "/profile stores it"},
+// pageTriage answers every question the same way and keeps it.
+type pageTriage struct {
+	same   bool
+	conf   float64
+	err    error
+	asked  []TriageCandidate
+	first  []TriageCandidate // the first one offered in each question
+	offers []int
+}
 
-		{true, "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "พบช่องโหว่ Stored XSS", "พารามิเตอร์ name ของ /profile ไม่ถูกกรอง"},
-		{true, "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "Stored XSS in the name field", "The name field on /profile is stored"},
-		{true, "Reflected XSS ในพารามิเตอร์ q", "พารามิเตอร์ q บน /search สะท้อนค่า", "XSS ในหน้าค้นหา", "GET /search?q=1 รันสคริปต์"},
-		{true, "Stored XSS ในช่องค้นหา", "หน้า /profile เก็บสคริปต์", "พบ XSS ที่ช่องค้นหาสินค้า", "สคริปต์ทำงานที่ /profile"},
-		{true, "IDOR อ่านคำสั่งซื้อของผู้อื่น", "เปลี่ยนเลขที่ /orders แล้วอ่านได้", "IDOR ดูข้อมูลคำสั่งซื้อผู้ใช้อื่น", "/orders ไม่ตรวจเจ้าของ"},
-		{true, "Stored XSS in the avatar", "/profile stores it", "Persistent XSS via avatar upload", "script runs on /profile"},
-		{true, "Stored XSS on the profile page", "/profile stores it", "Stored XSS in comments", "script runs on /profile"},
-		{true, "Stored XSS ในช่องค้นหา", "หน้า /profile เก็บสคริปต์", "Stored XSS", "สคริปต์ทำงานที่ /profile"},
+func (p *pageTriage) Duplicate(_ context.Context, cand TriageCandidate, existing []TriageCandidate) (DuplicateAnswer, error) {
+	p.asked, p.first, p.offers = append(p.asked, cand), append(p.first, existing[0]), append(p.offers, len(existing))
+	if !p.same {
+		return DuplicateAnswer{Confidence: p.conf}, p.err
+	}
+	return DuplicateAnswer{DuplicateOf: existing[0].FindingID, Confidence: p.conf}, p.err
+}
+
+type onePage struct {
+	*pictureTestRun
+	ts    *ToolSet
+	asset int64
+}
+
+// newPage is a task with one asset and a decision model, nil for none.
+func newPage(t *testing.T, model TriageClient) *onePage {
+	t.Helper()
+	d, task := newPictureTask(t, true)
+	p := &onePage{pictureTestRun: &pictureTestRun{t: t, d: d, taskID: task.ID, expID: task.ExplorationID}, ts: NewToolSet(d.Exploration(task.ExplorationID), "worker")}
+	p.ts.SetTaskID(task.ID)
+	p.ts.SetTriageClient(model)
+	p.report = p.ts.addFinding()
+	if err := d.QueryRow(`INSERT INTO assets(type,domain,root_domain,task_ids) VALUES('subdomain',$1,'example.com',ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("page%d.example.com", task.ID), task.ID).Scan(&p.asset); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE id=$1`, p.asset) })
+	return p
+}
+
+func (p *onePage) say(class, name, summary string) actool.Result {
+	p.t.Helper()
+	return p.call(class, name, summary, map[string]any{"force_register": false, "asset_ids": []int64{p.asset}})
+}
+
+// Two names on one page. The model decides, and without a clear answer both are stored.
+func TestOnePageAsksTheModel(t *testing.T) {
+	for _, tc := range []struct{ class, name1, s1, name2, s2 string }{
+		// The ten pairs of QA, but for those with a parameter on both sides.
+		{"XSS", "Stored XSS ในช่องค้นหา", "ช่องค้นหาบน /profile", "Stored XSS ในช่องความคิดเห็น", "ช่องความคิดเห็นบน /profile"},
+		{"XSS", "Stored XSS ในช่องค้นหา", "ช่องค้นหาบน /profile", "Stored XSS in the comment box", "the comment box on /profile"},
+		{"XSS", "Stored XSS", "script runs on /profile", "Stored XSS in the comment", "the comment on /profile"},
+		{"XSS", "Stored XSS in the comment form", "the comment form on /profile", "Stored XSS in the comment list", "the comment list on /profile"},
+		{"XSS", "Stored XSS ในชื่อสินค้า", "ชื่อสินค้าบน /product", "Stored XSS ในรายละเอียดสินค้า", "รายละเอียดสินค้าบน /product"},
+		{"XSS", "Stored XSS ในความคิดเห็นสินค้า", "ความคิดเห็นสินค้าบน /product", "Stored XSS ในคะแนนสินค้า", "คะแนนสินค้าบน /product"},
+		{"XSS", "Stored XSS in the avatar", "the avatar on /profile", "Stored XSS in the comment", "the comment on /profile"},
+		{"XSS", "Stored XSS ในเมนูหลัก", "เมนูหลักบน /profile", "Stored XSS ในหน้าติดต่อ", "ข้อความติดต่อบน /profile"},
+		// One has a parameter, the other none.
+		{"XSS", "Stored XSS ในช่องค้นหา", "ช่องค้นหาบน /profile", "Stored XSS in the search field", "the search field on /profile"},
+		{"SQL Injection", "SQL injection in the id parameter", "the id parameter of /orders", "SQL injection ที่ /orders", "GET /orders แก้คำสั่ง SQL ได้"},
+		// The same name says no place, and the summaries differ.
+		{"XSS", "พบช่องโหว่ Stored XSS", "ชื่อเล่นบน /profile", "พบช่องโหว่ Stored XSS", "ที่อยู่บน /profile"},
+		// The parameter is the one of the page.
+		{"XSS", "Stored XSS in the review", "GET /product?id=5 runs it", "Stored XSS in the question", "GET /product?id=5 runs it"},
+		// Another class than XSS.
+		{"IDOR", "IDOR อ่านคำสั่งซื้อ", "GET /orders ของคนอื่น", "IDOR ลบคำสั่งซื้อ", "DELETE /orders ของคนอื่น"},
 	} {
-		n++
-		var asset int64
-		if err := r.d.QueryRow(`INSERT INTO assets(type,domain,root_domain,task_ids) VALUES('subdomain',$1,'example.com',ARRAY[$2]::bigint[]) RETURNING id`, fmt.Sprintf("page%d.example.com", n), r.taskID).Scan(&asset); err != nil {
-			t.Fatal(err)
+		for _, m := range []struct {
+			name  string
+			model *pageTriage
+			want  int
+		}{
+			{"different", &pageTriage{conf: 0.9}, 2},
+			{"same", &pageTriage{same: true, conf: 0.9}, 1},
+			{"not sure", &pageTriage{same: true, conf: 0.3}, 2},
+			{"error", &pageTriage{same: true, conf: 0.9, err: errors.New("down")}, 2},
+			{"absent", nil, 2},
+		} {
+			var p *onePage
+			if m.model == nil {
+				p = newPage(t, nil)
+			} else {
+				p = newPage(t, m.model)
+			}
+			id, _ := p.stored(p.say(tc.class, tc.name1, tc.s1))
+			res := p.say(tc.class, tc.name2, tc.s2)
+			if got := p.findings(); got != m.want {
+				t.Errorf("%s: %q and %q: %d findings, want %d\n%s", m.name, tc.name1, tc.name2, got, m.want, firstLine(res.Flatten(), 200))
+			}
+			if m.model == nil {
+				continue
+			}
+			if len(m.model.asked) != 1 || m.model.first[0].FindingID != id || m.model.asked[0].Name != tc.name2 || m.model.first[0].Name != tc.name1 {
+				t.Fatalf("%s: %q: asked %+v about %+v", m.name, tc.name2, m.model.asked, m.model.first)
+			}
+			if !strings.Contains(m.model.asked[0].Place, "path /") || !strings.Contains(m.model.first[0].Place, "path /") {
+				t.Errorf("no place in the question: %+v %+v", m.model.asked[0], m.model.first[0])
+			}
 		}
-		t.Cleanup(func() { _, _ = r.d.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
-		id, _ := r.stored(report(t, asset, tc.name1, tc.s1))
-		res := report(t, asset, tc.name2, tc.s2)
-		if matched := strings.HasPrefix(res.Flatten(), fmt.Sprintf("finding matched existing finding_id %d ", id)); matched != tc.one {
-			t.Errorf("%q and %q: one finding = %v, want %v\n%s", tc.name1, tc.name2, matched, tc.one, firstLine(res.Flatten(), 200))
+	}
+}
+
+// What is certain is decided without a question, whatever the model would say.
+func TestOnePageCertain(t *testing.T) {
+	for _, tc := range []struct {
+		class, name1, s1 string
+		name2, s2        string
+	}{
+		{"XSS", "Stored XSS ในช่องค้นหา", "ช่องค้นหาบน /profile", "stored xss ใน“ช่องค้นหา”", "สคริปต์ทำงานที่ /profile"},
+		{"XSS", "Stored XSS ในช่องค้นหา", "ช่องค้นหาบน /profile", "Stored XSS ในช่อง \"ค้นหา\"", "สคริปต์ทำงานที่ /profile"},
+		{"XSS", "Stored XSS in the avatar", "the avatar on /profile", "  Stored XSS: in the 'Avatar'!", "script runs on /profile"},
+		{"IDOR", "IDOR อ่านคำสั่งซื้อ", "GET /orders ของคนอื่น", "IDOR อ่านคำสั่งซื้อ", "/orders ไม่ตรวจเจ้าของ"},
+		{"XSS", "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "พบช่องโหว่ Stored XSS", "พารามิเตอร์ name ของ /profile ไม่ถูกกรอง"},
+		{"XSS", "Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "Stored XSS in the name field", "The name field on /profile is stored"},
+		{"XSS", "Reflected XSS ในพารามิเตอร์ q", "พารามิเตอร์ q บน /search สะท้อนค่า", "XSS ในหน้าค้นหา", "GET /search?q=1 รันสคริปต์"},
+		{"SQL Injection", "SQLi in the search", "GET /search?q=1", "Confirmed again", "GET /search?q=2"},
+	} {
+		model := &pageTriage{conf: 0.9}
+		p := newPage(t, model)
+		id, _ := p.stored(p.say(tc.class, tc.name1, tc.s1))
+		p.repeated(p.say(tc.class, tc.name2, tc.s2), id)
+		if len(model.asked) != 0 {
+			t.Errorf("%q: asked about a certain repeat", tc.name2)
 		}
+	}
+	// Two parameters are two findings also without a model.
+	for _, tc := range [][4]string{
+		{"Stored XSS ในช่อง name", "ช่อง name บน /profile ถูกเก็บ", "Stored XSS ในช่อง email", "ช่อง email บน /profile ถูกเก็บ"},
+		{"Stored XSS", "ช่อง First name ที่ /profile", "Stored XSS", "ช่อง Last name ที่ /profile"},
+		{"Stored XSS in the first name field", "stored on /profile", "Stored XSS in the last name field", "stored on /profile"},
+		{"XSS ผ่าน header X-Forwarded-Host", "หน้า /login", "XSS ผ่าน header Referer", "หน้า /login"},
+	} {
+		p := newPage(t, nil)
+		p.stored(p.say("XSS", tc[0], tc[1]))
+		if p.stored(p.say("XSS", tc[2], tc[3])); p.findings() != 2 {
+			t.Error(tc)
+		}
+	}
+}
+
+// A report asks at most once, and the same question is not asked again in a run.
+func TestOnePageQuestions(t *testing.T) {
+	model := &pageTriage{same: true, conf: 0.9}
+	p := newPage(t, model)
+	p.say("XSS", "Stored XSS in the avatar", "the avatar on /profile")
+	for range 3 {
+		p.say("XSS", "Stored XSS in the comment", "the comment on /profile")
+	}
+	if len(model.asked) != 1 || p.findings() != 1 {
+		t.Fatal(len(model.asked), p.findings())
+	}
+	// Stored as another one, its repeat is certain.
+	model.same = false
+	p.say("XSS", "Stored XSS in the signature", "the signature on /profile")
+	p.say("XSS", "Stored XSS in the signature", "the signature on /profile")
+	if len(model.asked) != 2 || p.findings() != 2 {
+		t.Fatal(len(model.asked), p.findings())
+	}
+	// The findings of the page come first in the question, also behind many newer ones.
+	for i := range triageMaxExisting + 2 {
+		p.call("XSS", fmt.Sprintf("XSS %c", 'A'+i), fmt.Sprintf("GET /other%d", i), map[string]any{"asset_ids": []int64{p.asset}})
+	}
+	n := len(model.asked)
+	p.say("XSS", "Stored XSS in the footer", "the footer on /profile")
+	if len(model.asked) != n+1 || model.offers[n] != triageMaxExisting || model.first[n].Name != "Stored XSS in the signature" {
+		t.Fatalf("%d questions, %d offered, first %q", len(model.asked)-n, model.offers[n], model.first[n].Name)
 	}
 }
