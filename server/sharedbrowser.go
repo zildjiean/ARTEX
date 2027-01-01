@@ -207,6 +207,7 @@ type sharedBrowser struct {
 	lease         sbLease
 	acks          map[string]time.Time // holder → time of its last ask_operator call
 	captcha       map[string]sbCaptcha // target id → detected human check
+	chooser       string               // holder whose page asked for a file since its last call
 
 	// Set by the pool before the first start and never changed (browserpool.go).
 	pool  *browserPool

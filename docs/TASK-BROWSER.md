@@ -185,6 +185,9 @@ A site that needs UDP for calls does not get it here.
 
 The schema that agents see has no file names, which are always refused, and nothing is required that has a default.
 
+Files cannot be uploaded: they would come from the disk of the panel. A file chooser of a page is cancelled, the
+answer of the call says so, and the run goes on.
+
 A click that opens a tab or a dialog is answered by Chromium only after Playwright has dealt with it. The CDP proxy
 therefore passes commands on without waiting for the reply before. Each tab gets focus emulation, or a click on a
 tab behind another one would time out.

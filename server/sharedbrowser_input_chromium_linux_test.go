@@ -201,3 +201,62 @@ func TestPoolChromiumRunsTakeTurns(t *testing.T) {
 	one.open("http://shop.example.com/") // its connection was closed meanwhile
 	one.reads("welcome to shop.example.com")
 }
+
+// A click that opens a file chooser does not end the work of its run: the chooser is
+// cancelled, the run is told, and its next calls work. Another task notices nothing.
+func TestPoolChromiumFileChooser(t *testing.T) {
+	w := newPoolWorld(t)
+	w.more = map[string]func(http.ResponseWriter, *http.Request){
+		"/upload": func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(rw, `<!doctype html><link rel=icon href='data:,'><title>upload</title><body>
+<p id=o>nothing</p><script>const say=t=>o.textContent+=' '+t+';'</script>
+<input type=file id=one onchange="say('file')" oncancel="say('cancelled')"><input type=file id=many multiple onchange="say('file')">
+<button id=choose onclick="many.click()">Choose</button> <button id=later onclick="setTimeout(()=>one.click(),1500)">Later</button>
+<button id=save onclick="say('saved')">Save</button> <input id=name oninput="say('typed['+this.value+']')">`)
+		},
+	}
+	p, _ := w.pool(t, 2, nil)
+	r := w.run(t, p, w.task(t, "shop", nil, "shop.example.com"), 1)
+	other := w.run(t, p, w.task(t, "portal", nil, "portal.example.com"), 1)
+	r.open("http://shop.example.com/upload")
+	other.open("http://portal.example.com/upload")
+	works := func(r *poolRun, text string) {
+		t.Helper()
+		for _, c := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"browser_snapshot", nil},
+			{"browser_click", map[string]any{"target": "#save"}},
+			{"browser_type", map[string]any{"target": "#name", "text": text}},
+			{"browser_press_key", map[string]any{"key": "End"}},
+		} {
+			if out, bad := r.call(c.tool, c.args); bad || strings.Contains(out, "file chooser") {
+				t.Errorf("%s: %s", c.tool, out)
+			}
+		}
+		if out := r.reads("typed[" + text + "]"); !strings.Contains(out, "saved;") || strings.Contains(out, "file;") {
+			t.Errorf("the page: %s", out)
+		}
+	}
+	for _, target := range []string{"#one", "#choose", "#one"} {
+		if out, bad := r.call("browser_click", map[string]any{"target": target}); bad || !strings.Contains(out, browserNoUploadText) {
+			t.Errorf("%s: %s", target, out)
+		}
+		works(r, "after "+target)
+	}
+	// One that opens between two calls is told with the next one.
+	if out, bad := r.call("browser_click", map[string]any{"target": "#later"}); bad {
+		t.Error(out)
+	}
+	time.Sleep(2 * time.Second)
+	if out, bad := r.call("browser_snapshot", nil); bad || !strings.Contains(out, browserNoUploadText) {
+		t.Errorf("after a late chooser: %s", out)
+	}
+	works(r, "later")
+	works(other, "elsewhere")
+	if r.tools["browser_file_upload"] != nil {
+		t.Error("files can be uploaded")
+	}
+}

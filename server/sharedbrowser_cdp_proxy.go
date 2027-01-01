@@ -297,6 +297,10 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 			if !sessions[frame.SessionID] || frame.Method == "Page.screencastFrame" {
 				return nil
 			}
+			if frame.Method == "Page.fileChooserOpened" {
+				p.b.cancelledChooser(holder)
+				return nil
+			}
 			if frame.Method == "Target.attachedToTarget" || frame.Method == "Target.detachedFromTarget" {
 				var child cdpMessage
 				if json.Unmarshal(frame.Params, &child) != nil || child.SessionID == "" {

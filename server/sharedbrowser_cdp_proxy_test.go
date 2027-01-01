@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/gorilla/websocket"
 )
 
@@ -141,12 +142,24 @@ func TestSharedBrowserCDPEventAuthorization(t *testing.T) {
 		`{"method":"Runtime.consoleAPICalled"}`,
 		`{"method":"Target.attachedToTarget","params":{"sessionId":"panel"}}`,
 		`{"method":"Page.loadEventFired","sessionId":"panel"}`,
+		`{"method":"Page.fileChooserOpened","sessionId":"own","params":{"mode":"selectSingle"}}`,
 		`{"method":"Page.loadEventFired","sessionId":"own"}`,
 	} {
 		b.conn.broadcastRawEvent([]byte(event))
 	}
 	if err := ws.ReadJSON(&msg); err != nil || msg.Method != "Page.loadEventFired" {
 		t.Fatalf("expected only the assigned session's load event, got %s (%v)", msg.Method, err)
+	}
+	// The file chooser is told with the next answer of a tool, once and to its run only.
+	if b.askedForFile("two") {
+		t.Error("another run is told of the file chooser")
+	}
+	tool := &sharedBrowserTool{CoreTool: &schemaTool{CoreTool: actool.Build(actool.Spec{Name: "browser_click"})}, b: b, holder: "one"}
+	for i := range 2 {
+		res, err := tool.Call(t.Context(), json.RawMessage(`{}`), nil)
+		if err != nil || res.IsError || len(res.Content) != 1-i {
+			t.Errorf("call %d after the file chooser: %+v, %v", i+1, res, err)
+		}
 	}
 	b.conn.broadcastRawEvent([]byte(`{"sessionId":"browser","method":"Target.attachedToTarget","params":{"sessionId":"auto"}}`))
 	b.conn.broadcastRawEvent([]byte(`{"sessionId":"auto","method":"Runtime.executionContextCreated"}`))

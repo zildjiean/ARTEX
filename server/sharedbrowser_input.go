@@ -79,3 +79,27 @@ func sharedBrowserSchema(tool string, schema map[string]any) map[string]any {
 	}
 	return out
 }
+
+// Files cannot be uploaded in the shared browser: they would come from the disk of the
+// panel. Chromium cancels the file chooser of a page by itself, because Playwright
+// intercepts it, and only reports it. Playwright MCP would then wait for
+// browser_file_upload, which is off, and refuse every other tool until the run ends. So
+// the CDP proxy keeps the report back, and the answer of the call says it instead.
+const browserNoUploadText = "The page opened a file chooser. It was cancelled: files cannot be uploaded in this browser, so go on without the upload."
+
+func (b *sharedBrowser) cancelledChooser(holder string) {
+	b.mu.Lock()
+	b.chooser = holder
+	b.mu.Unlock()
+}
+
+// askedForFile reports once that a page of the run opened a file chooser.
+func (b *sharedBrowser) askedForFile(holder string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.chooser == "" || b.chooser != holder {
+		return false
+	}
+	b.chooser = ""
+	return true
+}
