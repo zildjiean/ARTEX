@@ -518,6 +518,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
           <Textarea
             className="font-mono text-xs"
             rows={16}
+            aria-label={t("Config & Prompt")}
             value={prompt}
             placeholder={t("Leave empty to use the built-in default prompt")}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { prompt: e.target.value } })}
@@ -712,7 +713,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             )}
           </p>
           <div className="flex items-center gap-2">
-            <Label className="text-xs">{t("Wrap-up prompt body")}</Label>
+            <Label htmlFor="wrapup-prompt" className="text-xs">
+              {t("Wrap-up prompt body")}
+            </Label>
             {wrapup.trim() ? (
               <Badge variant="secondary" className="px-1.5 py-0">
                 {t("Custom")}
@@ -724,6 +727,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             )}
           </div>
           <Textarea
+            id="wrapup-prompt"
             className="font-mono text-xs"
             rows={10}
             value={wrapup}
@@ -778,7 +782,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 )}
               </p>
               <div className="flex items-center gap-2">
-                <Label className="text-xs">{t("Task timeout wrap-up prompt body")}</Label>
+                <Label htmlFor="tt-wrapup-prompt" className="text-xs">
+                  {t("Task timeout wrap-up prompt body")}
+                </Label>
                 {ttWrapup.trim() ? (
                   <Badge variant="secondary" className="px-1.5 py-0">
                     {t("Custom")}
@@ -790,6 +796,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 )}
               </div>
               <Textarea
+                id="tt-wrapup-prompt"
                 className="font-mono text-xs"
                 rows={10}
                 value={ttWrapup}

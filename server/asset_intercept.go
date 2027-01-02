@@ -168,16 +168,16 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 
 // validateStoredBlockRule is validateAssetInterceptRuleReq for a rule read from the
 // database. A rule can be older than a check of the write path, so it takes all that the
-// write path takes and also every single-label name (db.StoredRuleDomain).
+// write path takes and also every single-label name (db.StoredBlockDomain).
 func validateStoredBlockRule(req *assetInterceptRuleReq) error {
-	return validateBlockRule(req, db.StoredRuleDomain)
+	return validateBlockRule(req, db.StoredBlockDomain)
 }
 
 // readStoredAllowRule is validateStoredBlockRule for an allow rule. A whole TLD is readable:
 // a rule that is on from before the checks keeps its meaning.
 func readStoredAllowRule(r db.AssetInterceptRule) (assetInterceptRuleReq, error) {
 	req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
-	err := normalizeInterceptRule(&req, db.StoredRuleDomain)
+	err := normalizeInterceptRule(&req, db.StoredBlockDomain)
 	return req, err
 }
 
