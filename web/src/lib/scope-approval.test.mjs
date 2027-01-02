@@ -209,8 +209,16 @@ test("rows an enabled task allow rule already opens are marked covered, not pend
 
 test("allow rule coverage follows the egress proxy", () => {
   const sub = { kind: "subdomain", value: "api.example.com" };
-  // exact_domain is a domain entry too, and the proxy admits its subdomains.
-  assert.equal(allowRuleCovering(sub, [rule({ kind: "exact_domain", pattern: "example.com" })]), "example.com");
+  // exact_domain opens one host and no subdomain of it (GHSA-rh6h-27q3-r5hw). An approval
+  // of a subdomain row opens more than that host, so such a row stays pending.
+  const exact = (pattern) => [rule({ kind: "exact_domain", pattern })];
+  const host = (value) => ({ kind: "exact_host", value });
+  assert.equal(allowRuleCovering(sub, exact("example.com")), undefined);
+  assert.equal(allowRuleCovering(sub, exact("api.example.com")), undefined);
+  assert.equal(allowRuleCovering({ kind: "root_domain", value: "example.com" }, exact("example.com")), undefined);
+  assert.equal(allowRuleCovering(host("api.example.com"), exact("example.com")), undefined);
+  assert.equal(allowRuleCovering(host("api.example.com"), exact("API.example.com.")), "API.example.com.");
+  assert.equal(allowRuleCovering(host("api.example.com"), [rule({ pattern: "example.com" })]), "example.com");
   assert.equal(allowRuleCovering(sub, [rule({ pattern: "*.example.com" })]), "*.example.com");
   // Disabled rules, block rules and non-domain kinds open nothing.
   assert.equal(allowRuleCovering(sub, [rule({ enabled: false })]), undefined);
@@ -360,6 +368,22 @@ test("an approved address or company row covers no domain", () => {
   ];
   assert.equal(approvedDomainCovering({ kind: "subdomain", value: "example.com" }, approved), false);
   assert.equal(approvedDomainCovering({ kind: "subdomain", value: "203.0.113.7" }, approved), false);
+});
+
+test("an approved domain with a port covers that port only", () => {
+  const listed = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com", port: 8443, approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "a.example.com", port: 8443 }),
+      row({ id: 3, kind: "subdomain", domain: "b.example.com" }),
+      row({ id: 4, kind: "subdomain", domain: "c.example.com", port: 443 }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    listed.map((p) => p.label),
+    ["b.example.com", "c.example.com:443"],
+  );
 });
 
 test("approving an ip row sends the bare address", () => {

@@ -708,11 +708,12 @@ export function pendingScopeApprovals(
 }
 
 // The worker's egress allowlist also takes every enabled task allow rule
-// (server/sandbox.go taskSandboxRunInfo): exact_domain and domain_suffix as a
-// domain, which the proxy matches with its subdomains (sandbox/policy.go
-// domainAllowed), and exact_ip and cidr as an address range. allowRuleCovering
-// returns the pattern of the first such rule that already admits the target, so
-// the banner does not ask for an approval that would open nothing new.
+// (server/sandbox.go taskSandboxRunInfo): domain_suffix as a domain with its
+// subdomains, exact_domain as that one host (sandbox/policy.go), exact_ip and cidr
+// as an address range, all on every port. allowRuleCovering returns the pattern of
+// the first such rule that already admits the target, so the banner does not ask for
+// an approval that would open nothing new. Approving a root_domain or subdomain row
+// opens its subdomains too, so an exact_domain rule covers an exact_host row only.
 export function allowRuleCovering(
   target: { kind: TaskScopeRow["kind"]; value: string },
   rules: AssetInterceptRule[],
@@ -723,11 +724,13 @@ export function allowRuleCovering(
     if (!pattern) continue;
     switch (target.kind) {
       case "root_domain":
-      case "subdomain": {
-        if (rule.kind !== "exact_domain" && rule.kind !== "domain_suffix") break;
+      case "subdomain":
+      case "exact_host": {
+        const suffix = rule.kind === "domain_suffix";
+        if (!suffix && !(rule.kind === "exact_domain" && target.kind === "exact_host")) break;
         const domain = pattern.replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
         const host = target.value.trim().toLowerCase().replace(/\.$/, "");
-        if (domain && (host === domain || host.endsWith(`.${domain}`))) return rule.pattern;
+        if (domain && (host === domain || (suffix && host.endsWith(`.${domain}`)))) return rule.pattern;
         break;
       }
       case "ip":
