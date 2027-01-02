@@ -11,6 +11,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingEvidenceView } from "@/components/finding-evidence-view";
+import { FindingPoCPanel } from "@/components/finding-poc-panel";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
 import {
   AddFindingStepsButton,
@@ -112,7 +113,7 @@ function DetailedReport({ report }: { report: string }) {
   return (
     <Card className="mx-auto max-w-5xl">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Detailed report")}</h2>
+        <h2 className="font-semibold text-base">{t("Detailed report")}</h2>
         {report && (
           <Button size="sm" variant="outline" onClick={() => setRaw(!raw)}>
             {raw ? <BookOpenIcon /> : <CodeIcon />}
@@ -171,10 +172,13 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
   const pendingPatches = usePendingVariables<{ finding: Finding; patch: FindingPatch }>(FINDING_PATCH_KEY);
   const finding = missing || !findingQuery.data ? null : withPendingPatches(findingQuery.data, pendingPatches);
   const loaded = !id || !findingQuery.isPending;
-  const load = React.useCallback(
-    () => void refreshQueries(queryClient, { queryKey: findingKey }),
-    [findingKey, queryClient],
-  );
+  const resolvedPoCId = finding?.finding_id ?? id;
+  const load = React.useCallback(() => {
+    void refreshQueries(queryClient, { queryKey: findingKey });
+    void refreshQueries(queryClient, {
+      queryKey: queryKeys.findingPoCBundle(resolvedPoCId, contextTaskId || undefined),
+    });
+  }, [contextTaskId, findingKey, queryClient, resolvedPoCId]);
   const steps = useFindingSteps(id, contextTaskId || undefined, !!finding);
 
   const patchFinding = useMutation({
@@ -402,6 +406,11 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             load();
             steps.reload(); // a step names the evidence it is linked to
           }}
+        />
+        <FindingPoCPanel
+          findingId={finding.finding_id ?? id}
+          contextTaskId={contextTaskId || undefined}
+          readOnly={finding.inherited}
         />
         <FindingRetestPanel findingId={id} readOnly={finding.inherited} onCompleted={load} />
       </TabsContent>

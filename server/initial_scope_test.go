@@ -286,6 +286,21 @@ func TestCreateTaskGivesNoScopeFromTheGoal(t *testing.T) {
 	if got := listManual(spawnedID); len(got) != 0 {
 		t.Fatalf("LLM spawn_task must never seed manual operator scope, got %+v", got)
 	}
+
+	// 8. Upstream approves an unlisted single-label lab host of the goal; here neither that
+	//    nor a public suffix gives scope.
+	for _, target := range []string{"https://co.uk/", "https://com/", "http://app:8080/", "https://com/ then https://example.com/", "https://dvwa/"} {
+		goal := "Audit " + target + " for access control flaws and record verified reproduction evidence for each finding."
+		code, body := g.do(t, "POST", "/api/tasks", `{"description":"public suffix goal","goal":`+jsonQuote(goal)+`,"target_gate":true,"turbo":true}`)
+		sufID, _ := body["id"].(string)
+		if code != 201 || sufID == "" {
+			t.Fatalf("create task for %s: %d %v", target, code, body)
+		}
+		g.cleanupTask(t, sufID)
+		if got := listManual(sufID); len(got) != 0 {
+			t.Fatalf("goal target %s must not seed manual scope, got %+v", target, got)
+		}
+	}
 }
 
 func jsonQuote(s string) string {

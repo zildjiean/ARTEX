@@ -109,6 +109,9 @@ type sharedBrowserConfig struct {
 	FreeMemory func() (int64, bool)
 	// sameUser lets a test run several browsers without a user id for each.
 	sameUser bool
+	// Harvest receives the requests that the pages of a task make
+	// (sharedbrowser_cdp_harvest.go). Nil observes nothing.
+	Harvest *cdpHarvestHooks
 }
 
 // sbPage is one open tab as the server tracks it.
