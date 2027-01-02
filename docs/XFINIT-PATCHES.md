@@ -75,14 +75,21 @@ something else stops the panel at start. Ours have no numbered migration now; th
 when migration 25 was applied: that is upstream's `0025_company_scope_approved.sql`, the same file on both sides.
 
 Deploy tags on the fork: `xfinit-8132bca`, `xfinit-8529bc5`, `xfinit-052f32f`,
-`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9`, `xfinit-f302d6c`, `xfinit-6f042c5`, `xfinit-701f376`, `xfinit-b12a584` (the earlier `debeacd` build has no tag; that commit no longer exists).
+`xfinit-96c12a4`, `xfinit-752135d`, `xfinit-a80949a`, `xfinit-fe35e7c`, `xfinit-7fb89b9`, `xfinit-b710bd7`, `xfinit-20bc2b7`, `xfinit-df8ca72`, `xfinit-6e752d6`, `xfinit-c2318b3`, `xfinit-8c238a9`, `xfinit-51be1d9`, `xfinit-f302d6c`, `xfinit-6f042c5`, `xfinit-701f376`, `xfinit-b12a584`, `xfinit-0187fe3` (the earlier `debeacd` build has no tag; that commit no longer exists).
 
-Deployed on the deployment host: `b12a5847` (PR 37, 38 and 39 on `701f3764`) on 2027-01-01 16:02 (UTC+7), only the panel image
+Deployed on the deployment host: `0187fe3a` (PR 41, 42, 43 and 44 on `b12a5847`; merged as `98115cae`, the same tree) on 2027-01-02 08:10
+(UTC+7), only the panel image `artex` of the tag `xfinit-0187fe3`. No migration (schema 59), no change of `.env`, runner, worker,
+egress proxy or Postgres. The page was away for 5.5 seconds. The way back is the panel image `xfinit-b12a584`, without a database
+step, but **with the panel stopped every file below `data/browser-profiles` must go back to user 10001 first**: the new panel
+gives each browser a user of its own (30000 + task), and the old one cannot read those profiles.
+No decision model is set on that host, so a finding that is perhaps a repeat is stored (AY).
+
+The deploy before: `b12a5847` (PR 37, 38 and 39 on `701f3764`) on 2027-01-01 16:02 (UTC+7), only the panel image
 `artex` of the tag `xfinit-b12a584`. No migration (schema 59), no change of `.env`, runner, worker, egress proxy or Postgres. The
 page was away for 6 seconds. The way back is the panel image `xfinit-701f376`, without a database step: it ignores the texts
 that AS copies into the tasks, and its `report_finding` takes any asset id that exists again.
 
-The deploy before: `701f3764` (PR 33 and 36 on `6f042c56`) on 2027-01-01 08:06 (UTC+7), only the panel image, tag `xfinit-701f376`,
+Before that: `701f3764` (PR 33 and 36 on `6f042c56`) on 2027-01-01 08:06 (UTC+7), only the panel image, tag `xfinit-701f376`,
 no migration. The page was away for 4 seconds.
 
 Before that: `6f042c56` (PR 23, 24, 25 and 26 on `f302d6cc`: finding steps, the browser of a task, finding
