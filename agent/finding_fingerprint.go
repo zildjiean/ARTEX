@@ -23,6 +23,10 @@ type findingFingerprintMatch struct {
 	FindingID   int64
 	NodeID      int64
 	Fingerprint string
+	Complete    bool // the same class, name and summary again, and nothing was missing
+	// Doubts are findings of the same class on the same page, newest first, when none is a
+	// certain repeat (finding_doubt.go).
+	Doubts []int64
 }
 
 var (
@@ -229,22 +233,12 @@ func canonicalFindingEndpointKey(corpus string, host string) string {
 	for path := range paths {
 		pathSig = path
 	}
-	for _, m := range fpParamRe.FindAllStringSubmatch(corpus, 4) {
-		if len(m) == 2 {
-			if name := strings.ToLower(strings.TrimSpace(m[1])); name != "" {
-				paramNames = append(paramNames, name)
-			}
-		}
-	}
+	paramNames = append(paramNames, namedParams(corpus, 4)...)
 	paramNames = dedupSortedStrings(paramNames)
-	if pathSig == "" && host != "" {
-		// The asset axis came from a corpus host, and no path of that host was
-		// found. A parameter name alone cannot scope the endpoint: the ones left
-		// come from URLs of other hosts, which this finding is not about, so two
-		// different foreign paths would fingerprint alike.
-		return ""
-	}
-	if pathSig == "" && len(paramNames) == 0 {
+	if pathSig == "" && (host != "" || len(rootParams) == 0) {
+		// A parameter name alone cannot scope the endpoint: an asset has many pages,
+		// and two of them can have a field of one name. Only "GET /?id=1" names its
+		// page. With a host from the corpus even that could be one of another host.
 		return ""
 	}
 	if len(paramNames) == 0 {
@@ -323,7 +317,7 @@ func isDismissedFindingStatus(status string) bool {
 
 // fingerprintDuplicate checks already registered active findings in this task,
 // and its direct source tasks (never another task on the same asset), for an exact
-// deterministic fingerprint match (#473).
+// deterministic fingerprint match (#473). Without one the answer has the doubts.
 func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingInput) (findingFingerprintMatch, bool) {
 	if t.ts == nil {
 		return findingFingerprintMatch{}, false
@@ -361,6 +355,8 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		slog.Warn("[dedup] fingerprint lookup skipped: load finding metadata failed", "err", err)
 		return findingFingerprintMatch{}, false
 	}
+	place, params := findingPlace(in)
+	var doubts []int64
 	// Check newest first for deterministic match selection.
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].ID > nodes[j].ID })
 	for _, n := range nodes {
@@ -399,13 +395,24 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 		if candDropped != "" && candDropped == droppedAssetFingerprint(existing) {
 			candFP = candDropped
 		} else if existingFP := FindingFingerprint(existing); existingFP == "" || existingFP != candFP {
-			continue
+			// One with a parameter and one without can be the same.
+			if at, has := findingPlace(existing); place == "" || at != place || has == params {
+				continue
+			}
+			if !sameName(in, existing) {
+				doubts = append(doubts, n.FindingID)
+				continue
+			}
 		}
 		if len(in.DroppedAssetIDs)+len(existing.DroppedAssetIDs) > 0 {
 			// Without an asset only the texts tell two systems apart.
 			if same, err := t.ts.SameFindingHosts(ctx, n.FindingID, in); err != nil || !same {
 				continue
 			}
+		}
+		if !certainRepeat(in, existing) {
+			doubts = append(doubts, n.FindingID)
+			continue
 		}
 		slog.Info("[dedup] deterministic fingerprint matched existing finding",
 			"finding_id", n.FindingID, "node_id", n.ID, "fingerprint", candFP)
@@ -415,5 +422,5 @@ func (t *ToolSet) fingerprintDuplicate(ctx context.Context, in db.RecordFindingI
 			Fingerprint: candFP,
 		}, true
 	}
-	return findingFingerprintMatch{}, false
+	return findingFingerprintMatch{Doubts: doubts}, false
 }

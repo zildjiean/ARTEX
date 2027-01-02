@@ -266,6 +266,18 @@ test("German browser tags, fallback languages and blocked storage", async () => 
   assert.equal((await load({ languages: [], language: "de-DE" })).api.locale, "en");
 });
 
+test("Thai covers some pages: used when chosen, never by the browser language", async () => {
+  const { api, document } = await load({ saved: "th", languages: ["en-US"] });
+  assert.equal(api.locale, "th");
+  assert.equal(api.intlLocale, "th-TH");
+  assert.equal(document.documentElement.lang, "th");
+  assert.equal(api.t("Language"), "ภาษา");
+  assert.equal(api.t("{used} of {places} in use", { used: 2, places: 3 }), "ใช้อยู่ 2 จาก 3");
+  assert.equal(api.t("A text without a translation"), "A text without a translation");
+  assert.equal((await load({ languages: ["th-TH"] })).api.locale, "en");
+  assert.equal((await load({ languages: ["th", "de-DE"] })).api.locale, "de");
+});
+
 test("switching to German persists the locale and reloads once", async () => {
   const state = await load();
   state.api.setLocale("de");

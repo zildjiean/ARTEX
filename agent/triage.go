@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,7 +82,8 @@ const (
 	// запас посчитан: 10*(400+60) + кандидат 480 ≈ 5.1 КБ против 6000, то есть 1.17x;
 	// при поштучной обрезке срабатывает только на патологических сводках.
 	// при превышении: состояние режется по границе записи.
-	triageMaxStateChars = 6000
+	// The places are at most 11*200 bytes more.
+	triageMaxStateChars = 8500
 )
 
 // TriageCandidate is a finding reduced to what a dedup question needs.
@@ -96,6 +98,7 @@ type TriageCandidate struct {
 	VulnClass string
 	Severity  string
 	Summary   string
+	Place     string // host, path and parameters that its texts name
 	// RelatedTask is non-zero when the finding belongs to a directly related task
 	// (read-only here); it rides into the question so the model can weigh it.
 	RelatedTask int64
@@ -193,18 +196,27 @@ func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, e
 
 const duplicateInstructions = "The CANDIDATE finding is new. Decide whether it is the SAME defect as one of " +
 	"the REGISTERED findings (same endpoint, same parameter, same root cause) or a genuinely distinct finding. " +
-	"Answer 'none' when the candidate is distinct even if it shares the vulnerability class with a registered one."
+	"Answer 'none' when the candidate is distinct even if it shares the vulnerability class with a registered one. " +
+	"Two fields, forms or lists of one page are distinct. Texts can be in Thai or English: compare what they mean. " +
+	"Answer 'none' when it is not clear that both are the same."
 
 // buildDuplicateState renders the question's state. Deterministic: findings in the
 // order given, candidate first.
 func buildDuplicateState(cand TriageCandidate, existing []TriageCandidate) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CANDIDATE FINDING\nclass: %s\nseverity: %s\nname: %s\nsummary: %s\n\nREGISTERED FINDINGS\n",
-		cand.VulnClass, cand.Severity, cand.Name, capText(cand.Summary, triageMaxSummaryChars))
+	place := ""
+	if cand.Place != "" {
+		place = "place: " + cand.Place + "\n"
+	}
+	fmt.Fprintf(&b, "CANDIDATE FINDING\nclass: %s\nseverity: %s\nname: %s\n%ssummary: %s\n\nREGISTERED FINDINGS\n",
+		cand.VulnClass, cand.Severity, cand.Name, place, capText(cand.Summary, triageMaxSummaryChars))
 	for _, e := range existing {
 		rel := ""
 		if e.RelatedTask > 0 {
 			rel = fmt.Sprintf(" (related task %d)", e.RelatedTask)
+		}
+		if e.Place != "" {
+			rel += " place=" + e.Place
 		}
 		fmt.Fprintf(&b, "[%d]%s class=%s severity=%s name=%s | %s\n",
 			e.FindingID, rel, e.VulnClass, e.Severity, e.Name, capText(e.Summary, triageMaxSummaryChars))
@@ -318,8 +330,9 @@ func (p *Planner) SetTriageClient(c TriageClient) { p.triage = c }
 
 // triageDuplicate asks the client about the finding being registered, against the
 // task's already registered findings. Ordering and truncation keep the question
-// bounded: newest findings first (a duplicate of a fresh finding is the common case).
-func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput) (DuplicateAnswer, bool) {
+// bounded: newest findings first (a duplicate of a fresh finding is the common case), and
+// before them the doubts, which are on the same page.
+func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput, doubts []int64) (DuplicateAnswer, bool) {
 	if t.triage == nil || t.ts == nil {
 		slog.Info("[triage] skip", "client", t.triage != nil, "store", t.ts != nil)
 		return DuplicateAnswer{}, false
@@ -339,15 +352,21 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 	if err := t.ts.PopulateFindingTrafficIDs(nodes); err != nil {
 		slog.Warn("[triage] populate finding ids failed", "err", err)
 	}
-	existing := triageCandidates(nodes, in)
+	existing := triageCandidates(nodes, in, doubts...)
 	if len(existing) == 0 {
 		slog.Info("[triage] skip: no usable existing findings", "nodes", len(nodes))
 		return DuplicateAnswer{}, false
 	}
 	slog.Info("[triage] asking", "task_id", t.taskID, "intent_id", in.IntentID, "existing", len(existing))
-	ans, err := t.triage.Duplicate(ctx, TriageCandidate{
-		Name: in.Name, VulnClass: in.VulnClass, Severity: in.Severity, Summary: in.Summary,
-	}, existing)
+	cand := TriageCandidate{Name: in.Name, VulnClass: in.VulnClass, Severity: in.Severity, Summary: in.Summary, Place: placeText(in)}
+	question := fmt.Sprintf("%#v", append([]TriageCandidate{cand}, existing...))
+	t.askedMu.Lock()
+	ans, known := t.asked[question]
+	t.askedMu.Unlock()
+	if known {
+		return ans, true
+	}
+	ans, err = t.triage.Duplicate(ctx, cand, existing)
 	if err != nil {
 		slog.Warn("[triage] client error (fail open)", "task_id", t.taskID, "err", llmpolicy.LogReason(err))
 		return DuplicateAnswer{}, false
@@ -356,6 +375,12 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 	// the agent extends a finding through update_finding_report, which takes the
 	// node id, so an answer that names only the table id sends it to the wrong call.
 	ans = withNodeID(ans, existing)
+	t.askedMu.Lock()
+	if t.asked == nil {
+		t.asked = map[string]DuplicateAnswer{}
+	}
+	t.asked[question] = ans
+	t.askedMu.Unlock()
 	slog.Info("[triage] answer", "dup", ans.DuplicateOf, "node", ans.DuplicateOfNode, "conf", fmt.Sprintf("%.2f", ans.Confidence))
 	return ans, true
 }
@@ -383,8 +408,8 @@ func withNodeID(ans DuplicateAnswer, existing []TriageCandidate) DuplicateAnswer
 // are skipped, the rest ranked by relevance to the candidate (see triageRelevant)
 // and capped. Findings inherited from a directly related task are kept — the
 // agent sees them in list_findings too — and marked so the model knows they are
-// not this task's own.
-func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandidate {
+// not this task's own. The findings in first come first and are not ranked away.
+func triageCandidates(nodes []*db.Node, in db.RecordFindingInput, first ...int64) []TriageCandidate {
 	usable := make([]*db.Node, 0, len(nodes))
 	for _, n := range nodes {
 		if n != nil && n.FindingID > 0 && !findingTriageBlocksGoal(findingPayloadStatus(n)) {
@@ -392,8 +417,19 @@ func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandid
 		}
 	}
 	sort.SliceStable(usable, func(i, j int) bool { return usable[i].ID > usable[j].ID })
+	var chosen, others []*db.Node
+	for _, n := range usable {
+		if slices.Contains(first, n.FindingID) && len(chosen) < triageMaxExisting {
+			chosen = append(chosen, n)
+		} else {
+			others = append(others, n)
+		}
+	}
+	if room := triageMaxExisting - len(chosen); room > 0 {
+		chosen = append(chosen, triageRelevant(others, in, room)...)
+	}
 	out := make([]TriageCandidate, 0, triageMaxExisting)
-	for _, n := range triageRelevant(usable, in, triageMaxExisting) {
+	for _, n := range chosen {
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		out = append(out, TriageCandidate{
@@ -403,6 +439,7 @@ func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandid
 			VulnClass: strField(p, "vulnclass"),
 			Severity:  strField(p, "severity"),
 			Summary:   strField(p, "summary"),
+			Place:     placeText(db.RecordFindingInput{Name: strField(p, "name"), Summary: strField(p, "summary"), Evidence: payloadPoC(p)}),
 			RelatedTask: func() int64 {
 				if n.Inherited {
 					return n.SourceTaskID
@@ -475,6 +512,11 @@ func endpointTokens(s string) map[string]bool {
 		out[strings.TrimRight(m, ".,;")] = true
 	}
 	return out
+}
+
+func payloadPoC(p map[string]any) string {
+	evidence, _ := p["evidence"].(map[string]any)
+	return strField(evidence, "poc")
 }
 
 func strField(p map[string]any, k string) string {

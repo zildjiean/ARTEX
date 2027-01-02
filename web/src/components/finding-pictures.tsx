@@ -38,6 +38,9 @@ import type { FindingPicture, NoPictureReason } from "@/lib/types";
 export const MAX_FINDING_PICTURES = 6;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
+/** Comes with the warnings of a picture, but is none: the server saw injected script run. */
+const SCRIPT_RAN = "script_ran";
+
 const WARNINGS: Record<string, string> = {
   out_of_scope: t("The address is outside the approved scope"),
   other_host: t("The address is not on an asset of this finding"),
@@ -50,7 +53,7 @@ const WARNINGS: Record<string, string> = {
   request_gone: t("The recorded request of this picture was deleted"),
 };
 
-const NO_PICTURE: Record<NoPictureReason, { title: string; text: string }> = {
+const NO_PICTURE: Record<Exclude<NoPictureReason, "given">, { title: string; text: string }> = {
   changes_data: {
     title: t("No picture: the proof changes data."),
     text: t("ARTEX does not send such a request again for a picture. The linked traffic is the evidence."),
@@ -63,9 +66,14 @@ const NO_PICTURE: Record<NoPictureReason, { title: string; text: string }> = {
     title: t("No picture was taken."),
     text: t("The agent took no picture while it proved this finding. The linked traffic is the evidence."),
   },
+  missing: {
+    title: t("No picture yet."),
+    text: t("A web page shows the effect of this finding, but there is no picture of it and no reason why."),
+  },
 };
 
 export function NoPictureReasonBox({ reason }: { reason: NoPictureReason }) {
+  if (reason === "given") return null; // the step says it
   const { title, text } = NO_PICTURE[reason] ?? NO_PICTURE.not_taken;
   return (
     <div className="flex gap-3 rounded-md border p-3 text-sm">
@@ -108,6 +116,7 @@ export function PictureFigure({
   const image = usePictureURL(picture, context.findingId, context.contextTask, showCopy);
   const name = t("Picture {n}", { n: number });
   const button = React.useRef<HTMLButtonElement>(null);
+  const warnings = picture.warnings.filter((code) => code !== SCRIPT_RAN);
   return (
     <figure className="flex min-w-0 flex-col gap-2">
       {image.status !== "failed" ? (
@@ -140,6 +149,9 @@ export function PictureFigure({
           {picture.evidence ? (
             <Badge variant="outline">{t("Evidence #{id}", { id: picture.evidence.id })}</Badge>
           ) : null}
+          {picture.warnings.includes(SCRIPT_RAN) ? (
+            <Badge variant="secondary">{t("Script ran on this page")}</Badge>
+          ) : null}
           <PictureStateBadge picture={picture} />
           {!context.readOnly && picture.state === "open" && image.status === "ready" ? (
             <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
@@ -154,9 +166,9 @@ export function PictureFigure({
             <li key={line}>{line}</li>
           ))}
         </ul>
-        {picture.warnings.length > 0 ? (
+        {warnings.length > 0 ? (
           <ul className="flex flex-col gap-0.5 text-amber-800 text-xs dark:text-amber-300">
-            {picture.warnings.map((code) => (
+            {warnings.map((code) => (
               <li key={code}>{WARNINGS[code] ?? code}</li>
             ))}
           </ul>

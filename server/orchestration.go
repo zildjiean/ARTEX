@@ -1064,6 +1064,8 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := report.UnsupportedClaim(a.Report); err != nil {
 				return actool.Errorf("report not saved: " + err.Error()), nil
 			}
+			pictures := agent.CheckUpdatePicture(ctx, s.m.pg, finding, a.Steps)
+			a.Steps = pictures.Steps
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -1087,8 +1089,16 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
+			if finding.TaskID == nil {
+				// belongs to no task, so nothing of a task can prove it
+			} else if said := agent.RaiseProven(ctx, s.m.pg, *finding.TaskID); len(said) > 0 {
+				msg += "\nseverity: " + strings.Join(said, " ")
+			}
 			if stepsNote != "" {
 				msg += "\nsteps: " + stepsNote
+			}
+			if missing := pictures.Missing(findingID, "call update_finding_report again for this finding"); missing != "" {
+				msg += "\npicture: " + missing
 			}
 			return actool.Text(msg), nil
 		})

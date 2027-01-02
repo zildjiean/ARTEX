@@ -1,132 +1,16 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
-	actool "github.com/Autumn-27/norma/tool"
 )
-
-func tasksBrowser(tasks map[int64]*sharedBrowserTask, now *time.Time) *sharedBrowser {
-	return fakeRunningWithConfig(sharedBrowserConfig{
-		Now: func() time.Time { return *now },
-		Task: func(id int64) (sharedBrowserTask, bool) {
-			t, ok := tasks[id]
-			if !ok {
-				return sharedBrowserTask{}, false
-			}
-			return *t, true
-		},
-	})
-}
-
-func waitingIDs(st SharedBrowserStatus) string {
-	var ids []string
-	for _, w := range st.WaitingTasks {
-		ids = append(ids, w.ID)
-	}
-	return strings.Join(ids, ",")
-}
-
-// Two tasks want the browser: the first keeps it, the second waits and is shown,
-// and gets it once the first is done.
-func TestSharedBrowserGoesToOneTaskAtATime(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	tasks := map[int64]*sharedBrowserTask{
-		1: {Name: "shop", On: true, Running: true},
-		2: {Name: "portal", On: true, Running: true},
-		3: {Name: "no browser", On: false, Running: true},
-	}
-	b := tasksBrowser(tasks, &now)
-	if b.taskWants(3) || b.taskWants(0) || b.taskWants(9) || !b.taskWants(1) {
-		t.Fatal("only a task with the option on may use the browser")
-	}
-	if !b.TakeTurn(1) {
-		t.Fatal("the first task must get the free browser")
-	}
-	b.profileScope = taskProfileScope(1)
-	// Task 1 has not called a browser tool yet: its browser must not be pulled away.
-	if b.TakeTurn(2) {
-		t.Fatal("the browser went to a second task while the first run was starting")
-	}
-	if !b.TakeTurn(1) {
-		t.Fatal("another run of the same task must not wait")
-	}
-	st := b.Status()
-	if st.Task == nil || st.Task.ID != "1" || st.Task.Name != "shop" || waitingIDs(st) != "2" {
-		t.Fatalf("status: %+v waiting %q", st.Task, waitingIDs(st))
-	}
-	// A run that drives it keeps it beyond the start window.
-	if r := b.AgentGate(t.Context(), "t1/i1", "task 1", "browser_snapshot"); r != "" {
-		t.Fatal(r)
-	}
-	now = now.Add(sharedBrowserLeaseIdle - time.Second)
-	b.AgentGate(t.Context(), "t1/i1", "task 1", "browser_snapshot")
-	now = now.Add(sharedBrowserLeaseIdle - time.Second)
-	if b.TakeTurn(2) {
-		t.Fatal("the browser was taken from a task that drives it")
-	}
-	b.AgentDone("t1/i1")
-	if !b.TakeTurn(2) {
-		t.Fatal("the waiting task must get the browser once it is free")
-	}
-	b.profileScope = taskProfileScope(2)
-	if st := b.Status(); st.Task == nil || st.Task.ID != "2" || waitingIDs(st) != "" {
-		t.Fatalf("status after the change: %+v waiting %q", st.Task, waitingIDs(st))
-	}
-	// An old run of task 1 neither drives the page of task 2 nor takes its lease.
-	inner := actool.Build(actool.Spec{Name: "browser_click", Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-		t.Fatal("the call reached the browser")
-		return actool.Result{}, nil
-	}})
-	old := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t1/i1", label: "task 1", task: 1}
-	if res, err := old.Call(t.Context(), json.RawMessage(`{}`), nil); err != nil || !res.IsError || !strings.Contains(res.Flatten(), "another task") {
-		t.Fatalf("got %+v, %v", res, err)
-	}
-	if b.Status().Agent != "" {
-		t.Fatal("the refused call took the lease")
-	}
-	// Turned off while a run is going: the next call is refused.
-	tasks[2].On = false
-	cur := &sharedBrowserTool{CoreTool: inner, b: b, holder: "t2/i1", label: "task 2", task: 2}
-	if res, _ := cur.Call(t.Context(), json.RawMessage(`{}`), nil); !res.IsError || !strings.Contains(res.Flatten(), "turned the browser off") {
-		t.Fatalf("got %+v", res)
-	}
-	// A task that stopped no longer waits.
-	tasks[1].Running = false
-	if got := waitingIDs(b.Status()); got != "" {
-		t.Fatalf("a paused task is shown as waiting: %q", got)
-	}
-}
-
-// A task waits while the operator is signed in with the profile of another one.
-func TestSharedBrowserTaskWaitsForTheOperator(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	b := tasksBrowser(map[int64]*sharedBrowserTask{1: {On: true, Running: true}}, &now)
-	b.profileScope = "operator"
-	b.SetOperator(true)
-	if b.TakeTurn(1) {
-		t.Fatal("the browser was taken from the operator")
-	}
-	b.SetOperator(false)
-	if !b.TakeTurn(1) {
-		t.Fatal("the task must get the browser after the hand back")
-	}
-	b.DropTurn(1)
-	if b.turn.id != 0 {
-		t.Fatal("a turn whose browser did not start must be given back")
-	}
-}
 
 func TestTaskUseBrowserOption(t *testing.T) {
 	g := newGateServer(t)
@@ -198,31 +82,29 @@ func TestSharedBrowserMCPReady(t *testing.T) {
 }
 
 // With traffic capture off and the sandbox not required no proxy guards the browser:
-// a task with the option gets none, neither the shared nor a private one, and says why.
+// a task with the option gets none, neither its own nor a private one, and says why.
 func TestSharedBrowserRefusesToRunUnguarded(t *testing.T) {
 	g := newGateServer(t)
-	now := time.Now()
 	unguarded := true
-	b := fakeRunningWithConfig(sharedBrowserConfig{
-		ProfileDir: t.TempDir(),
-		Now:        func() time.Time { return now },
+	p := newBrowserPool(t.Context(), sharedBrowserConfig{
+		ProfileDir: filepath.Join(t.TempDir(), "p"),
 		Unguarded:  func() bool { return unguarded },
 		TaskProxy:  g.s.browserProxyForTask,
 		Task:       g.m.sharedBrowserTask,
 	})
-	g.s.browser = b
+	g.s.browser = p
 	task := g.newTask(t, db.TaskCreateOptions{UseBrowser: true})
 	id := mustTaskID(t, task.ID)
-	b.profileScope = taskProfileScope(id)
+	b := openFake(t, p, id)
 
 	row := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "npx", Args: []byte(`["@playwright/mcp"]`)}
-	if dial, shared, revoke := b.taskMCP(t.Context(), row, agent.RunInfo{TaskID: id}, "t/worker"); dial != nil || shared || revoke != nil {
-		t.Errorf("the run got a browser: %v shared=%t", dial, shared)
+	if dial, got, revoke := p.taskMCP(t.Context(), row, agent.RunInfo{TaskID: id}, "t/worker"); dial != nil || got != nil || revoke != nil {
+		t.Errorf("the run got a browser: %v %v", dial, got)
 	}
 	if err := b.EnsureTask(t.Context(), taskProfileScope(id), "", "", "", task.ID); err == nil || err.Error() != sharedBrowserUnguarded {
 		t.Errorf("EnsureTask: %v", err)
 	}
-	if r := b.TaskGate(id); r != sharedBrowserUnguarded {
+	if r := b.TaskGate(t.Context(), id); r != sharedBrowserUnguarded {
 		t.Errorf("a run that had the browser: %q", r)
 	}
 	if code, body := g.do(t, "POST", "/api/browser/start", `{"task_id":`+task.ID+`}`); code != 409 || body["error"] != sharedBrowserUnguarded {
@@ -232,10 +114,10 @@ func TestSharedBrowserRefusesToRunUnguarded(t *testing.T) {
 		t.Errorf("status: %d %v", code, body)
 	}
 	unguarded = false
-	if r := b.TaskGate(id); r != "" {
+	if r := b.TaskGate(t.Context(), id); r != "" {
 		t.Errorf("guarded again: %q", r)
 	}
-	if b.Status().Unguarded {
+	if p.Status("").Unguarded {
 		t.Error("status still unguarded")
 	}
 }

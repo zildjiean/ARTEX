@@ -12,7 +12,12 @@ import { toast } from "sonner";
 import { CopyButton } from "@/components/copy-button";
 import { FindingEvidenceView } from "@/components/finding-evidence-view";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
-import { AddFindingStepsButton, FindingStepsPanel, useFindingSteps } from "@/components/finding-steps-panel";
+import {
+  AddFindingStepsButton,
+  FindingStepsPanel,
+  severityLimitText,
+  useFindingSteps,
+} from "@/components/finding-steps-panel";
 import { FindingSummary } from "@/components/finding-summary";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
@@ -189,9 +194,10 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
         queryKeys.findingAssetTreeAll(),
       ])
         queryClient.removeQueries({ queryKey, type: "inactive" });
-      if ("severity" in patch)
+      if ("severity" in patch) {
+        steps.reload(); // it has the note on a lowered severity
         toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", patch.severity).label }));
-      else if ("status" in patch)
+      } else if ("status" in patch)
         toast.success(t('Status changed to "{label}"', { label: statusMeta("finding", patch.status).label }));
       else
         toast.success(t('Report stage changed to "{label}"', { label: REPORT_STATE_META[patch.report_state].label }));
@@ -336,6 +342,25 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             </div>
           )}
         </div>
+        {steps.data?.severity_limit && (
+          <Alert>
+            <InfoIcon />
+            <AlertDescription className="text-foreground">
+              {severityLimitText(steps.data.severity_limit)}
+              {/* The same severity again is a decision too: then a later proof does not raise it. */}
+              {!finding.inherited && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={patchFinding.isPending}
+                  onClick={() => change({ severity: finding.severity })}
+                >
+                  {t("Keep this severity")}
+                </Button>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
         {finding.report_stale && (
           <Alert className="border-amber-500/40 bg-amber-500/5">
             <TriangleAlertIcon className="text-amber-700 dark:text-amber-400" />

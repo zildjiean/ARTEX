@@ -29,7 +29,7 @@ const (
 	captureWordsTimeout = 2 * time.Second
 	// captureEvidenceNote is on browser_navigate, which every run that uses the browser
 	// loads: the names of deferred tools alone do not say when to call this one.
-	captureEvidenceNote = "\nWhen a page shows the proof of a finding, call capture_evidence before you leave it."
+	captureEvidenceNote = "\nWhen a page shows the proof of a finding, call capture_evidence (exactly this name) before you leave it."
 	// The part of the window that is taken: the size of one answer on the DevTools
 	// connection, which has no limit of its own, depends on it.
 	captureMaxWidth  = 1920
@@ -69,6 +69,7 @@ type capturedPage struct {
 	Status   int
 	Started  time.Time // start of the navigation
 	Warnings []string
+	Markers  []string         // "artex-" numbers that only a script can have made (script_ran.go)
 	Words    []db.PictureWord // for the picture window only, never for the agent
 }
 
@@ -105,7 +106,7 @@ func (b *sharedBrowser) captureTab(wantURL string) (string, int, error) {
 	if b.conn == nil {
 		return "", 0, errors.New("the shared browser is not running")
 	}
-	best, open := "", 0
+	best, open, exact := "", 0, false
 	for id, p := range b.pages {
 		if !isWebURL(p.URL) {
 			continue
@@ -114,12 +115,13 @@ func (b *sharedBrowser) captureTab(wantURL string) (string, int, error) {
 		if wantURL != "" && !sameAddress(p.URL, wantURL) {
 			continue
 		}
-		if best == "" || p.changed.After(b.pages[best].changed) {
-			best = id
+		same := p.URL == wantURL
+		if best == "" || same && !exact || same == exact && p.changed.After(b.pages[best].changed) {
+			best, exact = id, same
 		}
 	}
 	if best == "" && wantURL != "" && open > 0 {
-		return "", open, errors.New("no open tab has this address")
+		return "", open, errors.New("no open tab has this address. Without url you get the tab that changed last; the answer says its address")
 	}
 	if best == "" {
 		return "", 0, errors.New("no web page is open in the browser")
@@ -137,7 +139,39 @@ func withoutFragment(raw string) string {
 }
 
 func sameAddress(a, b string) bool {
-	return strings.TrimSuffix(withoutFragment(a), "/") == strings.TrimSuffix(withoutFragment(b), "/")
+	return plainAddress(a) == plainAddress(b)
+}
+
+// plainAddress writes an address in one way: a browser encodes signs that an agent
+// writes as they are (%27 for a quote). Signs that divide an address, and the host,
+// stay as they are, because encoded they mean something else.
+func plainAddress(raw string) string {
+	raw = strings.TrimSuffix(withoutFragment(raw), "/")
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return raw
+	}
+	end := strings.IndexAny(rest, "/?\\")
+	if end < 0 {
+		return raw
+	}
+	out := []byte(scheme + "://" + rest[:end])
+	for i := end; i < len(rest); i++ {
+		c, encoded := rest[i], false
+		if c == '%' && i+2 < len(rest) {
+			if v, err := strconv.ParseUint(rest[i+1:i+3], 16, 8); err == nil {
+				c, encoded = byte(v), true
+				i += 2
+			}
+		}
+		letter := c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+		if letter || !encoded && strings.IndexByte("/\\?#&=+;%", c) >= 0 {
+			out = append(out, c)
+		} else {
+			out = fmt.Appendf(out, "%%%02X", c)
+		}
+	}
+	return string(out)
 }
 
 // capturePageProbe runs in an isolated world: scripts of the page cannot change
@@ -275,6 +309,7 @@ func captureOnce(ctx context.Context, conn *cdpConn, sid, targetID string) (page
 	if page.Data, err = screenshot(ctx, conn, sid, width, height); err != nil {
 		return nil, false, err
 	}
+	page.Markers = pageMarkers(ctx, conn, sid, tree.FrameTree.Frame.ID, before, world.ID)
 	page.Words = pageWords(ctx, conn, sid, world.ID, width, page.Data)
 	after, err := targetURL(ctx, conn, targetID)
 	if err != nil {
@@ -337,12 +372,13 @@ func screenshot(ctx context.Context, conn *cdpConn, sid string, width, height fl
 }
 
 // captureTool is given to a run together with the tools of the shared browser.
-func (s *Server) captureTool(ri agent.RunInfo, holder, label string) actool.CoreTool {
+func (s *Server) captureTool(b *sharedBrowser, ri agent.RunInfo, holder, label string) actool.CoreTool {
 	prop := func(kind, text string) map[string]any { return map[string]any{"type": kind, "description": text} }
 	return actool.Build(actool.Spec{
 		Name: captureEvidenceTool,
-		Description: "Take a picture of the page open in the browser now, as evidence for a finding. Call it when the page shows the proof: XSS (a harmless visible marker, not an alert box), IDOR, open admin or debug page, directory listing, default login, open redirect, clickjacking. " +
-			"It opens nothing and sends no request. You get a picture_id, not the picture: put it in the matching step of report_finding. A step that needs no picture can say why in no_picture. A picture does not verify a finding; bind traffic as before.",
+		Description: "Take a picture of the page open in the browser now, as evidence for a finding. Call it when the page shows the proof: XSS, IDOR, open admin or debug page, directory listing, default login, open redirect, clickjacking. " +
+			"It opens nothing and sends no request. You get a picture_id, not the picture: put it in the matching step of report_finding. A step that needs no picture can say why in no_picture. " +
+			"XSS above Medium needs script_ran true in the answer: let the script write the result of a sum behind \"artex-\", such as document.title='artex-'+(1234*5678), and load the page without browser_evaluate after it. A picture does not verify a finding; bind traffic as before.",
 		Schema: map[string]any{"type": "object", "properties": map[string]any{
 			"url":        prop("string", "address of the tab, only when several are open"),
 			"role":       prop("string", "account the page is signed in as, e.g. user A"),
@@ -359,27 +395,35 @@ func (s *Server) captureTool(ri agent.RunInfo, holder, label string) actool.Core
 					return actool.Errorf("invalid input: " + err.Error()), nil
 				}
 			}
-			if refusal := s.browser.TaskGate(ri.TaskID); refusal != "" {
-				return actool.Errorf(refusal), nil
-			}
 			// Reading only: a CAPTCHA page may be taken too, with a warning.
-			if refusal := s.browser.AgentGate(ctx, holder, label, "browser_take_screenshot"); refusal != "" {
+			if refusal := b.MayCall(ctx, ri.TaskID, holder, label, "browser_take_screenshot"); refusal != "" {
 				return actool.Errorf(refusal), nil
 			}
-			p, err := s.captureForTask(ctx, ri.TaskID, in.FindingID, strings.TrimSpace(in.URL), in.Role)
+			p, err := s.captureForTask(ctx, b, ri.TaskID, in.FindingID, strings.TrimSpace(in.URL), in.Role)
 			if err != nil {
 				return actool.Errorf("no picture: " + err.Error()), nil
 			}
 			checks := []string{}
+			ran := false
 			for _, w := range p.Warnings {
+				if w == db.PictureScriptRan {
+					ran = true
+					continue
+				}
 				checks = append(checks, pictureWarningText[w])
 			}
-			return jsonResult(map[string]any{"picture_id": strconv.FormatInt(p.ID, 10), "url": p.URL, "title": p.Title, "http_status": p.HTTPStatus, "traffic_id": p.TrafficID, "warnings": checks})
+			answer := map[string]any{"picture_id": strconv.FormatInt(p.ID, 10), "url": p.URL, "title": p.Title, "http_status": p.HTTPStatus, "traffic_id": p.TrafficID, "script_ran": ran, "warnings": checks}
+			if in.FindingID > 0 && ran {
+				if said := agent.RaiseProven(ctx, s.m.pg, ri.TaskID); len(said) > 0 {
+					answer["severity_check"] = strings.Join(said, " ")
+				}
+			}
+			return jsonResult(answer)
 		},
 	})
 }
 
-func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wantURL, role string) (*db.FindingPicture, error) {
+func (s *Server) captureForTask(ctx context.Context, b *sharedBrowser, taskID, findingID int64, wantURL, role string) (*db.FindingPicture, error) {
 	store := s.evidenceStore()
 	p := db.FindingPicture{TaskID: &taskID, Source: db.PictureByServer, Role: role}
 	if findingID > 0 {
@@ -390,12 +434,12 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 	}
 	cctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	page, err := s.browser.Capture(cctx, wantURL)
+	page, err := b.Capture(cctx, wantURL)
 	if err != nil {
 		return nil, err
 	}
 	// The browser may have gone to another task while the page answered.
-	if refusal := s.browser.TaskGate(taskID); refusal != "" {
+	if refusal := b.TaskGate(ctx, taskID); refusal != "" {
 		return nil, errors.New(refusal)
 	}
 	p.URL, p.Title, p.HTTPStatus, p.Warnings = withoutUserinfo(page.URL), page.Title, page.Status, page.Warnings
@@ -404,6 +448,9 @@ func (s *Server) captureForTask(ctx context.Context, taskID, findingID int64, wa
 	}
 	if p.TrafficID = s.pictureTraffic(ctx, taskID, page); p.TrafficID == "" {
 		p.Warnings = append(p.Warnings, pictureNotLinked)
+	}
+	if s.scriptRan(ctx, taskID, page) {
+		p.Warnings = append(p.Warnings, db.PictureScriptRan)
 	}
 	saved, err := store.SavePictureWithPage(ctx, p, page.Data, page.Words)
 	if err == nil && s.requestGone(ctx, saved.TrafficID) {
@@ -490,13 +537,15 @@ WHERE task_id=? AND ts>=? AND url=? AND status=? AND incomplete=0 ORDER BY ts DE
 	return found, rows.Err()
 }
 
-// seedPictureSchema adds picture_id to the steps of tools that databases stored
-// before pictures existed.
+// seedPictureSchema adds picture_id and no_picture to the steps of tools that databases
+// stored before pictures existed.
 func (s *Server) seedPictureSchema() {
-	property, _ := json.Marshal(agent.StepPictureSchema())
-	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,'{properties,steps,items,properties,picture_id}',$1::jsonb,true),updated_at=now()
+	for field, schema := range map[string]any{"picture_id": agent.StepPictureSchema(), "no_picture": agent.StepNoPictureSchema()} {
+		property, _ := json.Marshal(schema)
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','steps','items','properties',$2::text],$1::jsonb,true),updated_at=now()
 WHERE key IN ('report_finding','update_finding_report') AND system
-AND jsonb_typeof(schema#>'{properties,steps,items,properties}')='object' AND NOT(schema#>'{properties,steps,items,properties}' ? 'picture_id')`, string(property)); err != nil {
-		log.Printf("[pictures] upgrade the steps schema: %v", fmt.Errorf("%w", err))
+AND jsonb_typeof(schema#>'{properties,steps,items,properties}')='object' AND NOT(schema#>'{properties,steps,items,properties}' ? $2::text)`, string(property), field); err != nil {
+			log.Printf("[pictures] upgrade the steps schema: %v", fmt.Errorf("%w", err))
+		}
 	}
 }

@@ -1206,6 +1206,12 @@ func (d *DB) PatchFinding(ctx context.Context, id int64, p FindingPatch) (from s
 				return err
 			}
 		}
+		// PatchFinding is the way of a person. A vector is a severity too.
+		if p.Severity != nil || p.CVSSVector != nil {
+			if err := decideSeverityTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		if p.Name != nil || p.VulnClass != nil {
 			if err := pruneHiddenTx(ctx, tx, id); err != nil {
 				return err

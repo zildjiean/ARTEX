@@ -17,10 +17,125 @@ a report. Outside ARTEX only the Report Portal can read pictures, through the vi
 - **By hand.** "Add picture by hand" on the finding takes a PNG or JPEG. The server writes the file anew, so
   place, camera and other hidden data are dropped. It is marked as added by hand.
 
-A finding without a picture says why: the proof changes data, the task does not use the browser, or none
-was taken.
+A finding without a picture says why: a step has the reason, the proof changes data, the task does not use the
+browser, or none was taken. "No picture yet" means that a page shows the effect and nobody gave a reason.
 
-For XSS the proof needs a harmless visible marker. An alert box is not part of a page and blocks it.
+For XSS the proof needs a harmless visible marker, see "XSS that nobody saw running". An alert box is not part of a page
+and blocks it.
+
+## Which findings need a picture or a reason
+
+In a run that has the browser (`capture_evidence` is in its tools, and "Use browser" is still on), a finding whose effect
+shows on a web page needs a picture or a reason in `no_picture`. Without both, `report_finding` and
+`update_finding_report` save it at once as unfinished: the page shows "No picture yet", and the answer begins with "NO
+PICTURE YET" and says what to do next. Every run without the browser is as before.
+
+Fixed words in the class and the name decide, no model (`agent/finding_picture_rule.go`), in this order:
+
+| Order | Finding | Needs one |
+|---|---|---|
+| 1 | Chain ("chain", "attack path", "multi-step" in class or name) | when its class, name, summary or steps have a word of row 2, or a finding that it names by number is of row 2 |
+| 2 | Class is XSS, HTML/CSS/content/template injection in the browser, open redirect, clickjacking, defacement, IDOR or data of another user, directory listing, exposed admin or debug page | yes |
+| 3 | Class is a header, CORS, CSP, cookie flag, version, end-of-life or vulnerable component, TLS, certificate, DNS, SPF/DKIM/DMARC | no |
+| 4 | Class is SQL injection, SSTI, RCE, file read, SSRF, XXE, JWT or race | no |
+| 5 | Class or name is account, session or admin takeover, cookie or token theft, phishing | as a chain |
+| 6 | The name has words of row 2 or 3 | the word that comes first decides: "Missing CSP allows XSS" no, "XSS, no CSP" yes |
+| 7 | The summary speaks of a chain | as a chain |
+| 8 | Anything else | no |
+
+So a missing `X-Frame-Options` header is not asked for a picture, clickjacking is. A class in other words than these is
+not recognised and not asked.
+
+**What a text denies does not count** (`agent/finding_negation.go`): "No XSS found", `no_xss`, "no open redirect", "XSS: not
+found", "XSS is fixed", "False positive: XSS in q". What is missing beside a defect denies nothing: "XSS, no CSP", "No output
+encoding allows XSS" and "No XSS filter" are about an XSS, and so is "XSS not confirmed". Only plain English forms are
+read; in doubt the finding is asked for a picture.
+
+- **One picture or one reason for the finding is enough**, not one for each step. The picture must be one of this task
+  that is free or belongs to this finding. A chain may name the picture of another finding, when it also names that
+  finding by its number ("finding 12") and a page shows that one. A picture belongs to one finding, so the step then says
+  "Shown in picture 7 of finding 12."
+- **A reason must say something.** Empty texts and fillers ("n/a", "none", "no picture available", "TODO") do not count.
+  Whether the reason is true is not checked; the person reads it on the finding.
+- **The picture comes first.** `capture_evidence` needs no finding: the picture belongs to the task and goes to the
+  finding with the step that names it. So nothing has to be stored before.
+- **No finding is lost.** Nothing is held back: the finding is in the database before the tool answers, so it is there
+  after a hard stop of the panel too. The answer is no error, so it pauses no intent, and nothing counts attempts.
+- **The picture goes to the stored finding**, in one of two ways: `capture_evidence` with its `finding_id`, or the same
+  report again with a picture or a reason. Such a repeat makes no second finding, also by force, in another run or after a
+  restart. It is the same one when class and name are equal (case, spaces and punctuation do not count, and all names of XSS
+  are one class) and the texts and assets name no different host, path, parameter, HTTP method or action. Where the name says only the kind
+  ("Reflected XSS"), and when the report is forced, the summary must be equal too. Anything else is another finding, or
+  goes to the check for duplicates as before.
+- **A finding that is complete is not stored twice either.** A report with the same class, name, summary and assets is that
+  finding, also when its text names no address. With another summary, or by force, it is a finding of its own.
+- A repeat does not change the texts of the stored finding. Its severity changes only as in "Raising it later".
+- **The agent is reminded once** (`agent/finding_reminder.go`). When a worker or the planner wants to end its run and
+  findings of this run still have neither a picture nor a reason, it gets one more turn with their list and what to do for
+  each. The turn belongs to the same run and its budget. There is no second reminder and nothing is held back. There is none
+  when the run was stopped or paused, or its budget, or that of the task, is used. What is still open then keeps "No picture
+  yet", and a person decides. The list is in memory: after a pause or a restart only findings that were reported, or reported
+  again, since then are on it. The chat of a person and subagents get no reminder.
+- When the database cannot answer, nothing is asked. Steps that a person wrote are not asked about. A saved reason
+  stays when an agent replaces the steps without one.
+- Findings from before are not changed. They show "No picture yet" where it applies, because the page works that out
+  when it is opened.
+
+## XSS that nobody saw running
+
+Text that comes back in an answer is not execution. An XSS that no browser showed running is **Medium at most**, and
+carries no chain above that (`agent/finding_xss_rule.go`). This holds for every agent that stores a finding, also by force
+and in tasks without the browser. The severity is lowered, the finding is stored. A CVSS vector above the limit
+is left out. The counterevidence gets a line "Severity check: reported as high, stored as medium: …", and the answer
+and the finding page say how to raise it.
+
+**What counts as running**, either of the two:
+
+1. A picture of this task in a step of the finding, on which the server saw that script ran (`script_ran`). The server
+   looks when it takes the picture:
+   - the title or a text of the page has `artex-` and a number of five digits or more that is not in the address, not in
+     the source of the page, not in an address or body of the newest 500 recorded requests of the task, and that no browser
+     tool was given. So the payload has to work it out: `document.title='artex-'+(1234*5678)`;
+   - or a dialog opened on that page with such a marker, or with what the address has in `alert(…)`, `confirm(…)` or
+     `prompt(…)`. Other dialogs are the application's own.
+
+   After `browser_evaluate` or a `javascript:` address the answer is no until the page is loaded again, and after
+   `browser_route` or an init script it stays no, because then the script can be the agent's.
+2. A callback that a browser sent (its User-Agent begins with `Mozilla/`) for a request in `traffic_refs`. This is the
+   way for stored and blind XSS in the browser of somebody else. The same rules tie it to the request as for other
+   callbacks: a token that one request alone carried, or a DNSLog domain of the task.
+
+**Chains.** A chain rests on XSS when its class, name, summary or steps say so, or a finding that it names is one. Its limit
+is the highest severity of the findings that it names by number and that are not such an XSS, at least Medium. So a chain
+with a proven High SQL injection stays High. "No XSS needed" does not make a chain rest on XSS. When every XSS that it names was seen running, or the chain has such a
+picture itself, there is no limit. Dismissed findings do not count. A chain that it names and that was lowered itself
+counts as such an XSS.
+
+**Raising it later.** An agent cannot set the severity of a stored finding. The system gives back what was first reported
+(`agent/finding_severity_raise.go`) when all of this is true:
+- the system lowered it: the line "Severity check: reported as …" is still in the counterevidence;
+- no person set the severity or the CVSS vector since, and the finding is not dismissed;
+- the same finding now has a proof from the list above: by `capture_evidence` with its `finding_id`, by the same report
+  again with the picture or the callback, or by `update_finding_report` or a person with a step that names the picture.
+
+Then the line goes, a vector that was left out comes back, and "Execution check: severity raised from medium to high, as
+first reported: …" stands in the reason for the confidence and in the activity of the task. It is no new finding, so no
+new notification is sent, as when a person raises it. A chain that was lowered follows when it names its XSS by number and
+all of them were seen running; a chain that names none is left to a person.
+
+**A person decides for good.** Every severity or vector that a person sets, also the same one again ("Keep this severity" on
+the page), turns the line into "Severity check (a person decided since): …". After that no proof and no repeat changes it.
+
+**What is taken on trust:**
+- that the page belongs to the target (a page outside the scope has its own warning);
+- that the script came in through the reported flaw, and not by another way;
+- that a User-Agent is true: the agent, or a server that calls itself a browser, can send the same. A callback for an image
+  tag shows a browser, not script;
+- that a finding which a chain names is really part of it, and its severity;
+- script that `browser_evaluate` left in the storage of the browser before the page was loaded again.
+
+The listener keeps callbacks in memory and the notes on browser tools are in memory too: after a restart the proof has to
+be shown again. A clean-room retest that saw the dialog does not raise a severity; the person who reads it can.
 
 ## What the server records and checks
 
@@ -364,5 +479,6 @@ gets the warning.
 Without the shared browser there is no `capture_evidence`. With it, a run sees the name of the tool (about 4
 tokens a request) and reads the text, about 220 tokens, once when it loads the tool; where tools are not
 deferred, the text is in each request. `browser_navigate` tells the agent when to call it (about 20 tokens).
-`picture_id` in the steps of `report_finding` and `update_finding_report` adds about 15 in every run of the
-worker and the report writer. The picture itself is never sent.
+`picture_id` and `no_picture` in the steps of `report_finding` and `update_finding_report` add about 45 in every run of
+the worker and the report writer. In a run with the browser, `report_finding` also has the rule (about 110 tokens), and
+`capture_evidence` how to show that script ran (about 60). The picture itself is never sent.

@@ -157,7 +157,7 @@ func TestDuplicateReportsAreComparedWithTheFinding(t *testing.T) {
 	rec := &improvingRecorder{better: []string{db.BetterProofTraffic}}
 	ts.SetFindingRecorder(rec)
 	refs := `,"evidence":"dump of users","traffic_refs":[{"traffic_id":"x-1","role":"proof"}]}`
-	byFingerprint := callGuardTool(t, ts.addFinding(), `{"vulnclass":"sqli","severity":"high","name":"Again","summary":"SQL injection on https://target.lab.local/api/login?user=x"`+refs).Flatten()
+	byFingerprint := callGuardTool(t, ts.addFinding(), `{"vulnclass":"sqli","severity":"high","name":"Login SQLi again","summary":"SQL injection on https://target.lab.local/api/login?user=x"`+refs).Flatten()
 	ts.SetTriageClient(dupTriageClient{target: id})
 	byModel := callGuardTool(t, ts.addFinding(), `{"vulnclass":"sqli","severity":"high","name":"Sign-in SQL injection","summary":"The sign-in form is injectable"`+refs).Flatten()
 	for name, text := range map[string]string{"fingerprint": byFingerprint, "triage_confidence": byModel} {

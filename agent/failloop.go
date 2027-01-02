@@ -64,6 +64,15 @@ type failCall struct {
 	input string
 }
 
+// BrowserBusy begins the refusal of a browser call while another run of the task, or the
+// operator, has the browser. It tells the run to come back later.
+const BrowserBusy = "[Browser busy] This call was not executed, and that is no failure of the call."
+
+// isBrowserBusy reports such a refusal. Only a browser tool can give one.
+func isBrowserBusy(tool, output string) bool {
+	return strings.Contains(output, BrowserBusy) && (strings.Contains(tool, "browser_") || strings.Contains(tool, "capture_evidence"))
+}
+
 // failLoopDetector watches for the same tool call failing with the same error
 // result over and over. Unlike the poll loop it does not require an
 // interleaved sleep and it only counts error results: a call that keeps
@@ -75,6 +84,7 @@ type failCall struct {
 // intent's budget is spent the hook refuses every non-write-back call with
 // the same message by design, and a resumed run gets a fresh budget meter,
 // so counting those refusals would pause the intent on its own wrap-up.
+// Neither is BrowserBusy: trying again later is what that refusal asks for.
 type failLoopDetector struct {
 	pending map[string]failCall // toolUseID -> call signature
 	fails   map[string]int      // tool+input+error signature -> failure count
@@ -110,6 +120,9 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 		// "Blocked by hook: " + WorkerBudgetWrapup): the call never ran,
 		// so this is not a tool failure. It neither counts toward the
 		// threshold nor clears an existing count.
+		return nil
+	}
+	if isError && isBrowserBusy(call.tool, output) {
 		return nil
 	}
 	if !isError {

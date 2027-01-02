@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,12 +61,25 @@ func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID i
 	return agent.VerifiedScopeFromCapturedExchange(host, method, rawURL, reqHead, status, agent.VerifiedModeSequential), true, nil
 }
 
+// browserRequestRe finds the User-Agent of a browser (oob.IsBrowser) in a recorded request.
+var browserRequestRe = regexp.MustCompile(`(?im)^User-Agent:[ \t]*Mozilla/`)
+
 // FindingCallbacks counts the out-of-band callbacks that belong to a request of
 // the task: those of the callback listener whose token it alone carried, and
 // those of a DNSLog domain that it holds. The caller must not read a zero as
 // proof that nothing came back: the listener forgets on a restart, and a poll
 // by hand takes events that are then not recorded.
 func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int64, x traffic.AccessExchange) (int, error) {
+	return r.callbacks(ctx, taskID, x, false)
+}
+
+// BrowserCalledBack reports a callback as above that a browser sent, as its User-Agent says.
+func (r scopedFindingRecorder) BrowserCalledBack(ctx context.Context, taskID int64, x traffic.AccessExchange) (bool, error) {
+	n, err := r.callbacks(ctx, taskID, x, true)
+	return n > 0, err
+}
+
+func (r scopedFindingRecorder) callbacks(ctx context.Context, taskID int64, x traffic.AccessExchange, browser bool) (int, error) {
 	if taskID <= 0 {
 		return 0, errors.New("callbacks need the task")
 	}
@@ -73,7 +87,7 @@ func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int6
 	// A request to the listener itself is no request to a target.
 	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin == "" || origin != traffic.AccessOrigin(x.URL) {
 		for _, ev := range r.oob.Interactions(strconv.FormatInt(taskID, 10)) {
-			if ev.OriginExchangeID == x.ID && !ev.OriginAmbiguous {
+			if ev.OriginExchangeID == x.ID && !ev.OriginAmbiguous && (ev.Browser || !browser) {
 				n++
 			}
 		}
@@ -82,7 +96,7 @@ func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int6
 		return n, nil
 	}
 	rows, err := r.DB.QueryContext(ctx, `
-SELECT lower(n.payload->>'domain'), CASE jsonb_typeof(n.payload->'interactions') WHEN 'array' THEN jsonb_array_length(n.payload->'interactions') ELSE 0 END
+SELECT lower(n.payload->>'domain'), CASE jsonb_typeof(n.payload->'interactions') WHEN 'array' THEN n.payload->'interactions' ELSE '[]' END
 FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='fact' AND n.origin='dnslog' AND n.state<>'dismissed' AND COALESCE(n.payload->>'domain','')<>''
 ORDER BY n.id DESC LIMIT 256`, taskID)
@@ -97,15 +111,25 @@ ORDER BY n.id DESC LIMIT 256`, taskID)
 	values, _ := traffic.RequestValues(x)
 	for rows.Next() {
 		var domain string
-		var hits int
-		if err := rows.Scan(&domain, &hits); err != nil {
+		var raw []byte
+		if err := rows.Scan(&domain, &raw); err != nil {
+			return 0, err
+		}
+		var hits []struct {
+			RawRequest string `json:"raw_request"`
+		}
+		if err := json.Unmarshal(raw, &hits); err != nil {
 			return 0, err
 		}
 		if host := strings.ToLower(u.Hostname()); host == domain || strings.HasSuffix(host, "."+domain) {
 			continue
 		}
 		if slices.ContainsFunc(values, func(v traffic.RequestValue) bool { return strings.Contains(strings.ToLower(v.Value), domain) }) {
-			n += hits
+			for _, hit := range hits {
+				if !browser || browserRequestRe.MatchString(hit.RawRequest) {
+					n++
+				}
+			}
 		}
 	}
 	return n, rows.Err()

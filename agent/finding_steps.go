@@ -28,12 +28,16 @@ func FindingStepsSchema(extra string) map[string]any {
 			"detail":     str("request or command, and the key response lines"),
 			"traffic_id": str("real traffic ID, if known"),
 			"picture_id": StepPictureSchema(),
+			"no_picture": StepNoPictureSchema(),
 		}, "required": []string{"action"}},
 	}
 }
 
 // StepPictureSchema is the step's reference to a picture of capture_evidence.
 func StepPictureSchema() map[string]any { return str("from capture_evidence") }
+
+// StepNoPictureSchema is the reason of a step that has no picture.
+func StepNoPictureSchema() map[string]any { return str("why there is no picture") }
 
 // stripStepTrafficID removes the traffic reference from the steps while
 // automatic traffic binding is off, like the other traffic parameters.

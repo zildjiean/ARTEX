@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/server/perm"
@@ -46,6 +47,8 @@ const (
 	noPictureChangesData = "changes_data"
 	noPictureBrowserOff  = "browser_off"
 	noPictureNotTaken    = "not_taken"
+	noPictureMissing     = "missing" // the effect shows on a page, and nobody said why there is none
+	noPictureGiven       = "given"   // a step has the reason
 )
 
 // addPictures puts the pictures into the answer for the steps card, or the reason
@@ -59,8 +62,14 @@ func (s *Server) addPictures(ctx context.Context, out *findingStepsDTO, bindings
 	if err != nil || f == nil {
 		return errors.Join(err, db.ErrFindingNotFound)
 	}
+	browserOff := false
+	if f.TaskID != nil {
+		task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10))
+		browserOff = ok && !task.useBrowser.Load()
+	}
+	out.SeverityLimit = severityLimit(f, pictures, browserOff)
 	if len(pictures) == 0 {
-		out.NoPictureReason = s.noPictureReason(f, bindings)
+		out.NoPictureReason = s.noPictureReason(ctx, f, out.FindingSteps.Steps, bindings)
 		return nil
 	}
 	hosts, err := s.findingHosts(f, bindings)
@@ -88,16 +97,26 @@ func (s *Server) addPictures(ctx context.Context, out *findingStepsDTO, bindings
 	return nil
 }
 
-func (s *Server) noPictureReason(f *db.DBFinding, bindings []db.FindingTrafficBinding) string {
+func (s *Server) noPictureReason(ctx context.Context, f *db.DBFinding, steps []db.FindingStep, bindings []db.FindingTrafficBinding) string {
+	browserOff := false
+	if f.TaskID != nil {
+		if task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok {
+			browserOff = !task.useBrowser.Load()
+			if slices.ContainsFunc(steps, func(step db.FindingStep) bool { return agent.PictureReason(step.NoPicture) }) {
+				return noPictureGiven
+			}
+			if !browserOff && agent.ShowsOnPage(ctx, s.m.pg, f, steps) {
+				return noPictureMissing
+			}
+		}
+	}
 	for _, b := range bindings {
 		if m := strings.ToUpper(b.Snapshot.Method); b.Role == "proof" && m != "GET" && m != "HEAD" {
 			return noPictureChangesData
 		}
 	}
-	if f.TaskID != nil {
-		if task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok && !task.useBrowser.Load() {
-			return noPictureBrowserOff
-		}
+	if browserOff {
+		return noPictureBrowserOff
 	}
 	return noPictureNotTaken
 }

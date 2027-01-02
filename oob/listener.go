@@ -100,7 +100,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.CopyN(io.Discard, r.Body, maxCallbackBodyDrain)
-	l.store.RecordCallback(token, r.Method, r.URL.RequestURI(), r.RemoteAddr)
+	l.store.RecordCallback(token, r.Method, r.URL.RequestURI(), r.RemoteAddr, r.UserAgent())
 	w.WriteHeader(http.StatusNoContent)
 }
 

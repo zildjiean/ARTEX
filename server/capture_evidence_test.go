@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -180,11 +181,18 @@ func TestCaptureWithChromium(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		if _, err := conn.Call(ctx, sid, "Runtime.evaluate", map[string]any{"awaitPromise": true, "expression": `new Promise((drawn) => {
+		for {
+			_, err := conn.Call(ctx, sid, "Runtime.evaluate", map[string]any{"awaitPromise": true, "expression": `new Promise((drawn) => {
   const wait = () => requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback(() => drawn(1))));
   document.readyState === 'complete' ? wait() : addEventListener('load', wait);
-})`}); err != nil {
-			t.Fatal("the page was not drawn: ", err)
+})`})
+			if err == nil {
+				break
+			}
+			// The tab has the address before it has the page: then the question was for the empty one.
+			if !strings.Contains(err.Error(), "context was destroyed") {
+				t.Fatal("the page was not drawn: ", err)
+			}
 		}
 		t.Logf("drawn after %.1fs", time.Since(start).Seconds())
 	}
@@ -273,6 +281,31 @@ func TestCaptureWithChromium(t *testing.T) {
 				if c := color.RGBAModel.Convert(img.At(600, 200)).(color.RGBA); c.R < 200 || c.G > 60 {
 					t.Fatalf("the marker is not in the picture: %v", c)
 				}
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		q    string
+		want bool
+	}{
+		"script wrote the title":     {"<script>document.title='artex-'+(1234*5678)</script>", true},
+		"script wrote the page":      {"<p id=m></p><script>m.textContent='artex-'+(1234*5678)</script>", true},
+		"handler of an image":        {"<img src=x onerror=\"document.body.append('artex-'+(1234*5678))\">", true},
+		"text that came back":        {"artex-7006652", false},
+		"entity that came back":      {"artex-&#55;006652", false},
+		"text over two elements":     {"artex-700<b>6652</b>", false},
+		"script as text":             {"<pre>&lt;script>document.title='artex-'+(1234*5678)&lt;/script></pre>", false},
+		"quote inside a JSON string": {"<script>var s = {\"q\":\"a';document.title='artex-'+(1234*5678);'b\"}</script>", false},
+	} {
+		t.Run("marker/"+name, func(t *testing.T) {
+			open(t, "/xss?q="+url.QueryEscape(tc.q))
+			time.Sleep(200 * time.Millisecond) // the image fails after the page is drawn
+			p, err := capture(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Equal(p.Markers, []string{"7006652"}); got != tc.want {
+				t.Fatalf("markers %v of %q", p.Markers, p.Title)
 			}
 		})
 	}
@@ -407,20 +440,27 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	s, f, _ := trafficEvidenceServer(t)
 	taskID := findingTaskID(t, s, f.FindingID)
 	const second = int64(1 << 40)
-	b.cfg.Task = func(id int64) (sharedBrowserTask, bool) {
-		return sharedBrowserTask{Name: fmt.Sprint("task ", id), On: true, Running: true}, id == taskID || id == second
+	// The open browser becomes the one of the first task; the second has none.
+	p := testPool(t, 1, nil, nil, taskID, second)
+	s.browser = p
+	pl, _, err := p.take(t.Context(), taskID, taskProfileScope(taskID), false)
+	if err != nil || pl == nil {
+		t.Fatal("the free browser was refused", err)
 	}
-	s.browser = b
 	open(t, "/orders/2")
-	b.mu.Lock()
-	b.profileScope = taskProfileScope(taskID)
-	b.mu.Unlock()
-	if !b.TakeTurn(taskID) {
-		t.Fatal("the free browser was refused")
+	pl.b = b
+	b.pool, b.scope = p, taskProfileScope(taskID)
+	p.started(pl, nil)
+	t.Cleanup(func() {
+		<-p.ended // the pool ends with the test, and reads both meanwhile
+		b.pool, b.scope = nil, ""
+	})
+	if other, reason, _ := p.take(t.Context(), second, taskProfileScope(second), false); other != nil || reason != browserWaitBusy {
+		t.Fatalf("a second browser with one place: %v %q", other, reason)
 	}
 	call := func(id int64, input string) string {
 		t.Helper()
-		res, err := s.captureTool(agent.RunInfo{TaskID: id}, fmt.Sprintf("t%d/x", id), "test").Call(t.Context(), json.RawMessage(input), nil)
+		res, err := s.captureTool(b, agent.RunInfo{TaskID: id}, fmt.Sprintf("t%d/x", id), "test").Call(t.Context(), json.RawMessage(input), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -450,6 +490,30 @@ func captureToolWithChromium(t *testing.T, b *sharedBrowser, open func(*testing.
 	dto, err := s.findingStepsDTO(t.Context(), f.FindingID)
 	if err != nil || len(dto.Pictures) != 1 || strconv.FormatInt(dto.Pictures[0].ID, 10) != out.PictureID || dto.Pictures[0].Role != "user A" || dto.Pictures[0].CheckedAt != nil {
 		t.Fatalf("%+v %v", dto, err)
+	}
+	b.mu.Lock()
+	id := b.newestPageLocked()
+	b.mu.Unlock()
+	sid, conn, err := b.session(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Call(t.Context(), sid, "Page.navigate", map[string]any{"url": "http://shop.example.com/xss?q=" + url.QueryEscape("<script>document.title='artex-'+(1234*5678)</script>")}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if got := call(taskID, `{}`); !strings.Contains(got, `"script_ran":true`) && !strings.Contains(got, `"script_ran": true`) {
+		t.Fatal(got)
+	}
+	// With the id of a finding that was lowered, the proof gives its severity back.
+	live, _ := s.m.Task(strconv.FormatInt(taskID, 10))
+	xss, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: taskID, ExplorationID: live.ExpID, Worker: "test", VulnClass: "XSS", Name: "Reflected XSS", Summary: "s", Severity: "medium",
+		Counterevidence: db.SeverityLowered{Reported: "high", Stored: "medium"}.Text("nobody saw it")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(taskID, fmt.Sprintf(`{"finding_id":%d}`, xss.FindingID)); !strings.Contains(got, "severity high, was medium") || mustFinding(t, s, xss.FindingID).Severity != "high" {
+		t.Fatal(got)
 	}
 	if got := mustFinding(t, s, f.FindingID); got.VerificationStatus == "verified" {
 		t.Fatal("a picture verified the finding")

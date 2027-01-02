@@ -76,6 +76,7 @@ export function getMockTargetGatePosture(
 }
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
+const mockSeverityDecided = new Set<string>(); // findings whose severity a person set
 const mockProfileTimeouts = new Map(D.llmProfiles.map((p) => [Number(p.id), p.request_timeout_seconds ?? 0]));
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
@@ -158,6 +159,19 @@ const mockFindingSteps: Record<string, Pick<FindingSteps, "version" | "updated_b
         seen: "200, the order of another customer with address and phone number",
         detail: "GET /v1/orders?id=1002\n\nHTTP/1.1 200 OK",
         traffic_id: "x-9",
+      },
+    ],
+  },
+  "f-4": {
+    version: 1,
+    updated_by: "agent",
+    steps: [
+      {
+        action: "Search for a script tag",
+        url: "https://www.acme.com/search?q=<script>document.title='artex-'+(1234*5678)</script>",
+        expected: "The text is escaped",
+        seen: "The tag comes back unescaped in the result title",
+        no_picture: "The page stays empty in the browser, a bot check blocks it",
       },
     ],
   },
@@ -2348,7 +2362,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         return binding ? { ...step, evidence: { id: binding.id, role: binding.role } } : step;
       }),
       pictures: [],
-      no_picture_reason: "not_taken",
+      no_picture_reason: ({ "f-2": "missing", "f-4": "given", "f-7": "missing" } as const)[findingID] ?? "not_taken",
+      severity_limit:
+        findingID === "f-4" && !mockSeverityDecided.has(findingID)
+          ? { reported: "high", script_ran: false, browser_off: false }
+          : undefined,
     } satisfies FindingSteps;
   }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).
@@ -2358,7 +2376,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (m === "PATCH") {
       if (typeof b.status === "string") f.status = b.status as typeof f.status;
       if (typeof b.report_state === "string") f.report_state = b.report_state as typeof f.report_state;
-      if (typeof b.severity === "string") f.severity = b.severity as typeof f.severity;
+      if (typeof b.severity === "string") {
+        f.severity = b.severity as typeof f.severity;
+        mockSeverityDecided.add(f.id);
+      }
       if (typeof b.name === "string") f.name = b.name;
       if (typeof b.vulnclass === "string") f.vulnclass = b.vulnclass;
     }

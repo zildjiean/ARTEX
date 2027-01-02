@@ -94,6 +94,7 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
+	withPictureRule(out)
 	def.DNSLogGuidance = dnslogGuidance
 	for i, t := range out {
 		out[i] = guardPanic(t)

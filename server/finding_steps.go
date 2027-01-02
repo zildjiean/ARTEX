@@ -42,6 +42,8 @@ type findingStepsDTO struct {
 	Pictures []findingPictureDTO `json:"pictures"`
 	// NoPictureReason is set when Pictures is empty.
 	NoPictureReason string `json:"no_picture_reason,omitempty"`
+	// SeverityLimit is set while an XSS that no browser showed running keeps the severity down.
+	SeverityLimit *severityLimitDTO `json:"severity_limit,omitempty"`
 }
 
 func (s *Server) findingStepsDTO(ctx context.Context, id int64) (*findingStepsDTO, error) {
@@ -114,6 +116,9 @@ func (s *Server) putFindingSteps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		evidenceError(w, err)
 		return
+	}
+	if f, err := s.m.pg.GetFinding(id); err == nil && f != nil && f.TaskID != nil {
+		agent.RaiseProven(r.Context(), s.m.pg, *f.TaskID) // a step can name a picture that proves it
 	}
 	s.getFindingSteps(w, r)
 }

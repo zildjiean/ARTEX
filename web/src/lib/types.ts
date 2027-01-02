@@ -2094,8 +2094,17 @@ export interface FindingSteps {
   pictures: FindingPicture[];
   /** Set when there are no pictures. */
   no_picture_reason?: NoPictureReason;
+  /** Set while the severity is lower than reported, because no browser showed the script of an XSS running. */
+  severity_limit?: SeverityLimit;
 }
-export type NoPictureReason = "changes_data" | "browser_off" | "not_taken";
+/** "missing": a web page shows the effect, and there is no reason. "given": a step says why. */
+export type NoPictureReason = "changes_data" | "browser_off" | "not_taken" | "missing" | "given";
+export interface SeverityLimit {
+  reported: "critical" | "high";
+  /** A picture shows by now that the script ran. */
+  script_ran: boolean;
+  browser_off: boolean;
+}
 /** Picture evidence. url, title and role are untrusted plain text. */
 export interface FindingPicture {
   id: string;
@@ -2400,7 +2409,46 @@ export interface SharedBrowserTab {
   title: string;
 }
 
+// A task in the answers about the browsers.
+export interface SharedBrowserTask {
+  id: string;
+  name: string;
+  since?: string;
+  // Why it waits: all browsers are in use, or too little free memory.
+  reason?: "busy" | "memory";
+}
+
+// One open browser. Each belongs to one task (server/browserpool.go).
+export interface TaskBrowser {
+  // Its name in the other calls.
+  browser: string;
+  task?: SharedBrowserTask;
+  operator: boolean;
+  agent: string;
+  // Who drives it does so since then.
+  since?: string;
+  last_use: string;
+  starting?: boolean;
+  captcha?: boolean;
+  // 0: not known yet.
+  memory_mb: number;
+}
+
 export interface SharedBrowserStatus {
+  // The browser that the fields about tabs, view and control describe.
+  browser?: string;
+  // All open browsers and the limits. Missing in the events of the live view.
+  browsers?: TaskBrowser[];
+  places?: number;
+  // The setting; above places while only_one holds.
+  places_set?: number;
+  places_max?: number;
+  min_free_mb?: number;
+  // -1: not known.
+  free_mb?: number;
+  low_memory?: boolean;
+  // The server cannot give each browser a system user of its own, so there is one.
+  only_one?: boolean;
   enabled: boolean;
   running: boolean;
   // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
@@ -2414,9 +2462,9 @@ export interface SharedBrowserStatus {
   agent: string;
   profile_scope?: string;
   captcha?: { kind: string; url: string; since: string };
-  // The task whose profile the browser runs with, and the tasks that asked for it meanwhile.
-  task?: { id: string; name: string };
-  waiting_tasks?: { id: string; name: string; since?: string }[];
+  // The task of this browser, and the tasks that wait for one, the longest first.
+  task?: SharedBrowserTask;
+  waiting_tasks?: SharedBrowserTask[];
   // The browser MCP server exists and is enabled; only in the answer of GET status.
   mcp_ready?: boolean;
   // Traffic capture is off and the sandbox is not required: no task gets a browser.

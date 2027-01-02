@@ -80,7 +80,7 @@ func (t *pipeCDPTransport) Close() error {
 // cdpConn is a minimal Chrome DevTools Protocol client over a browser-level
 // transport (pipe or websocket). It multiplexes page sessions with flatten mode
 // and also supports proxying authenticated MCP WebSocket clients over the same
-// server-owned link via ForwardRaw / SubscribeEvents.
+// server-owned link via SendRaw / SubscribeEvents.
 type cdpConn struct {
 	tr      cdpTransport
 	writeMu sync.Mutex
@@ -226,10 +226,10 @@ func (c *cdpConn) SubscribeRawEvents() (<-chan json.RawMessage, func()) {
 	}
 }
 
-// ForwardRaw sends one client CDP JSON-RPC command over the shared connection
-// with a remapped internal ID, returning the raw reply JSON with the client's
-// original ID restored.
-func (c *cdpConn) ForwardRaw(ctx context.Context, clientFrame []byte) ([]byte, error) {
+// SendRaw sends one client CDP JSON-RPC command over the shared connection with a
+// remapped internal ID. wait returns the raw reply JSON with the client's original ID
+// restored; it is nil for a notification. Commands go out in the order of the calls.
+func (c *cdpConn) SendRaw(clientFrame []byte) (wait func(context.Context) ([]byte, error), err error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(clientFrame, &envelope); err != nil {
 		return nil, fmt.Errorf("invalid CDP JSON: %w", err)
@@ -238,11 +238,15 @@ func (c *cdpConn) ForwardRaw(ctx context.Context, clientFrame []byte) ([]byte, e
 	if !hasID {
 		// Notification without id: forward directly.
 		c.writeMu.Lock()
-		err := c.tr.WriteMessage(clientFrame)
-		c.writeMu.Unlock()
-		return nil, err
+		defer c.writeMu.Unlock()
+		return nil, c.tr.WriteMessage(clientFrame)
 	}
 	internalID := c.nextID.Add(1)
+	envelope["id"], _ = json.Marshal(internalID)
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, err
+	}
 	ch := make(chan json.RawMessage, 1)
 	c.mu.Lock()
 	if c.closed {
@@ -251,41 +255,36 @@ func (c *cdpConn) ForwardRaw(ctx context.Context, clientFrame []byte) ([]byte, e
 	}
 	c.rawWaiter[internalID] = ch
 	c.mu.Unlock()
-
-	envelope["id"], _ = json.Marshal(internalID)
-	out, err := json.Marshal(envelope)
-	if err != nil {
+	forget := func() {
 		c.mu.Lock()
 		delete(c.rawWaiter, internalID)
 		c.mu.Unlock()
-		return nil, err
 	}
+
 	c.writeMu.Lock()
 	err = c.tr.WriteMessage(out)
 	c.writeMu.Unlock()
 	if err != nil {
-		c.mu.Lock()
-		delete(c.rawWaiter, internalID)
-		c.mu.Unlock()
+		forget()
 		return nil, err
 	}
-	select {
-	case reply, ok := <-ch:
-		if !ok || len(reply) == 0 {
-			return nil, errCDPClosed
+	return func(ctx context.Context) ([]byte, error) {
+		select {
+		case reply, ok := <-ch:
+			if !ok || len(reply) == 0 {
+				return nil, errCDPClosed
+			}
+			var repEnv map[string]json.RawMessage
+			if err := json.Unmarshal(reply, &repEnv); err != nil {
+				return reply, nil
+			}
+			repEnv["id"] = origID
+			return json.Marshal(repEnv)
+		case <-ctx.Done():
+			forget()
+			return nil, ctx.Err()
 		}
-		var repEnv map[string]json.RawMessage
-		if err := json.Unmarshal(reply, &repEnv); err != nil {
-			return reply, nil
-		}
-		repEnv["id"] = origID
-		return json.Marshal(repEnv)
-	case <-ctx.Done():
-		c.mu.Lock()
-		delete(c.rawWaiter, internalID)
-		c.mu.Unlock()
-		return nil, ctx.Err()
-	}
+	}, nil
 }
 
 func (c *cdpConn) shutdown() {

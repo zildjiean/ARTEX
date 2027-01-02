@@ -30,6 +30,25 @@ func TestFailLoopDetector(t *testing.T) {
 			},
 		},
 		{
+			name: "busy_browser_never_counts",
+			steps: []step{
+				{id: "1", tool: "mcp__browser__browser_navigate", input: `{"url":"https://a.example.com"}`, output: BrowserBusy + " x", isError: true},
+				{id: "2", tool: "mcp__browser__browser_navigate", input: `{"url":"https://a.example.com"}`, output: BrowserBusy + " x", isError: true},
+				{id: "3", tool: "ExecuteExtraTool", input: `{"tool_name":"mcp__browser__browser_navigate","params":{"url":"https://a.example.com"}}`, output: BrowserBusy + " x", isError: true},
+				{id: "4", tool: "capture_evidence", input: `{}`, output: BrowserBusy + " x", isError: true},
+				{id: "5", tool: "capture_evidence", input: `{}`, output: BrowserBusy + " x", isError: true},
+				{id: "6", tool: "capture_evidence", input: `{}`, output: BrowserBusy + " x", isError: true},
+			},
+		},
+		{
+			name: "another_tool_cannot_pass_as_a_busy_browser",
+			steps: []step{
+				{id: "1", tool: "Bash", input: `{"command":"x"}`, output: BrowserBusy, isError: true},
+				{id: "2", tool: "Bash", input: `{"command":"x"}`, output: BrowserBusy, isError: true},
+				{id: "3", tool: "Bash", input: `{"command":"x"}`, output: BrowserBusy, isError: true, want: true},
+			},
+		},
+		{
 			name: "two_failures_do_not_trigger",
 			steps: []step{
 				{id: "1", tool: "Bash", input: `{"command":"ls /nope"}`, output: "missing", isError: true},

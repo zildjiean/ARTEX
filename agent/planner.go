@@ -965,6 +965,14 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		opts.Hooks = hooks
 	}
 	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
+	opts.Hooks = tsx.withPictureReminder(opts.Hooks, func() bool {
+		return tsx.GoalMet || tc.Final || budgetRound.WrapUp || budgetRound.Meter.Exhausted()
+	}, func(r db.Activity) {
+		if emit != nil {
+			r.Worker = "planner"
+			emit(r)
+		}
+	})
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	// The session id is the provider-side identity (session header, usage metering)
 	// with or without persistence; Norma only puts it on ctx when it writes a transcript.
