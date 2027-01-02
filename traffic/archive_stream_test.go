@@ -121,6 +121,25 @@ func TestArchiveRoundTripKeepsStreamMessages(t *testing.T) {
 	}
 }
 
+// A task archive also names exchanges of other hosts by their ids (bound evidence). Their
+// messages belong to the archive as those of the hosts do.
+func TestArchiveKeepsStreamMessagesOfExchangesNamedByID(t *testing.T) {
+	tr, _ := openTraffic(t)
+	tr.record(newFlow("stream.example.com", "GET", "/events", nil, nil, withRespType("text/event-stream")))
+	id := onlyExchangeID(t, tr)
+	tr.persistStream(&streamState{id: id}, []streamRow{{ts: 1, direction: "s2c", size: 5, payload: []byte("hello"), ctype: "text/plain"}})
+	for name, hosts := range map[string][]string{"id only": nil, "id and another host": {"other.example.com"}} {
+		dir := filepath.Join(t.TempDir(), "traffic")
+		if n, _, err := tr.ExportHosts(hosts, dir, id); err != nil || n != 1 {
+			t.Fatalf("%s: ExportHosts = %d, %v", name, n, err)
+		}
+		_, snapshot := readTrafficArchive(t, dir)
+		if got := snapshot.Exchanges[0].StreamMessages; len(got) != 1 || string(got[0].Payload) != "hello" {
+			t.Fatalf("%s: messages = %+v, want the one recorded", name, got)
+		}
+	}
+}
+
 // Without stream messages the archive stays at version 2, which older builds read.
 func TestArchiveWithoutStreamMessagesStaysVersion2(t *testing.T) {
 	tr, _ := openTraffic(t)

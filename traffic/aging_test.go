@@ -1309,6 +1309,8 @@ func TestDamagedRowDoesNotStopTheAnalysis(t *testing.T) {
 			check("AI surface", ai.Scanned, ai.Damaged, err)
 			flow, err := tr.ObjectFlow(ctx, host, 100)
 			check("object flow", flow.Scanned, flow.Damaged, err)
+			twin, err := tr.StateTwin(ctx, StateTwinOptions{Host: host})
+			check("state twin", twin.Scanned, twin.Damaged, err)
 
 			if got, err := tr.SuspectedDecoys(ctx, 7, []string{decoy}); err != nil || got[decoy] != before[decoy] {
 				t.Errorf("decoy: %v, %v, want %v", got, err, before)
