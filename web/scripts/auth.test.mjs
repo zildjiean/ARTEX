@@ -252,7 +252,7 @@ test("polls bypass the browser's HTTP cache, where one would wait for an open re
   const b = browser(() => ({ status: 200, body: "{}" }));
   const { signal } = new AbortController();
   await b.api.tasks(null, 'W/"1"', signal);
-  assert.equal(b.requests[0].init.headers["If-None-Match"], 'W/"1"');
+  assert.equal(new Headers(b.requests[0].init.headers).get("If-None-Match"), 'W/"1"');
   await b.api.interceptPendingCount(signal);
   await b.api.interceptTaskPendingSummary("1", signal);
   await b.api.stats("1", signal);
